@@ -1,14 +1,14 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 2 M6)_
+_Last updated: 2026-12-10 (Phase 3 M1)_
 
 ## Milestones
 | Phase | Status |
 |---|---|
 | 0 Architecture & planning | ✅ Approved (owner continued to Phase 1) |
 | 1 Foundation | ✅ Merged (PR #1), CI green |
-| 2 Authentication | 🟡 All milestones done on `phase-2-auth` and verified locally; CI e2e job not yet run on GitHub (needs a PR) |
-| 3 Workspaces | ⏳ Pending |
+| 2 Authentication | ✅ Merged (PR #2), CI green |
+| 3 Workspaces | 🟡 In progress on `phase-3-workspaces` (see below) |
 | 4 Documents | ⏳ Pending |
 | 5 Real-time collaboration | ⏳ Pending |
 | 6 Offline-first | ⏳ Pending |
@@ -44,7 +44,7 @@ _Last updated: 2026-12-10 (Phase 2 M6)_
 | Manual: DB roles | ✅ `flyway_schema_history.installed_by = syncspace_migrator`; `syncspace_app` has SELECT/INSERT/UPDATE/DELETE only on `shedlock` |
 | GitHub Actions CI | ✅ green on PR #1 (after the Maven-wrapper bootstrap fix) |
 
-## Phase 2 — Authentication (complete locally; awaiting CI on a PR)
+## Phase 2 — Authentication (merged, PR #2)
 Decisions (owner-approved 2026-12-10): RS256 JWTs; Google OAuth deferred (schema ready); auth emails via the transactional outbox (V3); Scenario A steps 1–4 = register → verify email → log in → session survives reload; duplicate-email registration returns the same 202, sends **no** email, is audit-logged and IP rate-limited.
 
 | Milestone | Status | Verified by |
@@ -165,6 +165,36 @@ Other M6 notes:
 
 Known limits (by design, to revisit): rate-limit windows are fixed, not sliding; the duplicate-email path does the same Argon2 work as the new-account path, but its response timing isn't measured by a test. Concurrent refreshes from two tabs of one browser are treated as reuse by the server, so the client serialises them (Web Locks, verified in M5). Browsers without Web Locks (very old ones) fall back to per-tab single-flight only. If a refresh response is lost in transit after the server rotated the token, the next refresh looks like reuse and ends the session, so the user signs in again; a short reuse grace window could soften this later. The theme boot script is inline, so the Phase 10 CSP will need its hash.
 
+## Phase 3 — Workspaces (in progress)
+Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no second audit table); workspace avatars via MinIO and an S3-compatible storage abstraction (PNG/JPEG/WebP, ≤ 1 MB, contents validated, private, short-lived presigned URLs); only the owner grants or revokes ADMIN, admins manage editors and viewers; deleted workspaces restorable for 30 days, then purged to a tombstone; Radix UI primitives for dialogs, menus and popovers.
+
+| Milestone | Status | Verified by |
+|---|---|---|
+| M1 Schema + domain: V4 (workspaces, memberships, invitations, `audit_logs` FK + `trace_id`, `user_profiles.last_workspace_id`), entities, repositories, permission policy, slug rules | ✅ | `mvnw verify` 142/142 (63 new) (2026-12-10); V4 applied to the existing local Phase 2 database (54 users, 170 audit rows kept) |
+| M2 Workspace APIs + avatar storage | ⏳ | |
+| M3 Membership + centralized authorization | ⏳ | |
+| M4 Invitations | ⏳ | |
+| M5 Member management + ownership transfer | ⏳ | |
+| M6 Audit API + security | ⏳ | |
+| M7 Frontend | ⏳ | |
+| M8 Integration + Playwright | ⏳ | |
+| M9 CI, docs, final QA | ⏳ | |
+
+M1 details:
+- **Database invariants** (`WorkspaceSchemaIntegrationTest`, 14 tests, raw SQL as the app role so no service code masks a gap):
+  - at most one OWNER per workspace, and `owner_id` must match it at commit. A workspace without an owner membership, a mismatched owner, and deleting or demoting the owner's membership are all rejected; a transfer done in one transaction (demote, promote, move `owner_id`) is accepted;
+  - one membership per user per workspace, and only the four roles;
+  - status columns must agree with their timestamps, and only purged rows lose their slug;
+  - slug format and uniqueness;
+  - one pending invitation per email (case-insensitive) per workspace, allowed again once answered; OWNER can't be invited; token hashes must be 32 bytes and unique;
+  - audit rows must reference a real workspace and record the trace ID; UPDATE/DELETE stay blocked for the app role and the migrator;
+  - the app role can't alter or drop constraints and indexes.
+- **Upgrade path** (`MigrationUpgradeIntegrationTest`): a fresh database migrated to V3, seeded with Phase 2 data, then migrated to V4. Data is kept, the old user can own a workspace, and the audit protections still hold.
+- **Policy** (`WorkspacePolicyTest`): the permission matrix and every actor × target × new-role combination for role changes and removals, against an explicit allow-list. Nobody changes their own role; OWNER is only reachable by transfer; admins can't touch admins or the owner; the owner can't leave.
+- **Slugs and state machines** (`SlugsTest`, `WorkspaceDomainTest`): slug derivation, including accents, reserved words, non-Latin names and length limits; archive, delete, restore and purge transitions; invitations are single-use, expire at `expires_at`, and a resend rotates the token.
+- **Security review:** invariants are enforced in the database as well as the service. Tokens are stored only as hashes. The audit table's append-only protections are unchanged (ALTER TABLE ADD COLUMN and ADD CONSTRAINT don't fire its row triggers). Workspace rows are never hard-deleted, so the audit FK never forces an audit change.
+- **Deviation from the plan:** no separate `target_type`/`target_id` columns. The existing `resource_type`/`resource_id` columns already name the target, so adding new ones would duplicate them.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -191,5 +221,4 @@ Phase 1 implementation notes:
 3. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Open a PR `phase-2-auth` → `main` so CI (backend, TypeScript, e2e) runs; fix anything it finds; owner reviews and merges → closes Phase 2.
-- Phase 3 — Workspaces (also unblocks `DELETE /me`); `POST /me/avatar` follows attachments in Phase 4.
+- Phase 3 M2: workspace create/read/update/archive/restore/delete/switch APIs; MinIO + storage abstraction for avatars.
