@@ -61,7 +61,7 @@ Needs Docker running and both apps built; Playwright starts the backend jar and 
 ```powershell
 pnpm infra:up
 cd backend; .\mvnw.cmd -DskipTests package; cd ..
-pnpm --filter @syncspace/web build
+pnpm --filter "@syncspace/web..." build   # web + the workspace packages it depends on
 cd e2e; pnpm exec playwright install chromium   # first time only
 pnpm test:e2e
 ```

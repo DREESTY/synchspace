@@ -88,7 +88,8 @@ jobs:
           done
           ./mvnw -B -ntp -DskipTests package
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @syncspace/web build
+      # The trailing '...' also builds workspace dependencies (@syncspace/shared → dist/) first.
+      - run: pnpm --filter "@syncspace/web..." build
       - name: Install Chromium for Playwright
         working-directory: e2e
         run: pnpm exec playwright install --with-deps chromium
