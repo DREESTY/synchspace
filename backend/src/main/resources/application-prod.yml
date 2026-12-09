@@ -1,0 +1,5 @@
+# Production: JSON (ECS) structured logs to stdout, picked up by the log collector.
+logging:
+  structured:
+    format:
+      console: ecs

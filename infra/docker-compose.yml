@@ -1,0 +1,41 @@
+# Local development stack. Start the data services only:
+#   docker compose -f infra/docker-compose.yml up -d --wait
+# Ports avoid 5432 (often taken by a native Postgres) — see README.
+name: syncspace
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres_dev}
+      SYNCSPACE_MIGRATOR_PASSWORD: ${DB_MIGRATOR_PASSWORD:-syncspace_migrator_dev}
+      SYNCSPACE_APP_PASSWORD: ${DB_APP_PASSWORD:-syncspace_app_dev}
+      SYNCSPACE_COLLAB_PASSWORD: ${DB_COLLAB_PASSWORD:-syncspace_collab_dev}
+    ports:
+      - '${POSTGRES_HOST_PORT:-5433}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d syncspace']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ['redis-server', '--appendonly', 'yes']
+    ports:
+      - '${REDIS_HOST_PORT:-6379}:6379'
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
+  redisdata:

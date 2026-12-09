@@ -20,6 +20,8 @@
 | GitHub push | no valid token in this workspace |
 | k6 | not installed (installable via npm-free binary only → likely blocked) |
 
+> **Update 2026-12-10 (Phase 1):** Development moved to the owner's Windows 11 machine, where Maven Central and Docker Hub are reachable: Temurin JDK 21.0.13, Maven 3.9.16 via the wrapper, Node 22.17, pnpm 10.32, Docker Desktop 4.101. Postgres 16 and Redis 7 run in Docker Compose (Postgres on host port **5433** to avoid a native Postgres on 5432). Spring Boot is pinned to **3.5.x** per this document; moving to Spring Boot 4 is a candidate ADR, since 3.5 is past its open-source support window. The table above records the original cloud workspace.
+
 **Consequence:** The Node collaboration server and Next.js frontend can be built and tested here against native Postgres/Redis. The Java backend, Docker Compose stack, Playwright multi-browser runs and deployment must be verified on the owner's machine (or here, if Maven Central / Docker Hub are added to this environment's network allowlist). Per rule 10, nothing will be reported as verified unless it actually ran.
 
 ---
