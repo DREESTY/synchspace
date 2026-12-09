@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 2 M2)_
+_Last updated: 2026-12-10 (Phase 2 M3)_
 
 ## Milestones
 | Phase | Status |
@@ -42,7 +42,7 @@ _Last updated: 2026-12-10 (Phase 2 M2)_
 | Manual: all three services against Compose | ✅ backend `/api/v1/health` 200, collab `/health` 200 (postgres UP, redis UP), web status page shows all UP in a browser, `/api/v1/health` via web proxy 200 |
 | Manual: Redis stopped | ✅ backend 503 DOWN, collab 503 (redis DOWN); both recover to 200 after restart |
 | Manual: DB roles | ✅ `flyway_schema_history.installed_by = syncspace_migrator`; `syncspace_app` has SELECT/INSERT/UPDATE/DELETE only on `shedlock` |
-| GitHub Actions CI | ⏳ not run — no remote configured |
+| GitHub Actions CI | ✅ green on PR #1 (after the Maven-wrapper bootstrap fix) |
 
 ## Phase 2 — Authentication (in progress)
 Decisions (owner-approved 2026-12-10): RS256 JWTs; Google OAuth deferred (schema ready); auth emails via the transactional outbox (V3); Scenario A steps 1–4 = register → verify email → log in → session survives reload; duplicate-email registration returns the same 202, sends **no** email, is audit-logged and IP rate-limited.
@@ -51,7 +51,7 @@ Decisions (owner-approved 2026-12-10): RS256 JWTs; Google OAuth deferred (schema
 |---|---|---|
 | M1 Schema: V2 identity, V3 audit_logs + outbox_events, entities, Testcontainers with real DB roles | ✅ | `mvnw verify` 10/10 (2026-12-10) |
 | M2 Security core: RS256/JWKS, session-bound access tokens, Argon2id, password policy, rate limiter, CSRF filter, audit, outbox, SMTP/Mailpit | ✅ | `mvnw verify` 41/41 (2026-12-10); Mailpit healthy in Compose |
-| M3 Auth endpoints | ⏳ | |
+| M3 Auth endpoints: register, verify-email, resend-verification, login, refresh (rotation + reuse detection), logout, forgot/reset password; auth email templates | ✅ | `mvnw verify` 69/69 (2026-12-10); manual register → Mailpit → verify → login against Compose |
 | M4 Account endpoints | ⏳ | |
 | M5 Frontend | ⏳ | |
 | M6 E2E + CI | ⏳ | |
@@ -68,8 +68,16 @@ M2 test evidence:
 - `RateLimiterIntegrationTest` (real Redis): limit then 429 with `Retry-After`; independent subjects/policies; keys expire with the window.
 - `OutboxIntegrationTest` (real Postgres): secret encrypted at rest, delivered exactly once, secret field scrubbed after delivery; rolled-back transaction writes no event; SMTP failure backs off and retries without duplicates; enqueue outside a transaction is refused.
 
+M3 test evidence (all over real HTTP against Testcontainers Postgres + Redis, each test with its own client IP):
+- `RegistrationIntegrationTest` (9): verification email links use `#token=` fragments and only the token hash is stored; sealed token scrubbed from the outbox after delivery. **Duplicate email (any case) → byte-identical 202 body, no email to anyone, no second user, `auth.register.duplicate_email` audit row with hashed email + IP hash, raw email never in the audit log.** Taken username → 409 (checked before the email). Weak password → 422 `WEAK_PASSWORD`; invalid fields → 400 with per-field errors. 11th registration from one IP → 429 with `Retry-After`. Verification token single-use; expired/unknown → 400 `INVALID_TOKEN`; unverified login → 403 `EMAIL_NOT_VERIFIED` (only after a correct password). Resend: same 202 for known/unknown emails, invalidates the previous link, sends nothing to verified accounts, 4th per account per hour → 429.
+- `SessionLifecycleIntegrationTest` (13): login returns access token + user, `Cache-Control: no-store`, no refresh token in the body; `ss_rt` is `HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth`, session-scoped unless "remember me" (`Max-Age=2592000`); `ss_csrf` readable by JS. Wrong password vs unknown email → identical 401. 10 failures lock the account for the window even from new IPs; 31st attempt per IP → 429. **Refresh using cookies only (page reload) works and rotates the token within one family.** Refresh/logout without Origin+CSRF or with a header that doesn't match the cookie → 403, and the refresh token is not consumed. **Replaying a rotated refresh token → 401, cookies cleared, family + session revoked (`REFRESH_TOKEN_REUSE`), the legitimate holder's newer refresh token and all access tokens of that session stop working, audit row written.** Expired/missing refresh token → 401. Logout revokes only the current session (another device keeps working). Disabled account → refresh 401, login 403 `ACCOUNT_DISABLED`.
+- `PasswordResetIntegrationTest` (6): forgot-password gives the same 202 for known/unknown emails and emails only real accounts (30-minute link). A weak new password → 422 without consuming the token. **Reset revokes every session on every device (access + refresh), old password stops working, new one works, link is single-use, "password changed" notice sent, audited.** A newer link invalidates older ones; expired link → 400. A reset link also verifies a pending account. Limits: 3 per account per hour across IPs, 10 per IP per hour.
+- Manual (Compose + Mailpit v1.27.11, backend jar on :8089): register 202 → email from `SyncSpace <no-reply@syncspace.local>` in Mailpit → token from the link → verify-email 200 → login 200. Dev JWT key written to the gitignored `backend/.local/`.
+
+Known limits (by design, to revisit): rate-limit windows are fixed, not sliding; the duplicate-email path does the same Argon2 work as the new-account path, but its response timing isn't measured by a test. Concurrent refreshes from two tabs of one browser are treated as reuse by the server, so the client must serialise them (Web Locks, M5).
+
 ## Outstanding issues / blockers
-1. No GitHub remote, so the Phase 1 gate "CI green" is unverified.
+1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
 3. Docker Hub pulls from this network stall intermittently; Testcontainers aborts after 30 s. Pre-pulling `postgres:16-alpine` / `redis:7-alpine` with `docker pull` works around it.
 4. Repo lives in Dropbox — `node_modules`/`target`/`.next` should be excluded from sync.
