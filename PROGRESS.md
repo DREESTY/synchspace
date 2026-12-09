@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 2 M4)_
+_Last updated: 2026-12-10 (Phase 2 M5)_
 
 ## Milestones
 | Phase | Status |
@@ -53,7 +53,7 @@ Decisions (owner-approved 2026-12-10): RS256 JWTs; Google OAuth deferred (schema
 | M2 Security core: RS256/JWKS, session-bound access tokens, Argon2id, password policy, rate limiter, CSRF filter, audit, outbox, SMTP/Mailpit | ✅ | `mvnw verify` 41/41 (2026-12-10); Mailpit healthy in Compose |
 | M3 Auth endpoints: register, verify-email, resend-verification, login, refresh (rotation + reuse detection), logout, forgot/reset password; auth email templates | ✅ | `mvnw verify` 69/69 (2026-12-10); manual register → Mailpit → verify → login against Compose |
 | M4 Account endpoints: `GET/PATCH /me`, `POST /me/password`, `POST /me/email`, `GET /me/sessions`, `DELETE /me/sessions/{id}`, `DELETE /me/sessions?others=true` | ✅ | `mvnw verify` 79/79 (2026-12-10) |
-| M5 Frontend | ⏳ | |
+| M5 Frontend: register, check-email, verify-email, login, forgot/reset password, `/app`, settings (profile, security: password, email, sessions); in-memory access token, cross-tab refresh | ✅ | JS tests 72/72 (shared 10, collab 4, web 58), stable over 5 consecutive full-workspace runs; lint/typecheck/build clean; manual browser run of Scenario A 1–4 against Compose + Mailpit (2026-12-10) |
 | M6 E2E + CI | ⏳ | |
 
 M1 test evidence (`SchemaIntegrationTest`, `FoundationIntegrationTest`): Flyway V1–V3 installed by `syncspace_migrator`; app connects as `syncspace_app`; Hibernate `validate` passes; email unique + case-insensitive (lookup by lower/upper case); username format enforced by DB; app role gets *permission denied* on UPDATE/DELETE of `audit_logs`; trigger blocks UPDATE/DELETE even for the owner role; refresh-token hash must be 32 bytes; collab role denied on `users`. Anonymous request to an unknown route now returns 401 (was 404 in Phase 1) — no route-existence leak.
@@ -92,7 +92,47 @@ Found and fixed in M4: forcing a version bump with `OPTIMISTIC_FORCE_INCREMENT` 
 
 Deferred from the documented `/me` surface, as each depends on later phases: `POST /me/avatar` (attachments, Phase 4) and `DELETE /me` (sole-OWNER check, Phase 3).
 
-Known limits (by design, to revisit): rate-limit windows are fixed, not sliding; the duplicate-email path does the same Argon2 work as the new-account path, but its response timing isn't measured by a test. Concurrent refreshes from two tabs of one browser are treated as reuse by the server, so the client must serialise them (Web Locks, M5).
+M5 — what the frontend does:
+- **Token handling.** The access token lives only in module memory (`lib/auth/token-store.ts`), never in localStorage, sessionStorage or a JS-readable cookie. On a page load the session is restored through the HttpOnly `ss_rt` cookie.
+- **Refreshing.**
+  - In one tab, concurrent callers share a single refresh request.
+  - Across tabs, refreshes are serialised with the Web Locks API, so each tab sends the cookie its predecessor just rotated.
+  - Tokens are refreshed 60 s before expiry, and any 401 triggers one retry after a refresh, with no loop.
+  - Sign-in and sign-out propagate to other tabs via BroadcastChannel.
+- **Failures.** A network or 5xx error during session restore shows "We couldn't reach SyncSpace" with a Retry button; the user is not logged out.
+- **Emailed links.** Tokens are read from `#token=` and immediately removed from the address bar and history. Verification is submitted once, even under React StrictMode.
+- **Redirects.** `next` only accepts same-origin paths.
+- **Forms and accessibility.** Forms use react-hook-form with the shared zod schemas from `@syncspace/shared/auth`, which mirror the server rules (code-point length, username pattern). Server field errors such as `WEAK_PASSWORD` and `USERNAME_TAKEN` are mapped onto the right input and focused. Every input has a label and is wired with `aria-invalid` and `aria-describedby`. Errors use `role=alert` and notices `role=status`. There's a skip link, visible focus rings and a reduced-motion setting. The password visibility toggle is labelled and uses `aria-pressed`.
+- **Theme.** Light/dark tokens follow the OS, and the user's saved theme overrides them. The preference is kept on the device and applied before first paint.
+- **Moved page.** The Phase 1 status page moved from `/` to `/status`; `/` is now a landing page.
+
+M5 test evidence:
+- `session.test.ts` (7):
+  - single-flight within a tab, and no network call when there is no session cookie;
+  - the CSRF header is sent and the token is never persisted;
+  - **two "tabs" refreshing at once against a server double with real rotation and reuse detection: with Web Locks both succeed and there are 0 reuse events. The control run without locks trips reuse detection, which shows the lock is what prevents it**;
+  - 401 or 403 means signed out, while 5xx or a network error keeps the session;
+  - logout clears memory and notifies the other tabs.
+- `client.test.ts` (6): bearer attached, never sent to public auth endpoints, one refresh-and-retry on 401 with no loop, proactive refresh, 204 and network handling.
+- Component tests:
+  - login (6): accessible validation and focus, safe `next` (`//evil.example` → `/app`), credential and rate-limit banners, resend for unverified accounts, password toggle.
+  - register (4): client errors, server field mapping, no email in the URL.
+  - reset (4): missing token, fragment removed, mismatched confirmation caught locally, weak password mapped to the field, expired-link recovery.
+  - route guard (5): restore on load, redirect with `next`, no logout when offline plus Retry, "signed out" vs "session ended" redirects.
+- Utilities: safe redirect, CSRF cookie parsing, fragment token, user-agent labels, error mapping, theme boot script.
+- Manual run (Chromium in the app's browser pane; backend jar on :8080, `next start` on :3000, Compose Postgres, Redis and Mailpit):
+  - **Scenario A.** Register → `/check-email` → link taken from Mailpit's API → `/verify-email` shows "Your email is verified" and the token is gone from the URL → sign in → `/app` → **reload: still signed in (one refresh call)**. JS can read only `ss_csrf`, and there's no JWT in either storage.
+  - **Two tabs.** A second tab restored the same session. Reloading both tabs at the same moment rotated the token without a single `auth.refresh.reuse_detected`, and the session stayed live. Signing out in one tab sent both tabs to sign-in.
+  - **Mobile (375 px).** No horizontal overflow, and the settings nav collapses to tabs. The profile theme change was saved, applied and announced.
+  - The console showed no errors.
+
+Found and fixed in M5:
+1. After an intentional sign-out the route guard's redirect beat the "signed out" notice. The auth context now records why a session ended (`logout` vs `expired`).
+2. A flaky test (failed 1 time in 6 under full-workspace load) turned out to be a real race: a ref updated in an effect lagged a render, so a session lost right after sign-in was misreported. It's now set synchronously, and the suite passed 5/5 consecutive full runs afterwards.
+3. The theme was applied only on the settings page; it's now persisted on the device and applied before first paint.
+4. jsdom 31 needs Node ≥ 22.22.2 (local Node is 22.17.1), so jsdom is pinned to 27.4.
+
+Known limits (by design, to revisit): rate-limit windows are fixed, not sliding; the duplicate-email path does the same Argon2 work as the new-account path, but its response timing isn't measured by a test. Concurrent refreshes from two tabs of one browser are treated as reuse by the server, so the client serialises them (Web Locks, verified in M5). Browsers without Web Locks (very old ones) fall back to per-tab single-flight only. If a refresh response is lost in transit after the server rotated the token, the next refresh looks like reuse and ends the session, so the user signs in again; a short reuse grace window could soften this later. The theme boot script is inline, so the Phase 10 CSP will need its hash.
 
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.

@@ -1,46 +1,28 @@
-import { fetchServiceStatus, type ServiceStatus } from '@/lib/service-health';
+import Link from 'next/link';
+import { HomeActions } from '@/components/home-actions';
+import { Logo } from '@/components/logo';
 
-export const dynamic = 'force-dynamic';
-
-const BADGE: Record<ServiceStatus['status'], string> = {
-  UP: 'bg-emerald-100 text-emerald-800',
-  DOWN: 'bg-amber-100 text-amber-800',
-  UNREACHABLE: 'bg-rose-100 text-rose-800',
-};
-
-export default async function StatusPage() {
-  const backendUrl = process.env.BACKEND_URL ?? 'http://localhost:8080';
-  const collabUrl = process.env.COLLAB_HEALTH_URL ?? 'http://localhost:1234/health';
-
-  const services = await Promise.all([
-    fetchServiceStatus('Backend API', `${backendUrl}/api/v1/health`),
-    fetchServiceStatus('Collaboration server', collabUrl),
-  ]);
-  const web: ServiceStatus = { name: 'Web app', url: '/', status: 'UP' };
-
+export default function LandingPage() {
   return (
-    <main className="mx-auto max-w-2xl px-6 py-16">
-      <h1 className="text-3xl font-semibold tracking-tight">SyncSpace</h1>
-      <p className="mt-2 text-slate-600">Foundation status — Phase 1</p>
-      <ul className="mt-8 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
-        {[web, ...services].map((s) => (
-          <li key={s.name} className="flex items-center justify-between px-5 py-4">
-            <div>
-              <p className="font-medium">{s.name}</p>
-              {s.checks && (
-                <p className="text-sm text-slate-500">
-                  {Object.entries(s.checks)
-                    .map(([k, v]) => `${k}: ${v}`)
-                    .join(' · ')}
-                </p>
-              )}
-            </div>
-            <span className={`rounded-full px-3 py-1 text-sm font-medium ${BADGE[s.status]}`}>
-              {s.status}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </main>
+    <div className="flex min-h-screen flex-col">
+      <header className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 py-5 sm:px-6">
+        <Logo />
+        <Link href="/status" className="text-sm text-muted-foreground hover:text-foreground">
+          System status
+        </Link>
+      </header>
+      <main
+        id="main"
+        className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-4 pb-24 text-center sm:px-6"
+      >
+        <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
+          Work together, in real time.
+        </h1>
+        <p className="mt-4 max-w-xl text-base text-muted-foreground sm:text-lg">
+          Documents, tasks and projects your whole team can edit at once, even offline.
+        </p>
+        <HomeActions />
+      </main>
+    </div>
   );
 }
