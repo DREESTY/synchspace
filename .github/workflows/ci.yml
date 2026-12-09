@@ -26,6 +26,18 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      # Download the pinned Maven distribution separately: verbose so a download error shows
+      # its real cause (the wrapper is silent by default), retried for transient network failures.
+      - name: Bootstrap Maven via wrapper
+        env:
+          MVNW_VERBOSE: 'true'
+        run: |
+          for attempt in 1 2 3; do
+            ./mvnw -B -ntp --version && exit 0
+            echo "::warning::Maven wrapper bootstrap failed (attempt $attempt/3)"
+            sleep $((attempt * 10))
+          done
+          exit 1
       # Integration tests use Testcontainers (Docker is available on ubuntu-latest).
       - run: ./mvnw -B -ntp verify
 
