@@ -46,7 +46,7 @@ _Last updated: 2026-12-10_
 
 ## Outstanding issues / blockers
 1. No GitHub remote, so the Phase 1 gate "CI green" is unverified.
-2. Local PATH: Oracle JDK 20's `javapath` precedes Temurin 21, so plain `java` is still 20. Maven (`mvnw`) uses `JAVA_HOME` (21) and works; running the jar needs JDK 21 explicitly until PATH is fixed.
+2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
 3. Docker Hub pulls from this network stall intermittently; Testcontainers aborts after 30 s. Pre-pulling `postgres:16-alpine` / `redis:7-alpine` with `docker pull` works around it.
 4. Repo lives in Dropbox — `node_modules`/`target`/`.next` should be excluded from sync.
 5. Next.js `output: 'standalone'` needs symlink rights on Windows, so it's opt-in (`NEXT_OUTPUT_STANDALONE=true`) for the Phase 11 image build.
