@@ -1,8 +1,15 @@
-# Test profile: values only tests need. Container connection details come from IntegrationTestBase.
+# Test profile: container connection details come from IntegrationTestBase.
 spring:
   mail:
     host: localhost
     port: 1
+syncspace:
+  scheduling:
+    enabled: false   # tests drive OutboxProcessor explicitly
+  security:
+    jwt:
+      key-file: ""   # ephemeral in-memory key per test JVM
+      generate-dev-key: true
 logging:
   level:
     org.testcontainers: WARN

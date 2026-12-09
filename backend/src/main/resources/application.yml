@@ -73,3 +73,50 @@ springdoc:
 logging:
   pattern:
     level: "%5p [%X{traceId:-}]"
+
+syncspace:
+  mail:
+    from: ${MAIL_FROM:SyncSpace <no-reply@syncspace.local>}
+  outbox:
+    poll-interval: PT2S
+  security:
+    # Where emailed links point (the Next.js app).
+    app-base-url: ${APP_BASE_URL:http://localhost:3000}
+    # Exact Origin values accepted on the cookie-authenticated endpoints (refresh, logout).
+    allowed-origins: ${ALLOWED_ORIGINS:http://localhost:3000}
+    # Direct peers whose X-Forwarded-For is trusted (the Next.js proxy).
+    trusted-proxies: ${TRUSTED_PROXIES:127.0.0.1,::1}
+    # Secrets: development values are marked "dev-only"; the prod profile refuses to start with them.
+    ip-hash-secret: ${IP_HASH_SECRET:dev-only-ip-hash-secret-change-me}
+    payload-key: ${OUTBOX_PAYLOAD_KEY:dev-only-outbox-payload-key-change-me}
+    jwt:
+      issuer: ${JWT_ISSUER:https://syncspace.local}
+      audience: ${JWT_AUDIENCE:syncspace}
+      access-token-ttl: PT15M
+      private-key-pem: ${JWT_PRIVATE_KEY_PEM:}
+      key-file: ${JWT_KEY_FILE:.local/jwt-dev-key.pem}
+      generate-dev-key: ${JWT_GENERATE_DEV_KEY:true}
+      previous-public-keys-pem: ${JWT_PREVIOUS_PUBLIC_KEYS_PEM:}
+    session:
+      remember-me-ttl: P30D
+      default-ttl: P1D
+    cookies:
+      secure: ${COOKIE_SECURE:true}
+      same-site: Lax
+    tokens:
+      email-verification-ttl: PT24H
+      password-reset-ttl: PT30M
+    # Fixed windows, counted in Redis per hashed subject.
+    rate-limits:
+      register-ip: { limit: 10, window: PT1H }
+      login-ip: { limit: 30, window: PT15M }
+      login-account-failures: { limit: 10, window: PT15M }
+      resend-verification-account: { limit: 3, window: PT1H }
+      resend-verification-ip: { limit: 20, window: PT1H }
+      forgot-password-ip: { limit: 10, window: PT1H }
+      forgot-password-account: { limit: 3, window: PT1H }
+      reset-password-ip: { limit: 20, window: PT1H }
+      verify-email-ip: { limit: 30, window: PT1H }
+      refresh-session: { limit: 60, window: PT1M }
+      change-password-user: { limit: 10, window: PT1H }
+      change-email-user: { limit: 5, window: PT1H }

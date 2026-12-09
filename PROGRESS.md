@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 2 M1)_
+_Last updated: 2026-12-10 (Phase 2 M2)_
 
 ## Milestones
 | Phase | Status |
@@ -50,7 +50,7 @@ Decisions (owner-approved 2026-12-10): RS256 JWTs; Google OAuth deferred (schema
 | Milestone | Status | Verified by |
 |---|---|---|
 | M1 Schema: V2 identity, V3 audit_logs + outbox_events, entities, Testcontainers with real DB roles | ✅ | `mvnw verify` 10/10 (2026-12-10) |
-| M2 Security core | ⏳ | |
+| M2 Security core: RS256/JWKS, session-bound access tokens, Argon2id, password policy, rate limiter, CSRF filter, audit, outbox, SMTP/Mailpit | ✅ | `mvnw verify` 41/41 (2026-12-10); Mailpit healthy in Compose |
 | M3 Auth endpoints | ⏳ | |
 | M4 Account endpoints | ⏳ | |
 | M5 Frontend | ⏳ | |
@@ -59,6 +59,14 @@ Decisions (owner-approved 2026-12-10): RS256 JWTs; Google OAuth deferred (schema
 M1 test evidence (`SchemaIntegrationTest`, `FoundationIntegrationTest`): Flyway V1–V3 installed by `syncspace_migrator`; app connects as `syncspace_app`; Hibernate `validate` passes; email unique + case-insensitive (lookup by lower/upper case); username format enforced by DB; app role gets *permission denied* on UPDATE/DELETE of `audit_logs`; trigger blocks UPDATE/DELETE even for the owner role; refresh-token hash must be 32 bytes; collab role denied on `users`. Anonymous request to an unknown route now returns 401 (was 404 in Phase 1) — no route-existence leak.
 
 Found and fixed in M1: JDBC binds strings as varchar, so `citext = varchar` compared case-sensitively; email/username lookups now cast to citext.
+
+M2 test evidence:
+- `JwtTokenTest`: RS256 + `kid` (RFC 7638 thumbprint) + `sub`/`sid`/`ver`/`aud`/15-min lifetime; rejects foreign-key, expired, wrong issuer/audience tokens; previous key still verifies (rotation); JWKS has no private members.
+- `SecurityChainIntegrationTest`: JWKS public with `max-age=300`; valid token on a live session → 200; missing/garbage token → 401 problem+json with `WWW-Authenticate: Bearer`; **revoked session and `token_version` bump invalidate existing access tokens immediately**; token claiming another user's session or a DISABLED user → 401; `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`; `/actuator/prometheus` no longer public (closes Phase 1 issue #6).
+- `CsrfProtectionFilterTest`: refresh/logout need an exact allow-listed `Origin` (rejects missing, foreign, and `localhost:3000.evil.example`) **and** matching `X-CSRF-Token`/`ss_csrf`; other paths untouched.
+- `SecurityPrimitivesTest`: Argon2id `m=19456,t=2,p=1`, salted; password policy (length by code points, common/trivial, personal info); 256-bit base64url tokens → 32-byte SHA-256; `X-Forwarded-For` ignored from untrusted peers and walked right-to-left from trusted ones; AES-GCM seal/open with tamper detection.
+- `RateLimiterIntegrationTest` (real Redis): limit then 429 with `Retry-After`; independent subjects/policies; keys expire with the window.
+- `OutboxIntegrationTest` (real Postgres): secret encrypted at rest, delivered exactly once, secret field scrubbed after delivery; rolled-back transaction writes no event; SMTP failure backs off and retries without duplicates; enqueue outside a transaction is refused.
 
 ## Outstanding issues / blockers
 1. No GitHub remote, so the Phase 1 gate "CI green" is unverified.

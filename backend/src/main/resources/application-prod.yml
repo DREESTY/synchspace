@@ -3,3 +3,12 @@ logging:
   structured:
     format:
       console: ecs
+
+syncspace:
+  security:
+    jwt:
+      # Production must provide JWT_PRIVATE_KEY_PEM; generation is refused (ProductionSecretsGuard).
+      generate-dev-key: false
+      key-file: ""
+    cookies:
+      secure: true

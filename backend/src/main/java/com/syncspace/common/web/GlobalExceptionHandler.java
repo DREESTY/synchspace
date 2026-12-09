@@ -1,5 +1,7 @@
 package com.syncspace.common.web;
 
+import com.syncspace.common.error.ApiException;
+import com.syncspace.common.error.RateLimitedException;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +29,18 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
     private static final String TYPE_BASE = "https://syncspace.dev/problems/";
+
+    @ExceptionHandler(ApiException.class)
+    public ResponseEntity<Object> handleApi(ApiException ex, WebRequest request) {
+        ProblemDetail body = ProblemDetail.forStatusAndDetail(ex.getStatus(), ex.getMessage());
+        body.setProperty("code", ex.getCode());
+        ex.getProperties().forEach(body::setProperty);
+        HttpHeaders headers = new HttpHeaders();
+        if (ex instanceof RateLimitedException rl) {
+            headers.set(HttpHeaders.RETRY_AFTER, Long.toString(rl.getRetryAfterSeconds()));
+        }
+        return createResponseEntity(body, headers, ex.getStatus(), request);
+    }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Object> handleUnexpected(Exception ex, WebRequest request) {
