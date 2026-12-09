@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 2 M3)_
+_Last updated: 2026-12-10 (Phase 2 M4)_
 
 ## Milestones
 | Phase | Status |
@@ -52,7 +52,7 @@ Decisions (owner-approved 2026-12-10): RS256 JWTs; Google OAuth deferred (schema
 | M1 Schema: V2 identity, V3 audit_logs + outbox_events, entities, Testcontainers with real DB roles | ✅ | `mvnw verify` 10/10 (2026-12-10) |
 | M2 Security core: RS256/JWKS, session-bound access tokens, Argon2id, password policy, rate limiter, CSRF filter, audit, outbox, SMTP/Mailpit | ✅ | `mvnw verify` 41/41 (2026-12-10); Mailpit healthy in Compose |
 | M3 Auth endpoints: register, verify-email, resend-verification, login, refresh (rotation + reuse detection), logout, forgot/reset password; auth email templates | ✅ | `mvnw verify` 69/69 (2026-12-10); manual register → Mailpit → verify → login against Compose |
-| M4 Account endpoints | ⏳ | |
+| M4 Account endpoints: `GET/PATCH /me`, `POST /me/password`, `POST /me/email`, `GET /me/sessions`, `DELETE /me/sessions/{id}`, `DELETE /me/sessions?others=true` | ✅ | `mvnw verify` 79/79 (2026-12-10) |
 | M5 Frontend | ⏳ | |
 | M6 E2E + CI | ⏳ | |
 
@@ -73,6 +73,24 @@ M3 test evidence (all over real HTTP against Testcontainers Postgres + Redis, ea
 - `SessionLifecycleIntegrationTest` (13): login returns access token + user, `Cache-Control: no-store`, no refresh token in the body; `ss_rt` is `HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth`, session-scoped unless "remember me" (`Max-Age=2592000`); `ss_csrf` readable by JS. Wrong password vs unknown email → identical 401. 10 failures lock the account for the window even from new IPs; 31st attempt per IP → 429. **Refresh using cookies only (page reload) works and rotates the token within one family.** Refresh/logout without Origin+CSRF or with a header that doesn't match the cookie → 403, and the refresh token is not consumed. **Replaying a rotated refresh token → 401, cookies cleared, family + session revoked (`REFRESH_TOKEN_REUSE`), the legitimate holder's newer refresh token and all access tokens of that session stop working, audit row written.** Expired/missing refresh token → 401. Logout revokes only the current session (another device keeps working). Disabled account → refresh 401, login 403 `ACCOUNT_DISABLED`.
 - `PasswordResetIntegrationTest` (6): forgot-password gives the same 202 for known/unknown emails and emails only real accounts (30-minute link). A weak new password → 422 without consuming the token. **Reset revokes every session on every device (access + refresh), old password stops working, new one works, link is single-use, "password changed" notice sent, audited.** A newer link invalidates older ones; expired link → 400. A reset link also verifies a pending account. Limits: 3 per account per hour across IPs, 10 per IP per hour.
 - Manual (Compose + Mailpit v1.27.11, backend jar on :8089): register 202 → email from `SyncSpace <no-reply@syncspace.local>` in Mailpit → token from the link → verify-email 200 → login 200. Dev JWT key written to the gitignored `backend/.local/`.
+
+M4 test evidence (`AccountIntegrationTest`, 10):
+- `/me` needs a bearer token (401 otherwise) and never exposes `passwordHash`/`tokenVersion`.
+- PATCH: trims names, validates the time zone (IANA) and username format, returns 409 `USERNAME_TAKEN` case-insensitively, and returns 409 `VERSION_CONFLICT` for a stale `version`. Every successful edit, including profile-only ones, advances `version` exactly once.
+- Password change:
+  - Wrong current password → 400. Weak or unchanged new password → 422.
+  - On success, the old access token dies and a new one for this session is returned (`no-store`). This session can still refresh. **Every other session is revoked (access + refresh).** A notice email is sent.
+  - Limited to 10 per user per hour.
+- Email change:
+  - Needs the current password; the same address → 400.
+  - **An address that's already in use gets the identical 202 and no email is sent.**
+  - Otherwise a link goes to the new address and nothing changes until it's clicked. Then login works with the new address only and the old address is notified.
+  - If someone registers the address in the meantime, the link fails with 409 `EMAIL_UNAVAILABLE`.
+- Sessions: listed with a `current` flag and no IP data. Revoking one kills its access and refresh tokens immediately while other devices keep working. "Sign out others" keeps only the caller. Revoking another user's session → 404.
+
+Found and fixed in M4: forcing a version bump with `OPTIMISTIC_FORCE_INCREMENT` incremented again at commit, so the client got a stale `version`. The update now takes a row lock (`FOR UPDATE`), checks the version, and marks the entity modified so `@Version` advances once. This also removes the check-then-update race.
+
+Deferred from the documented `/me` surface, as each depends on later phases: `POST /me/avatar` (attachments, Phase 4) and `DELETE /me` (sole-OWNER check, Phase 3).
 
 Known limits (by design, to revisit): rate-limit windows are fixed, not sliding; the duplicate-email path does the same Argon2 work as the new-account path, but its response timing isn't measured by a test. Concurrent refreshes from two tabs of one browser are treated as reuse by the server, so the client must serialise them (Web Locks, M5).
 

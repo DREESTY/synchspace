@@ -72,6 +72,11 @@ public class User {
         updatedAt = Instant.now();
     }
 
+    /** Marks the account as modified (e.g. a profile edit) so its {@code @Version} advances once. */
+    public void markModified(Instant now) {
+        updatedAt = now;
+    }
+
     public void markEmailVerified(Instant now) {
         if (status == UserStatus.PENDING_VERIFICATION) {
             status = UserStatus.ACTIVE;
