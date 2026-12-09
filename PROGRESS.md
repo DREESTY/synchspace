@@ -1,13 +1,13 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10_
+_Last updated: 2026-12-10 (Phase 2 M1)_
 
 ## Milestones
 | Phase | Status |
 |---|---|
 | 0 Architecture & planning | ✅ Approved (owner continued to Phase 1) |
-| 1 Foundation | 🟡 Built and verified locally — CI not yet run (no GitHub remote) |
-| 2 Authentication | ⏳ Pending |
+| 1 Foundation | ✅ Merged (PR #1), CI green |
+| 2 Authentication | 🟡 In progress on `phase-2-auth` (see below) |
 | 3 Workspaces | ⏳ Pending |
 | 4 Documents | ⏳ Pending |
 | 5 Real-time collaboration | ⏳ Pending |
@@ -43,6 +43,22 @@ _Last updated: 2026-12-10_
 | Manual: Redis stopped | ✅ backend 503 DOWN, collab 503 (redis DOWN); both recover to 200 after restart |
 | Manual: DB roles | ✅ `flyway_schema_history.installed_by = syncspace_migrator`; `syncspace_app` has SELECT/INSERT/UPDATE/DELETE only on `shedlock` |
 | GitHub Actions CI | ⏳ not run — no remote configured |
+
+## Phase 2 — Authentication (in progress)
+Decisions (owner-approved 2026-12-10): RS256 JWTs; Google OAuth deferred (schema ready); auth emails via the transactional outbox (V3); Scenario A steps 1–4 = register → verify email → log in → session survives reload; duplicate-email registration returns the same 202, sends **no** email, is audit-logged and IP rate-limited.
+
+| Milestone | Status | Verified by |
+|---|---|---|
+| M1 Schema: V2 identity, V3 audit_logs + outbox_events, entities, Testcontainers with real DB roles | ✅ | `mvnw verify` 10/10 (2026-12-10) |
+| M2 Security core | ⏳ | |
+| M3 Auth endpoints | ⏳ | |
+| M4 Account endpoints | ⏳ | |
+| M5 Frontend | ⏳ | |
+| M6 E2E + CI | ⏳ | |
+
+M1 test evidence (`SchemaIntegrationTest`, `FoundationIntegrationTest`): Flyway V1–V3 installed by `syncspace_migrator`; app connects as `syncspace_app`; Hibernate `validate` passes; email unique + case-insensitive (lookup by lower/upper case); username format enforced by DB; app role gets *permission denied* on UPDATE/DELETE of `audit_logs`; trigger blocks UPDATE/DELETE even for the owner role; refresh-token hash must be 32 bytes; collab role denied on `users`. Anonymous request to an unknown route now returns 401 (was 404 in Phase 1) — no route-existence leak.
+
+Found and fixed in M1: JDBC binds strings as varchar, so `citext = varchar` compared case-sensitively; email/username lookups now cast to citext.
 
 ## Outstanding issues / blockers
 1. No GitHub remote, so the Phase 1 gate "CI green" is unverified.

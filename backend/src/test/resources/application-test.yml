@@ -1,0 +1,9 @@
+# Test profile: values only tests need. Container connection details come from IntegrationTestBase.
+spring:
+  mail:
+    host: localhost
+    port: 1
+logging:
+  level:
+    org.testcontainers: WARN
+    com.github.dockerjava: WARN

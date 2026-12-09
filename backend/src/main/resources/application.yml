@@ -29,6 +29,12 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
+  mail:
+    # Local dev delivers to Mailpit (infra/docker-compose.yml): UI on http://localhost:8025
+    host: ${SMTP_HOST:localhost}
+    port: ${SMTP_PORT:1025}
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
   mvc:
     problemdetails:
       enabled: true
@@ -47,6 +53,10 @@ management:
     web:
       exposure:
         include: health,info,prometheus
+  health:
+    mail:
+      # Email is delivered asynchronously via the outbox; an SMTP outage must not mark the API DOWN.
+      enabled: false
   endpoint:
     health:
       probes:
