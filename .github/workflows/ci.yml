@@ -57,3 +57,51 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+  e2e:
+    name: End-to-end (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Start Postgres, Redis and Mailpit
+        run: docker compose -f infra/docker-compose.yml up -d --wait
+      - name: Build backend jar (tests run in the backend job)
+        working-directory: backend
+        env:
+          MVNW_VERBOSE: 'true'
+        run: |
+          for attempt in 1 2 3; do
+            ./mvnw -B -ntp --version && break
+            echo "::warning::Maven wrapper bootstrap failed (attempt $attempt/3)"
+            sleep $((attempt * 10))
+          done
+          ./mvnw -B -ntp -DskipTests package
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @syncspace/web build
+      - name: Install Chromium for Playwright
+        working-directory: e2e
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run end-to-end tests
+        working-directory: e2e
+        run: pnpm test:e2e
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+          retention-days: 7
+      - name: Service logs on failure
+        if: failure()
+        run: docker compose -f infra/docker-compose.yml logs --tail=200

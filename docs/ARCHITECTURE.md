@@ -143,14 +143,14 @@ sequenceDiagram
   N->>S: forward
   S->>DB: load user, verify Argon2id hash, check status=ACTIVE
   S->>DB: create user_session + refresh_token(family F, hash)
-  S-->>B: 200 {accessToken (JWT, 15m)} + Set-Cookie: ss_rt (HttpOnly, Secure, SameSite=Lax, Path=/api/auth)
+  S-->>B: 200 {accessToken (JWT, 15m)} + Set-Cookie: ss_rt (HttpOnly, Secure, SameSite=Lax, Path=/api/v1/auth)
   Note over B: access token kept in memory only (never localStorage)
   B->>H: WSS connect, auth message {token: accessToken, documentName}
   H->>H: verify JWT signature via cached JWKS (EdDSA/RS256)
   H->>S: POST /internal/collab/authorize {userId, docId} (service token)
   S-->>H: {permission: EDIT|COMMENT|VIEW|NONE, workspaceId}
   H-->>B: synced (readOnly if VIEW/COMMENT)
-  B->>N: POST /api/auth/refresh (cookie + X-CSRF header)
+  B->>N: POST /api/v1/auth/refresh (cookie + X-CSRF header)
   N->>S: forward
   S->>DB: lookup hash — if already rotated → REUSE → revoke family F + session
   S-->>B: new access token + rotated cookie
@@ -160,8 +160,10 @@ Decisions:
 - **Access token:** JWT, 15 min, signed with an **asymmetric key** (EdDSA or RS256). Backend exposes `/.well-known/jwks.json`; Hocuspocus verifies locally without sharing a secret. Claims: `sub`, `sid` (session id), `ver` (token version, bumped on password change), `exp`.
 - **Refresh token:** 256-bit random opaque value, only its SHA-256 hash stored. Rotation on every use; each belongs to a `family_id`. Presenting an already-rotated token ⇒ **reuse detected** ⇒ revoke whole family + session + audit log entry.
 - **Remember me:** controls refresh lifetime (session cookie / 1 day vs. persistent 30 days).
+- **Concurrent tabs (implemented in Phase 2):** tabs share the refresh cookie, so the client serialises refreshes with the Web Locks API (and collapses concurrent refreshes within a tab); otherwise two tabs rotating at once would look like token reuse and end the session. Sign-in/out propagate between tabs via `BroadcastChannel`.
+- **Client IP behind the proxy (implemented in Phase 2):** the backend derives the client IP (rate limits, audit hashes) from `X-Forwarded-For`, honoured only from `syncspace.security.trusted-proxies`. The Next.js middleware strips client-supplied `X-Forwarded-For`/`X-Real-IP`/`Forwarded` on `/api/*`, so the proxy forwards only the real peer address — otherwise any visitor could choose their own IP and escape per-IP limits. In production behind a load balancer that **overwrites** `X-Forwarded-For`, set `TRUST_UPSTREAM_FORWARDED_FOR=true` on the web tier and add the web tier to the backend's trusted proxies (Phase 11).
 - **Same-origin cookie:** the browser talks to `/api/*` on the frontend origin, proxied by Next.js rewrites. This keeps the refresh cookie first-party even when frontend and backend live on different hosting domains (avoids Safari third-party-cookie breakage). WebSockets go direct to the collab host because the token travels in the Hocuspocus auth message, not a cookie.
-- **CSRF:** only cookie-authenticated endpoints (`/api/auth/refresh`, `/api/auth/logout`) are CSRF-exposed. They require a double-submit token (`ss_csrf` cookie echoed in `X-CSRF-Token`) **and** an `Origin` allow-list check. All other endpoints use `Authorization: Bearer`, which isn't sent automatically.
+- **CSRF:** only cookie-authenticated endpoints (`/api/v1/auth/refresh`, `/api/v1/auth/logout`) are CSRF-exposed. They require a double-submit token (`ss_csrf` cookie echoed in `X-CSRF-Token`) **and** an `Origin` allow-list check. All other endpoints use `Authorization: Bearer`, which isn't sent automatically.
 - **Email verification gate:** status `PENDING_VERIFICATION` users get `403 EMAIL_NOT_VERIFIED` after a *correct* password (so no enumeration), with a resend action. Unknown email and wrong password return the identical `401 INVALID_CREDENTIALS` with comparable timing (dummy hash verification).
 - **Hashing:** Argon2id (Spring Security `Argon2PasswordEncoder`, m=19 MiB, t=2, p=1 — OWASP baseline).
 - **Tokens for email verify / reset / invites:** random 256-bit, hash stored, single-use, expiry (verify 24h, reset 30m, invite 7d).

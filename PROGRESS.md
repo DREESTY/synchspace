@@ -1,13 +1,13 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 2 M5)_
+_Last updated: 2026-12-10 (Phase 2 M6)_
 
 ## Milestones
 | Phase | Status |
 |---|---|
 | 0 Architecture & planning | ✅ Approved (owner continued to Phase 1) |
 | 1 Foundation | ✅ Merged (PR #1), CI green |
-| 2 Authentication | 🟡 In progress on `phase-2-auth` (see below) |
+| 2 Authentication | 🟡 All milestones done on `phase-2-auth` and verified locally; CI e2e job not yet run on GitHub (needs a PR) |
 | 3 Workspaces | ⏳ Pending |
 | 4 Documents | ⏳ Pending |
 | 5 Real-time collaboration | ⏳ Pending |
@@ -44,7 +44,7 @@ _Last updated: 2026-12-10 (Phase 2 M5)_
 | Manual: DB roles | ✅ `flyway_schema_history.installed_by = syncspace_migrator`; `syncspace_app` has SELECT/INSERT/UPDATE/DELETE only on `shedlock` |
 | GitHub Actions CI | ✅ green on PR #1 (after the Maven-wrapper bootstrap fix) |
 
-## Phase 2 — Authentication (in progress)
+## Phase 2 — Authentication (complete locally; awaiting CI on a PR)
 Decisions (owner-approved 2026-12-10): RS256 JWTs; Google OAuth deferred (schema ready); auth emails via the transactional outbox (V3); Scenario A steps 1–4 = register → verify email → log in → session survives reload; duplicate-email registration returns the same 202, sends **no** email, is audit-logged and IP rate-limited.
 
 | Milestone | Status | Verified by |
@@ -54,7 +54,7 @@ Decisions (owner-approved 2026-12-10): RS256 JWTs; Google OAuth deferred (schema
 | M3 Auth endpoints: register, verify-email, resend-verification, login, refresh (rotation + reuse detection), logout, forgot/reset password; auth email templates | ✅ | `mvnw verify` 69/69 (2026-12-10); manual register → Mailpit → verify → login against Compose |
 | M4 Account endpoints: `GET/PATCH /me`, `POST /me/password`, `POST /me/email`, `GET /me/sessions`, `DELETE /me/sessions/{id}`, `DELETE /me/sessions?others=true` | ✅ | `mvnw verify` 79/79 (2026-12-10) |
 | M5 Frontend: register, check-email, verify-email, login, forgot/reset password, `/app`, settings (profile, security: password, email, sessions); in-memory access token, cross-tab refresh | ✅ | JS tests 72/72 (shared 10, collab 4, web 58), stable over 5 consecutive full-workspace runs; lint/typecheck/build clean; manual browser run of Scenario A 1–4 against Compose + Mailpit (2026-12-10) |
-| M6 E2E + CI | ⏳ | |
+| M6 Playwright e2e (Scenario A 1–4, password reset, two tabs, session revocation, password change, rate-limit spoofing) + CI `e2e` job | ✅ locally · ⏳ CI | `pnpm test:e2e` 7/7 in 3 consecutive runs with Edge and 1 run with Playwright Chromium 1255 (2026-12-10); JS unit tests 74/74; CI job not yet run (CI triggers on PRs and `main` only) |
 
 M1 test evidence (`SchemaIntegrationTest`, `FoundationIntegrationTest`): Flyway V1–V3 installed by `syncspace_migrator`; app connects as `syncspace_app`; Hibernate `validate` passes; email unique + case-insensitive (lookup by lower/upper case); username format enforced by DB; app role gets *permission denied* on UPDATE/DELETE of `audit_logs`; trigger blocks UPDATE/DELETE even for the owner role; refresh-token hash must be 32 bytes; collab role denied on `users`. Anonymous request to an unknown route now returns 401 (was 404 in Phase 1) — no route-existence leak.
 
@@ -132,6 +132,36 @@ Found and fixed in M5:
 3. The theme was applied only on the settings page; it's now persisted on the device and applied before first paint.
 4. jsdom 31 needs Node ≥ 22.22.2 (local Node is 22.17.1), so jsdom is pinned to 27.4.
 
+M6 — end-to-end tests (`e2e/`, Playwright 1.65), against the real stack: backend jar, `next start`, and Compose Postgres, Redis and Mailpit. Emails are read from Mailpit's API.
+- `scenario-a.spec.ts`:
+  - **Scenario A 1–4** through the UI: register, check-email, sign-in blocked until verified, verify via the Mailpit link (token removed from the URL), sign in.
+  - Cookie attributes: `ss_rt` is HttpOnly, Secure, SameSite=Lax, `Path=/api/v1/auth`. No JWT is readable by JS.
+  - **The reload restores the session (refresh returns 200)**, and a deep link opened in a new tab works too.
+  - Protected pages redirect to sign-in and come back afterwards.
+- `password-reset.spec.ts`: forgot → email → reset.
+  - A weak password is rejected without consuming the link.
+  - Another device's session ends.
+  - The old password fails and the new one works.
+  - The link is single-use, and a "password changed" email is sent.
+- `sessions.spec.ts`:
+  - Two tabs reload simultaneously 3 times and stay signed in, so rotation never trips reuse detection. Signing out in one tab signs out the other.
+  - Revoking another device from Security settings ends that device's session.
+  - A password change keeps this session and signs out the others.
+- `rate-limit.spec.ts`: 21 requests, each with a different spoofed `X-Forwarded-For`/`X-Real-IP`/`Forwarded`, still hit the per-IP limit (the 21st → 429).
+- CI job `e2e`: Compose up, backend jar (`-DskipTests`; the backend job runs the tests), web build, `playwright install --with-deps chromium`, run. On failure it uploads the HTML report and dumps the service logs.
+
+**Security bug found and fixed in M6:** per-IP rate limits could be bypassed through the web proxy.
+- The Next.js rewrite proxy *appends* to a client-supplied `X-Forwarded-For`. The backend trusts the proxy hop, so it took the client-chosen value as the client IP.
+- Reproduced: 12 registrations with spoofed headers all got 202 and created 12 limiter buckets.
+- Fix: `apps/web/src/middleware.ts` strips client forwarding headers on `/api/*`. After the fix, the same attack produced 1 bucket and requests 11–12 got 429.
+- Covered by a middleware unit test and the e2e regression test above. ARCHITECTURE.md now documents the production setting (`TRUST_UPSTREAM_FORWARDED_FOR`).
+- M2's backend tests only covered the backend in isolation, which is why this wasn't caught earlier.
+
+Other M6 notes:
+- Local runs can use an installed Chromium-based browser (`PW_CHANNEL=msedge`), because Playwright's 172 MB Chromium download took over 30 minutes on this network. CI always uses the pinned Chromium.
+- Next.js's route announcer also has `role="alert"`, so e2e alert locators are scoped to `main`.
+- Each run clears the rate-limit keys in the local Redis (global setup), because all browser traffic arrives from the same local proxy address.
+
 Known limits (by design, to revisit): rate-limit windows are fixed, not sliding; the duplicate-email path does the same Argon2 work as the new-account path, but its response timing isn't measured by a test. Concurrent refreshes from two tabs of one browser are treated as reuse by the server, so the client serialises them (Web Locks, verified in M5). Browsers without Web Locks (very old ones) fall back to per-tab single-flight only. If a refresh response is lost in transit after the server rotated the token, the next refresh looks like reuse and ends the session, so the user signs in again; a short reuse grace window could soften this later. The theme boot script is inline, so the Phase 10 CSP will need its hash.
 
 ## Outstanding issues / blockers
@@ -140,7 +170,7 @@ Known limits (by design, to revisit): rate-limit windows are fixed, not sliding;
 3. Docker Hub pulls from this network stall intermittently; Testcontainers aborts after 30 s. Pre-pulling `postgres:16-alpine` / `redis:7-alpine` with `docker pull` works around it.
 4. Repo lives in Dropbox — `node_modules`/`target`/`.next` should be excluded from sync.
 5. Next.js `output: 'standalone'` needs symlink rights on Windows, so it's opt-in (`NEXT_OUTPUT_STANDALONE=true`) for the Phase 11 image build.
-6. `/actuator/prometheus` is unauthenticated; restrict in Phase 2/10 when security lands.
+6. ~~`/actuator/prometheus` is unauthenticated~~ — resolved in Phase 2 M2 (requires authentication).
 
 ## Architecture decisions
 See `docs/ARCHITECTURE.md` §9. Deviations from the original brief:
@@ -160,5 +190,5 @@ Phase 1 implementation notes:
 3. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Add a GitHub remote, push, confirm CI green → close Phase 1.
-- Phase 2 — Authentication (V2 identity tables, register/verify/login/refresh/logout/reset, JWKS).
+- Open a PR `phase-2-auth` → `main` so CI (backend, TypeScript, e2e) runs; fix anything it finds; owner reviews and merges → closes Phase 2.
+- Phase 3 — Workspaces (also unblocks `DELETE /me`); `POST /me/avatar` follows attachments in Phase 4.

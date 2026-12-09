@@ -40,3 +40,7 @@ test-results/
 
 # Local generated secrets (dev JWT key)
 .local/
+
+# Playwright
+e2e/test-results/
+e2e/playwright-report/
