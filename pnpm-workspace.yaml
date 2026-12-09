@@ -1,6 +1,7 @@
 packages:
   - apps/*
   - packages/*
+  - e2e
 
 # pnpm 10 blocks dependency install scripts unless allow-listed.
 onlyBuiltDependencies:

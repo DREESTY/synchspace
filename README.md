@@ -13,7 +13,8 @@ Design docs: [Architecture](docs/ARCHITECTURE.md) · [Database](docs/DATABASE.md
 | `apps/web/` | Next.js 15 App Router frontend |
 | `packages/shared/` | Zod schemas and types shared by web + collab |
 | `packages/api-types/` | TypeScript types generated from the backend OpenAPI spec |
-| `infra/` | Docker Compose for Postgres 16 + Redis 7, DB role setup |
+| `e2e/` | Playwright end-to-end tests against the full local stack |
+| `infra/` | Docker Compose for Postgres 16, Redis 7 and Mailpit; DB role setup |
 
 ## Prerequisites
 
@@ -25,7 +26,7 @@ Design docs: [Architecture](docs/ARCHITECTURE.md) · [Database](docs/DATABASE.md
 
 ```powershell
 pnpm install
-pnpm infra:up                        # Postgres on :5433, Redis on :6379
+pnpm infra:up                        # Postgres :5433, Redis :6379, Mailpit :1025 / UI :8025
 cd backend; .\mvnw.cmd spring-boot:run   # API on :8080 (runs Flyway on start)
 pnpm --filter @syncspace/shared build
 pnpm dev:collab                      # collab server on :1234
@@ -41,7 +42,8 @@ Override ports and passwords via a root `.env` (see `.env.example`).
 |---|---|
 | Backend | http://localhost:8080/api/v1/health · http://localhost:8080/actuator/health |
 | Collab | http://localhost:1234/health |
-| Web | http://localhost:3000 (status page showing all three) |
+| Web | http://localhost:3000 (sign-in at `/login`; service status at `/status`) |
+| Mailpit (dev email inbox) | http://localhost:8025 |
 | API docs | http://localhost:8080/swagger-ui |
 
 ## Checks
@@ -50,5 +52,20 @@ Override ports and passwords via a root `.env` (see `.env.example`).
 pnpm lint; pnpm typecheck; pnpm test; pnpm build
 cd backend; .\mvnw.cmd verify        # needs Docker (Testcontainers)
 ```
+
+### End-to-end tests (Playwright)
+
+Needs Docker running and both apps built; Playwright starts the backend jar and `next start` itself
+(or reuses ones already running on :8080 / :3000).
+
+```powershell
+pnpm infra:up
+cd backend; .\mvnw.cmd -DskipTests package; cd ..
+pnpm --filter "@syncspace/web..." build   # web + the workspace packages it depends on
+cd e2e; pnpm exec playwright install chromium   # first time only
+pnpm test:e2e
+```
+
+Emails are read from Mailpit's API. The run clears rate-limit counters in the local Redis first.
 
 Regenerate API types while the backend is running: `pnpm --filter @syncspace/api-types generate`.
