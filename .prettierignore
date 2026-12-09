@@ -1,0 +1,8 @@
+pnpm-lock.yaml
+backend/
+**/.next/
+**/dist/
+**/coverage/
+docs/
+*.md
+packages/api-types/src/schema.d.ts

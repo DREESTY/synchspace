@@ -5,8 +5,8 @@ _Last updated: 2026-12-10_
 ## Milestones
 | Phase | Status |
 |---|---|
-| 0 Architecture & planning | ✅ Plan written — **awaiting owner approval** |
-| 1 Foundation | ⏳ Pending |
+| 0 Architecture & planning | ✅ Approved (owner continued to Phase 1) |
+| 1 Foundation | 🟡 Built and verified locally — CI not yet run (no GitHub remote) |
 | 2 Authentication | ⏳ Pending |
 | 3 Workspaces | ⏳ Pending |
 | 4 Documents | ⏳ Pending |
@@ -19,15 +19,38 @@ _Last updated: 2026-12-10_
 | 11 Production deployment | ⏳ Pending |
 | 12 Final QA | ⏳ Pending |
 
-## Implemented features
-None yet (folder skeleton only).
+## Implemented features (Phase 1)
+- **Monorepo:** pnpm workspaces (`apps/*`, `packages/*`), strict shared tsconfig, ESLint 9 flat config (incl. Next plugin), Prettier, `.editorconfig`, `.gitattributes` (LF for `mvnw`/`*.sh`), `.env.example`, README.
+- **Backend** (Spring Boot 3.5.16, Java 21, Maven Wrapper 3.3.4 / Maven 3.9.16):
+  - `GET /api/v1/health` (200 UP / 503 DOWN), Actuator `/actuator/health` with db + redis components and liveness/readiness probes, `/actuator/prometheus`.
+  - RFC 9457 problem+json for all errors with `code` and `traceId`; no stack traces or messages leaked.
+  - `X-Request-Id` trace id filter → logging MDC → response header; JSON (ECS) logs under the `prod` profile.
+  - Flyway V1 baseline: `citext`, `pg_trgm`, `shedlock`. `ddl-auto=validate`. Flyway runs as `syncspace_migrator`, app as `syncspace_app` (DML only).
+  - springdoc OpenAPI at `/v3/api-docs`, Swagger UI at `/swagger-ui`.
+- **Collab server** (Hocuspocus 4.10, TypeScript): Zod-validated env, pino logging, `GET /health` probing Postgres (as restricted `syncspace_collab` role) and Redis with timeouts; graceful shutdown. No auth or persistence yet (Phase 5).
+- **Web** (Next.js 15.5, React 19, Tailwind 4): status page showing web/backend/collab health; `/api/*` same-origin rewrite proxy to the backend.
+- **Packages:** `@syncspace/shared` (health schemas), `@syncspace/api-types` (generated from the live OpenAPI spec).
+- **Infra:** `infra/docker-compose.yml` (postgres:16-alpine on 5433, redis:7-alpine on 6379, healthchecks, volumes); init script creating the three DB roles from DATABASE.md with default privileges.
+- **CI:** `.github/workflows/ci.yml` — backend `mvnw verify` (Testcontainers) and TS format/lint/typecheck/test/build.
 
-## Test results
-None yet — no code exists.
+## Test results (run locally 2026-12-10, Windows 11)
+| Check | Result |
+|---|---|
+| Backend `mvnw verify` — `FoundationIntegrationTest` (Testcontainers PG16 + Redis 7) | ✅ 3/3: Flyway baseline applied, health UP with db+redis, 404 is problem+json with traceId |
+| `pnpm format:check`, `lint`, `typecheck`, `build` | ✅ all pass |
+| `pnpm test` | ✅ 10/10 (shared 3, collab 4, web 3) |
+| Manual: all three services against Compose | ✅ backend `/api/v1/health` 200, collab `/health` 200 (postgres UP, redis UP), web status page shows all UP in a browser, `/api/v1/health` via web proxy 200 |
+| Manual: Redis stopped | ✅ backend 503 DOWN, collab 503 (redis DOWN); both recover to 200 after restart |
+| Manual: DB roles | ✅ `flyway_schema_history.installed_by = syncspace_migrator`; `syncspace_app` has SELECT/INSERT/UPDATE/DELETE only on `shedlock` |
+| GitHub Actions CI | ⏳ not run — no remote configured |
 
 ## Outstanding issues / blockers
-1. **Build environment:** the current cloud workspace blocks Maven Central and Docker Hub. Java backend and Docker stack cannot be compiled/run here. Needs owner decision (see Phase 0 checkpoint).
-2. No GitHub remote configured yet.
+1. No GitHub remote, so the Phase 1 gate "CI green" is unverified.
+2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
+3. Docker Hub pulls from this network stall intermittently; Testcontainers aborts after 30 s. Pre-pulling `postgres:16-alpine` / `redis:7-alpine` with `docker pull` works around it.
+4. Repo lives in Dropbox — `node_modules`/`target`/`.next` should be excluded from sync.
+5. Next.js `output: 'standalone'` needs symlink rights on Windows, so it's opt-in (`NEXT_OUTPUT_STANDALONE=true`) for the Phase 11 image build.
+6. `/actuator/prometheus` is unauthenticated; restrict in Phase 2/10 when security lands.
 
 ## Architecture decisions
 See `docs/ARCHITECTURE.md` §9. Deviations from the original brief:
@@ -36,10 +59,16 @@ See `docs/ARCHITECTURE.md` §9. Deviations from the original brief:
 - Next.js `/api` rewrite proxy so refresh cookies are first-party.
 - Revisions stored as full state + ProseMirror JSON; diffs computed on JSON, not Yjs snapshots.
 
+Phase 1 implementation notes:
+- Flyway V1 is a minimal baseline; each feature's tables arrive with its phase (V2 = auth).
+- Postgres published on host port 5433 to avoid native installs on 5432.
+- Candidate ADR: Spring Boot 3.5 → 4.x (3.5 is past OSS support).
+
 ## Open questions for the owner
-1. Where to build (this workspace with allowlisted hosts vs. local machine).
-2. Private-doc visibility for workspace OWNER/ADMIN (proposed: no read access; may delete/transfer, audited).
-3. Hosting budget for Phase 11.
+1. Private-doc visibility for workspace OWNER/ADMIN (proposed: no read access; may delete/transfer, audited) — needed by Phase 4.
+2. Hosting budget for Phase 11.
+3. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-Phase 1 — monorepo foundation, three services with health endpoints, Flyway V1, Compose, CI.
+- Add a GitHub remote, push, confirm CI green → close Phase 1.
+- Phase 2 — Authentication (V2 identity tables, register/verify/login/refresh/logout/reset, JWKS).
