@@ -18,6 +18,11 @@ test('password reset by email signs out every other session', async ({ browser, 
   const since = new Date(Date.now() - 1000);
   await page.goto('/login');
   await page.getByRole('link', { name: 'Forgot password?' }).click();
+  // A client-side route change: the sign-in page (which also has an Email field) stays mounted
+  // until the new page renders. Wait for the destination before filling, or the value is typed
+  // into the outgoing form and the reset form is submitted empty.
+  await expect(page).toHaveURL(/\/forgot-password$/);
+  await expect(page.getByRole('heading', { name: 'Reset your password' })).toBeVisible();
   await page.getByLabel('Email').fill(acct.email);
   await page.getByRole('button', { name: 'Send reset link' }).click();
   await expect(page.getByText('Check your email')).toBeVisible();
