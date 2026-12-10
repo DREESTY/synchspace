@@ -217,6 +217,14 @@ Further rules:
 - OWNER is never assigned by a role change or an invitation, only by ownership transfer, after which the previous owner becomes ADMIN.
 - The database enforces exactly one owner (a partial unique index plus deferred triggers; DATABASE.md).
 
+**Membership changes** (role change, removal, leave, ownership transfer, accepting an invitation) each run in one transaction:
+- It locks the workspace row first. `WorkspaceAccess.requireLocked` re-reads the caller's role after the lock is held, so concurrent changes in one workspace run one after another and each sees the previous one's result.
+- It then locks the affected membership rows.
+- Optimistic versions reject requests made from a stale screen: the member's version for role changes, the workspace's version for transfers.
+- The audit row and any notification email (an outbox row) are written in the same transaction, so they exist exactly when the change commits. The one exception is a failed password check, which is audited in its own transaction so the attempt is kept.
+
+An ownership transfer demotes the current owner to ADMIN and flushes before promoting the new owner, because the one-owner unique index is checked per statement. It then updates `workspaces.owner_id`. The deferred owner-consistency triggers verify the result at commit.
+
 **Responses.** Not a member, or an archived, deleted or unknown workspace → **404** with an identical body, so a workspace's existence never leaks across tenants. A member without the permission → **403**. Archived and deleted workspaces remain visible only to their owner, and only through the list, restore and delete endpoints.
 
 ## 4. Real-time collaboration & Yjs persistence

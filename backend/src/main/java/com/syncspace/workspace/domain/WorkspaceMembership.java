@@ -54,6 +54,7 @@ public class WorkspaceMembership {
         return m;
     }
 
+    /** Callers check {@code WorkspacePolicy} first; OWNER changes only happen inside an ownership transfer. */
     public void changeRole(WorkspaceRole role, Instant now) {
         this.role = role;
         this.updatedAt = now;

@@ -76,8 +76,15 @@ Authorization: every `/workspaces/{id}…` route is checked by `WorkspaceAccess`
 
 Tokens are 256-bit random values. Only their SHA-256 is stored. They are emailed as `/invite#token=…` (a URL fragment, never sent to a server) and always posted in a request body, never put in a URL.
 
-### Role changes, ownership, audit
-_Added in M5–M6._
+### Role changes, removal, ownership
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| PATCH | /workspaces/{id}/members/{userId} | MANAGE_MEMBERS | `{role: ADMIN\|EDITOR\|VIEWER, version}` (member version from the list) → member. 403 `CANNOT_CHANGE_OWN_ROLE` / `ADMIN_IS_OWNER_ONLY` (admins manage editors and viewers only), 400 `OWNER_ROLE_NOT_ASSIGNABLE`, 404 `MEMBER_NOT_FOUND`, 409 `VERSION_CONFLICT`. Setting the current role is a no-op (200, not audited). The member is emailed |
+| DELETE | /workspaces/{id}/members/{userId} | MANAGE_MEMBERS | 204; access ends on the member's next request. 400 `CANNOT_REMOVE_SELF` (use leave), 403 `CANNOT_REMOVE_OWNER` / `ADMIN_IS_OWNER_ONLY`. The member is emailed |
+| POST | /workspaces/{id}/transfer-ownership | TRANSFER_OWNERSHIP (owner) | `{newOwnerId, password, version}` (workspace version) → workspace detail with your new role (ADMIN). The target must be a current member with an active account. 400 `INVALID_CURRENT_PASSWORD` (attempt audited) / `ALREADY_OWNER`, 404 `MEMBER_NOT_FOUND`, 409 `VERSION_CONFLICT` / `NEW_OWNER_INACTIVE`, 429 (5/h). Both people are emailed |
+
+### Audit
+_Added in M6._
 
 ## Documents & folders
 | GET | /workspaces/{ws}/tree (folders + document metadata, permission-filtered) |

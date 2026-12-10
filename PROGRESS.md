@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 3 M4)_
+_Last updated: 2026-12-10 (Phase 3 M5)_
 
 ## Milestones
 | Phase | Status |
@@ -174,7 +174,7 @@ Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no s
 | M2 Workspace APIs (create, list, resolve, get, update, archive, restore, delete, switch) + avatar storage (MinIO, presigned URLs, content validation) + purge job | ✅ | `mvnw verify` 175/175 (2026-12-10; 33 new: API 17, avatar 6, image 10); backend started against Compose: V5 applied, bucket created, anonymous bucket read 403 |
 | M3 Member directory (search, role filter, 3 sorts, keyset pagination, role counts), member lookup, leave; authorization documented (ARCHITECTURE §3a) | ✅ | `mvnw verify` 182/182 (2026-12-10; 7 new) |
 | M4 Invitations: create, list, resend (token rotation), revoke; anonymous preview; accept/reject by token or from `/me/invitations`; emails via the outbox; expiry sweeper; rate limits | ✅ | `mvnw verify` 200/200 (2026-12-10; 18 new) |
-| M5 Member management + ownership transfer | ⏳ | |
+| M5 Role changes, member removal, ownership transfer (password, workspace version, row locks), notification emails to the affected people | ✅ | `mvnw verify` 214/214 (2026-12-10; 14 new: 12 integration, 2 unit) |
 | M6 Audit API + security | ⏳ | |
 | M7 Frontend | ⏳ | |
 | M8 Integration + Playwright | ⏳ | |
@@ -247,6 +247,27 @@ M4 details (`InvitationIntegrationTest`, 18 tests):
   - An invitation stays valid if the person who sent it later loses their admin role; the workspace still controls it.
   - If the expiry sweeper conflicts with a concurrent change, that batch is rolled back and retried on the next run.
 
+M5 details (`MemberManagementIntegrationTest` 12, `WorkspacePolicyTest` +2):
+- **Policy (unit):** every (actor, target, new role) combination is checked against the allow-list. Each refusal names its rule: self, OWNER only through transfer, ADMIN only by the owner, not permitted, or unchanged (a no-op only where the actor could make the change). Transfer is allowed for the owner alone.
+- **Role changes:** the owner promotes and demotes freely; admins switch editors and viewers only (403 `ADMIN_IS_OWNER_ONLY`). Nobody changes their own role. OWNER can't be assigned (400). Editors and viewers get 403 and outsiders 404. A member of another workspace gets 404. A stale member version gets 409, and setting the current role is a non-audited no-op. Promotion and demotion take effect on the member's next request with the same token. Changes are audited with from→to and emailed to the member. Five parallel changes with one version give exactly one 200 and four 409s.
+- **Removal:** admins can't remove admins; nobody removes the owner or themselves (use leave). Access ends on the next request, the last-workspace pointer is cleared, removal is audited and emailed, and the person can be re-invited.
+- **Leave:** the owner gets `OWNER_CANNOT_LEAVE`, and can leave after transferring.
+- **Ownership transfer:**
+  - The target becomes OWNER and the previous owner ADMIN; `owner_id` matches and there is exactly one OWNER row.
+  - It is audited with both roles, and both people are emailed.
+  - Immediately afterwards the old owner can't archive or transfer but can still edit settings, and the new owner can archive or restore and demote the old owner.
+  - Failures change nothing: wrong password (400, and the attempt is audited even though the request rolls back), non-member or unknown target (404), self (400), stale version (409), admin, editor or outsider (403/404), missing password (400), disabled target account (409). Attempts are limited to 5/h.
+- **Concurrency:** in 3 rounds of 4 parallel transfers to different members, exactly one succeeds each time and the rest get 409/403, always leaving one consistent owner. In 3 rounds of a transfer racing removal of its target, the result is always either transferred (and the removal refused because the target is now owner) or removed (and the transfer gets 404).
+- **Atomicity:** a role change inside a transaction that then fails leaves no role change, no audit row and no outbox email. The same change committed leaves exactly one of each.
+- **Security review:**
+  - authorization is checked by method security and again after the workspace row lock, in SQL scoped to the path's workspace (no IDOR);
+  - all role rules live in one pure, exhaustively tested function;
+  - the transfer password check is rate-limited before verification, length-capped (1024), and failed attempts are audited independently;
+  - roles are never cached, so changes apply immediately;
+  - the one-owner invariant is enforced by row locks, versions, a unique index and deferred triggers;
+  - notification emails hold names only (HTML-escaped) and no tokens.
+- **Known limit:** invitations a removed admin had sent stay valid; the workspace can still revoke them (see M4).
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -273,4 +294,4 @@ Phase 1 implementation notes:
 3. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 3 M5: member role changes, removal and ownership transfer (password re-authentication, concurrency-safe).
+- Phase 3 M6: audit log API (workspace activity, paging, filters), security hardening review.

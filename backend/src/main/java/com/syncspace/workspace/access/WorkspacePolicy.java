@@ -76,6 +76,25 @@ public final class WorkspacePolicy {
         };
     }
 
+    /**
+     * Why a role change is refused, for a specific error; empty exactly when {@link #canChangeRole}
+     * allows it. {@code UNCHANGED} only when the actor could otherwise make that change (an idempotent no-op).
+     */
+    public enum RoleChangeRefusal { SELF, OWNER_IS_TRANSFER_ONLY, UNCHANGED, ADMIN_IS_OWNER_ONLY, NOT_PERMITTED }
+
+    public static java.util.Optional<RoleChangeRefusal> roleChangeRefusal(WorkspaceRole actor, UUID actorId,
+            WorkspaceRole target, UUID targetId, WorkspaceRole newRole) {
+        if (canChangeRole(actor, actorId, target, targetId, newRole)) return java.util.Optional.empty();
+        RoleChangeRefusal r;
+        if (actorId != null && actorId.equals(targetId)) r = RoleChangeRefusal.SELF;
+        else if (target == OWNER || newRole == OWNER) r = RoleChangeRefusal.OWNER_IS_TRANSFER_ONLY;
+        else if (actor != OWNER && actor != ADMIN) r = RoleChangeRefusal.NOT_PERMITTED;
+        else if (actor == ADMIN && (target == ADMIN || newRole == ADMIN)) r = RoleChangeRefusal.ADMIN_IS_OWNER_ONLY;
+        else if (target != null && target == newRole) r = RoleChangeRefusal.UNCHANGED;
+        else r = RoleChangeRefusal.NOT_PERMITTED;
+        return java.util.Optional.of(r);
+    }
+
     public static boolean canRemove(WorkspaceRole actor, UUID actorId, WorkspaceRole target, UUID targetId) {
         if (actor == null || target == null) return false;
         if (actorId.equals(targetId)) return false; // leaving is a separate action

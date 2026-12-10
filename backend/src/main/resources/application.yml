@@ -150,6 +150,7 @@ syncspace:
       workspace-delete-user: { limit: 5, window: PT1H }
       workspace-avatar-user: { limit: 20, window: PT1H }
       workspace-invite-user: { limit: 30, window: PT1H }
+      workspace-transfer-user: { limit: 5, window: PT1H }
       workspace-invite-workspace: { limit: 100, window: P1D }
       invitation-token-ip: { limit: 30, window: PT15M }
       invitation-respond-user: { limit: 30, window: PT1H }

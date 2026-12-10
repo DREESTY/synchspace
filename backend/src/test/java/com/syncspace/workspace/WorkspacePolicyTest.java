@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.syncspace.workspace.access.WorkspacePermission;
 import com.syncspace.workspace.access.WorkspacePolicy;
+import com.syncspace.workspace.access.WorkspacePolicy.RoleChangeRefusal;
 import com.syncspace.workspace.domain.WorkspacePreferences;
 import com.syncspace.workspace.domain.WorkspaceRole;
 import java.util.EnumSet;
@@ -115,5 +116,49 @@ class WorkspacePolicyTest {
         assertThat(WorkspacePolicy.canTransferOwnership(OWNER, ME, OWNER, ME)).as("to self").isFalse();
         assertThat(WorkspacePolicy.canTransferOwnership(OWNER, ME, null, OTHER)).as("to non-member").isFalse();
         assertThat(WorkspacePolicy.roleAfterTransferringOwnership()).isEqualTo(ADMIN);
+    }
+
+    /** The refusal reason is empty exactly when the change is allowed, and names the rule that blocks it. */
+    @Test
+    void roleChangeRefusalsMatchTheAllowListAndNameTheRule() {
+        for (WorkspaceRole actor : WorkspaceRole.values()) {
+            for (WorkspaceRole target : WorkspaceRole.values()) {
+                for (WorkspaceRole to : WorkspaceRole.values()) {
+                    String key = actor + ":" + target + "->" + to;
+                    var refusal = WorkspacePolicy.roleChangeRefusal(actor, ME, target, OTHER, to);
+                    assertThat(refusal.isEmpty()).as(key).isEqualTo(WorkspacePolicy.canChangeRole(actor, ME, target, OTHER, to));
+                    assertThat(WorkspacePolicy.roleChangeRefusal(actor, ME, target, ME, to)).as("self " + key)
+                            .contains(RoleChangeRefusal.SELF);
+                    if (target == OWNER || to == OWNER) {
+                        assertThat(refusal).as(key).contains(RoleChangeRefusal.OWNER_IS_TRANSFER_ONLY);
+                    } else if (actor == EDITOR || actor == VIEWER) {
+                        assertThat(refusal).as(key).contains(RoleChangeRefusal.NOT_PERMITTED);
+                    } else if (actor == ADMIN && (target == ADMIN || to == ADMIN)) {
+                        assertThat(refusal).as(key).contains(RoleChangeRefusal.ADMIN_IS_OWNER_ONLY);
+                    } else if (target == to) {
+                        assertThat(refusal).as(key).contains(RoleChangeRefusal.UNCHANGED);
+                    } else {
+                        assertThat(refusal).as(key).isEmpty();
+                    }
+                }
+            }
+        }
+        // An admin "changing" another admin to ADMIN is refused, not a harmless no-op.
+        assertThat(WorkspacePolicy.roleChangeRefusal(ADMIN, ME, ADMIN, OTHER, ADMIN))
+                .contains(RoleChangeRefusal.ADMIN_IS_OWNER_ONLY);
+        assertThat(WorkspacePolicy.roleChangeRefusal(null, ME, EDITOR, OTHER, VIEWER))
+                .contains(RoleChangeRefusal.NOT_PERMITTED);
+    }
+
+    @Test
+    void transferRulesWithNullsAndNonOwners() {
+        for (WorkspaceRole actor : WorkspaceRole.values()) {
+            for (WorkspaceRole target : WorkspaceRole.values()) {
+                boolean expected = actor == OWNER;
+                assertThat(WorkspacePolicy.canTransferOwnership(actor, ME, target, OTHER)).as(actor + "->" + target)
+                        .isEqualTo(expected);
+            }
+        }
+        assertThat(WorkspacePolicy.canTransferOwnership(null, ME, EDITOR, OTHER)).isFalse();
     }
 }
