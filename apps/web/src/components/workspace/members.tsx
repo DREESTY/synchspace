@@ -66,7 +66,7 @@ export function useLeaveWorkspace() {
       qc.removeQueries({ queryKey: keys.workspace(ws.slug) });
       // Drop it from the cached list before going home: /app reopens the last-used workspace
       // from that list, and would otherwise send the user straight back into this one.
-      qc.setQueryData<WorkspaceList>(keys.workspaces, (old) => {
+      qc.setQueryData<WorkspaceList>(keys.workspaceList('ACTIVE'), (old) => {
         if (!old) return old;
         const { lastWorkspaceId, ...rest } = old;
         const items = old.items.filter((w) => w.id !== ws.id);
