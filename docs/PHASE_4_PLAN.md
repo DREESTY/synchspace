@@ -182,6 +182,20 @@ Order follows dependency and value: schema → API → permissions → collabora
 9. **E2E:** none.
 10. **Definition of done:** `mvnw verify` green; DATABASE.md updated; Decisions B and C reflected in ARCHITECTURE §3.
 
+**M1 as built (2026-12-11):** the schema and policy follow the plan, with these refinements:
+- **Stricter than planned:**
+  - the app role has **no** privileges on the Yjs tables, not even DELETE; purges reach them through ON DELETE CASCADE;
+  - grants reference `workspace_memberships`, so they exist only for members and vanish with the membership (the M3 cleanup hook becomes unnecessary);
+  - ids are checked to be UUIDv7 in the database.
+- **Added for M2:**
+  - `trash_root_id`, so a restore brings back exactly the batch that was trashed;
+  - positions use `COLLATE "C"`, so SQL order equals Java order.
+- **Policy choices M2/M3 build on:**
+  - MANAGE (share, change visibility, trash) belongs to the owner, and to workspace OWNER/ADMIN on WORKSPACE documents; an EDITOR edits others' workspace documents but doesn't manage them;
+  - grants only raise access; restricting means making the document PRIVATE;
+  - a workspace VIEWER is capped at COMMENT everywhere, even on documents they own;
+  - ownership can be transferred only to a non-VIEWER member.
+
 ### M2 — Document metadata API and tree
 
 1. **Objective:** create, organise and trash documents through the API.

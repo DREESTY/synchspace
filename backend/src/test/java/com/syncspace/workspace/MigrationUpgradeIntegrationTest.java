@@ -14,8 +14,8 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 
 /**
- * Phase 3 migrations applied to an existing Phase 2 database (V1–V3 with data in it), in a
- * separate database set up exactly like Compose's init script does.
+ * Later migrations applied to existing databases with data in them (Phase 2 → latest, Phase 3 →
+ * latest), each in a separate database set up exactly like Compose's init script does.
  */
 class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
 
@@ -29,14 +29,14 @@ class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
         return DriverManager.getConnection(url(db), "postgres", "postgres_test_pw");
     }
 
-    @Test
-    void phase2DatabaseUpgradesCleanlyAndKeepsItsData() throws Exception {
+    /** A fresh database set up exactly like infra/postgres/init/01-roles.sh does. */
+    private static void createDatabase(String db) throws Exception {
         try (Connection c = superuser("postgres"); Statement s = c.createStatement()) {
-            s.execute("drop database if exists " + DB);
-            s.execute("create database " + DB + " owner syncspace_migrator");
-            s.execute("grant connect on database " + DB + " to syncspace_app, syncspace_collab");
+            s.execute("drop database if exists " + db);
+            s.execute("create database " + db + " owner syncspace_migrator");
+            s.execute("grant connect on database " + db + " to syncspace_app, syncspace_collab");
         }
-        try (Connection c = superuser(DB); Statement s = c.createStatement()) {
+        try (Connection c = superuser(db); Statement s = c.createStatement()) {
             s.execute("alter schema public owner to syncspace_migrator");
             s.execute("revoke create on schema public from public");
             s.execute("grant usage on schema public to syncspace_app, syncspace_collab");
@@ -45,6 +45,11 @@ class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
             s.execute("alter default privileges for role syncspace_migrator in schema public "
                     + "grant usage, select on sequences to syncspace_app");
         }
+    }
+
+    @Test
+    void phase2DatabaseUpgradesCleanlyAndKeepsItsData() throws Exception {
+        createDatabase(DB);
 
         Flyway.configure().dataSource(url(DB), "syncspace_migrator", MIGRATOR_PW)
                 .locations("classpath:db/migration").target("3").load().migrate();
@@ -116,6 +121,63 @@ class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
                 Statement s = c.createStatement()) {
             assertThatThrownBy(() -> s.executeUpdate("delete from audit_logs where id = '" + audit + "'"))
                     .hasMessageContaining("append-only");
+        }
+    }
+
+    /**
+     * Phase 4's V8 applied to a Phase 3 database (V1–V7) holding workspaces and members: the data
+     * survives, documents can be created in existing workspaces, and the role split holds.
+     */
+    @Test
+    void phase3DatabaseUpgradesToDocuments() throws Exception {
+        String db = "syncspace_upgrade_v8";
+        createDatabase(db);
+        Flyway.configure().dataSource(url(db), "syncspace_migrator", MIGRATOR_PW)
+                .locations("classpath:db/migration").target("7").load().migrate();
+
+        UUID owner = Ids.newId();
+        UUID editor = Ids.newId();
+        UUID ws = Ids.newId();
+        try (Connection c = DriverManager.getConnection(url(db), "syncspace_app", APP_PW); Statement s = c.createStatement()) {
+            c.setAutoCommit(false);
+            for (UUID u : new UUID[] {owner, editor}) {
+                s.executeUpdate("insert into users (id, email, username, password_hash, status) values ('" + u + "', '"
+                        + u + "@example.com', 'u" + u.toString().replace("-", "").substring(20) + "', 'x', 'ACTIVE')");
+            }
+            s.executeUpdate("insert into workspaces (id, name, slug, owner_id, created_by) values ('" + ws
+                    + "', 'Phase three', 'phase-three', '" + owner + "', '" + owner + "')");
+            s.executeUpdate("insert into workspace_memberships (workspace_id, user_id, role) values ('" + ws + "', '"
+                    + owner + "', 'OWNER'), ('" + ws + "', '" + editor + "', 'EDITOR')");
+            c.commit();
+        }
+
+        var result = Flyway.configure().dataSource(url(db), "syncspace_migrator", MIGRATOR_PW)
+                .locations("classpath:db/migration").load().migrate();
+        assertThat(result.success).isTrue();
+        assertThat(result.targetSchemaVersion).isEqualTo("8");
+
+        UUID doc = Ids.newId();
+        try (Connection c = DriverManager.getConnection(url(db), "syncspace_app", APP_PW); Statement s = c.createStatement()) {
+            try (ResultSet rs = s.executeQuery("select count(*) from workspace_memberships where workspace_id = '" + ws + "'")) {
+                rs.next();
+                assertThat(rs.getInt(1)).isEqualTo(2);
+            }
+            s.executeUpdate("insert into documents (id, workspace_id, title, owner_id, created_by, visibility, position)"
+                    + " values ('" + doc + "', '" + ws + "', 'First page', '" + owner + "', '" + owner + "', 'PRIVATE', 'V')");
+            s.executeUpdate("insert into document_permissions (document_id, workspace_id, user_id, access, granted_by)"
+                    + " values ('" + doc + "', '" + ws + "', '" + editor + "', 'EDIT', '" + owner + "')");
+            assertThatThrownBy(() -> s.executeQuery("select * from document_snapshots"))
+                    .hasMessageContaining("permission denied");
+        }
+        try (Connection c = DriverManager.getConnection(url(db), "syncspace_collab", COLLAB_PW);
+                Statement s = c.createStatement()) {
+            try (ResultSet rs = s.executeQuery("select workspace_id from documents where id = '" + doc + "'")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo(ws.toString());
+            }
+            assertThatThrownBy(() -> s.executeQuery("select title from documents"))
+                    .hasMessageContaining("permission denied");
+            s.executeUpdate("insert into document_updates (document_id, \"update\") values ('" + doc + "', '\\x01')");
         }
     }
 }

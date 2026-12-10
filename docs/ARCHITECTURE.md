@@ -79,7 +79,7 @@ flowchart LR
 
 | Service | Owns | Does **not** own |
 |---|---|---|
-| **Spring Boot backend** | Identity, sessions, workspaces, membership, RBAC + resource permissions (single source of truth), document *metadata*, folders, projects, tasks, comments, notifications, files, revisions metadata, search indexes, audit/activity, **all DB migrations (Flyway)** | Yjs protocol, live document content |
+| **Spring Boot backend** | Identity, sessions, workspaces, membership, RBAC + resource permissions (single source of truth), document *metadata* (one nested page tree), projects, tasks, comments, notifications, files, revisions metadata, search indexes, audit/activity, **all DB migrations (Flyway)** | Yjs protocol, live document content |
 | **Hocuspocus collab server** | WebSocket rooms, Yjs sync, awareness/presence, binary doc persistence (`document_snapshots`, `document_updates`, revision state blobs), plaintext extraction | Users, permissions decisions, schema |
 | **Next.js** | UI, SSR of public pages, same-origin `/api/*` proxy (so refresh cookie is first-party), service worker | Business logic |
 
@@ -94,7 +94,7 @@ com.syncspace
 ├── user          # profile, avatar, sessions, account deletion
 ├── workspace     # workspaces, members, roles, invitations
 ├── project       # projects, project members
-├── document      # folders, documents, permissions, share links, templates
+├── document      # documents (page tree), permissions, templates; share links in Phase 7
 ├── collab        # internal API for Hocuspocus (authorize, index, revision hooks)
 ├── revision      # version history, compare, restore orchestration
 ├── comment       # comments, threads, reactions, mentions
@@ -175,20 +175,32 @@ Decisions:
 
 ## 3. Authorization model
 
-Effective permission on a document, computed in one place (`DocumentAccessPolicy`) and used by REST **and** the collab authorize endpoint:
+Effective access to a document is computed in one place, `DocumentAccessPolicy` (implemented in Phase 4 M1, pure and exhaustively unit-tested), and used by REST **and** by the collab server's authorize call. Levels, lowest first: `NONE < VIEW < COMMENT < EDIT < MANAGE` (MANAGE = share, change visibility, trash).
 
 ```
-if workspace member missing           → NONE (404 to caller, never 403 — avoids existence leaks)
-if doc deleted                         → NONE
-if explicit document_permissions row   → that level (EDIT/COMMENT/VIEW)   # can grant or restrict
-else by visibility:
-  PRIVATE     → owner: EDIT; OWNER role in workspace: NONE unless granted (restricted means restricted)*
-  WORKSPACE   → role OWNER/ADMIN/EDITOR: EDIT, VIEWER: VIEW, GUEST: NONE
-  share link  → link's level, only while link valid
+not a member of the document's workspace   → NONE   (404 to the caller, never 403: no existence leaks)
+document in the trash                      → NONE   (restore first; see "trash" below)
+base level:
+  the document's owner                     → MANAGE
+  WORKSPACE visibility: OWNER/ADMIN role   → MANAGE, EDITOR → EDIT, VIEWER → VIEW
+  PRIVATE visibility: anyone else          → NONE   (workspace OWNER/ADMIN included)
+explicit grant (VIEW/COMMENT/EDIT)         → raises the base level, never lowers it, never gives MANAGE
+workspace VIEWER                           → capped at COMMENT, whatever the ownership or grant
 ```
-\* Proposal: workspace OWNER/ADMIN cannot read private docs but can **delete/transfer** them via admin action (audited). This honours "a workspace role must not automatically grant access to explicitly restricted resources". Flagged as a decision for the owner.
 
-Every repository query that loads a resource by id also filters by `workspace_id` derived from the authenticated membership — IDOR protection is structural, not per-controller. Integration tests cover each endpoint's cross-workspace case (Scenario F).
+**Private documents and workspace admins (decision C, approved 2026-12-11).** A workspace OWNER or ADMIN can **never** read a private document's content by virtue of their role: not through the API, not through the collab server, not through templates, duplicates or attachments. Each of those paths has a test that asserts the refusal. Admins can see that a private document exists (title, owner and dates in an admin list), **transfer** its ownership and **delete** it; both are audited. If the owner explicitly shares the document with an admin, that grant applies like any other. When a member leaves or is removed, their grants disappear with the membership (enforced by a foreign key), and private documents they own stay for an admin to transfer or delete.
+
+**Trash, transfer and grants.**
+- Trash, restore and purge are allowed for whoever has MANAGE (ignoring the trash state), plus OWNER/ADMIN for PRIVATE documents.
+- Ownership can be transferred by the owner, or by a workspace OWNER/ADMIN, to a current member who isn't a VIEWER.
+- Grants can be given only to members, and a workspace VIEWER can be granted at most COMMENT.
+- To restrict a document, make it PRIVATE. Grants only add access.
+
+**One tree (decision B).** Pages nest inside pages, and a page with children is the folder; there is no separate folders table. Each document is authorized on its own: having access to a parent gives nothing on a child.
+
+**Share links** (public links) are planned for Phase 7.
+
+Every repository query that loads a resource by id also filters by `workspace_id` derived from the authenticated membership, so IDOR protection is structural rather than per-controller (`DocumentRepository.findInWorkspace`). Integration tests cover each endpoint's cross-workspace case (Scenario F).
 
 ---
 

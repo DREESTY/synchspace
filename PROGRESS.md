@@ -8,8 +8,8 @@ _Last updated: 2026-12-10 (Phase 3 M8)_
 | 0 Architecture & planning | ✅ Approved (owner continued to Phase 1) |
 | 1 Foundation | ✅ Merged (PR #1), CI green |
 | 2 Authentication | ✅ Merged (PR #2), CI green |
-| 3 Workspaces | 🟡 In progress on `phase-3-workspaces` (see below) |
-| 4 Documents | ⏳ Pending |
+| 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
+| 4 Documents | 🟡 In progress on `phase-4-documents` (plan: `docs/PHASE_4_PLAN.md`, approved 2026-12-11) |
 | 5 Real-time collaboration | ⏳ Pending |
 | 6 Offline-first | ⏳ Pending |
 | 7 History & comments | ⏳ Pending |
@@ -165,7 +165,7 @@ Other M6 notes:
 
 Known limits (by design, to revisit): rate-limit windows are fixed, not sliding; the duplicate-email path does the same Argon2 work as the new-account path, but its response timing isn't measured by a test. Concurrent refreshes from two tabs of one browser are treated as reuse by the server, so the client serialises them (Web Locks, verified in M5). Browsers without Web Locks (very old ones) fall back to per-tab single-flight only. If a refresh response is lost in transit after the server rotated the token, the next refresh looks like reuse and ends the session, so the user signs in again; a short reuse grace window could soften this later. The theme boot script is inline, so the Phase 10 CSP will need its hash.
 
-## Phase 3 — Workspaces (in progress)
+## Phase 3 — Workspaces (merged, PR #3)
 Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no second audit table); workspace avatars via MinIO and an S3-compatible storage abstraction (PNG/JPEG/WebP, ≤ 1 MB, contents validated, private, short-lived presigned URLs); only the owner grants or revokes ADMIN, admins manage editors and viewers; deleted workspaces restorable for 30 days, then purged to a tombstone; Radix UI primitives for dialogs, menus and popovers.
 
 | Milestone | Status | Verified by |
@@ -391,6 +391,31 @@ M8 details:
 - Responsive checks cover layout and navigation, not visual regression.
 - Hash-only `/invite` link changes (`#token=A` → `#token=B` without a reload) keep the first token. A new link opened from an email is a fresh load, so this does not affect users.
 
+## Phase 4 — Documents (in progress)
+Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
+- **A.** Document content is Yjs, persisted by the collab server, from the start.
+- **B.** One nested page tree, with no folders table.
+- **C.** Private documents: workspace OWNER/ADMIN can never read their content; they may see titles, transfer and delete, audited.
+- **D.** Authorization is backend-authoritative: a service token between collab and backend, and Redis revocation events.
+- **E.** New dependencies: TipTap, Hocuspocus provider and y-prosemirror.
+- **F.** Public share links move to Phase 7.
+
+| Milestone | Status | Verified by |
+|---|---|---|
+| M1 Schema + domain: V8 (`documents`, `document_permissions`, `document_snapshots`, `document_updates`, role grants), entities, repositories, `DocumentAccessPolicy`, fractional positions, tree rules | ✅ | `mvnw verify` 299/299 (35 new) (2026-12-11) |
+
+### M1 — schema, domain model, access policy
+- **Policy** (`DocumentAccessPolicyTest`, 11 tests): every role × visibility × ownership × grant × trash combination (64 live + 64 trashed + non-members) against a hand-written table. A dedicated test asserts that workspace OWNER/ADMIN get NONE on someone else's private document, live or trashed, while still being able to list, transfer and delete it. Grants never lower access and never give MANAGE.
+- **Database invariants** (`DocumentSchemaIntegrationTest`, 12 tests, raw SQL as each role):
+  - a parent in another workspace is rejected (composite FK); so are self-parents, non-v7 ids, bad positions, templates with a parent and half-trashed rows;
+  - grants only go to members of the document's workspace and are deleted with the membership;
+  - SQL sibling order equals Java order;
+  - ancestor and subtree queries are bounded even on a corrupted cycle;
+  - optimistic locking works.
+- **Role split** (same test): the app role has no access to Yjs state (read, write or sequence). The collab role reads only `documents(id, workspace_id, deleted_at)`, can't write documents or read grants, members or users, and fully manages the Yjs tables. Purging a subtree as the app role removes its Yjs state through the cascade.
+- **Upgrade** (`MigrationUpgradeIntegrationTest`, new case): a Phase 3 database with a workspace and members migrates to V8; data is kept, documents and grants work, and the role split holds.
+- **Domain** (`PositionsTest`, `DocumentDomainTest`, 11 tests): position keys stay ordered over 2,000 random inserts; 500 appends or prepends keep keys ≤ 20 characters; trash/restore are all-or-nothing; grant levels are VIEW/COMMENT/EDIT only; cycle and depth refusals.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -412,9 +437,8 @@ Phase 1 implementation notes:
 - Candidate ADR: Spring Boot 3.5 → 4.x (3.5 is past OSS support).
 
 ## Open questions for the owner
-1. Private-doc visibility for workspace OWNER/ADMIN (proposed: no read access; may delete/transfer, audited) — needed by Phase 4.
-2. Hosting budget for Phase 11.
-3. Spring Boot 3.5 vs 4.x.
+1. Hosting budget for Phase 11.
+2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 3 M9: CI confirmation on GitHub, docs, final QA and the Phase 3 completion gate (awaiting the go-ahead).
+- Phase 4 M2 (document metadata API and tree), after the owner approves M1.
