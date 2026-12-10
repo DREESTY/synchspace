@@ -5,6 +5,7 @@ import com.syncspace.common.web.ProblemResponses;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -25,6 +26,7 @@ import org.springframework.util.AntPathMatcher;
  * by {@link CsrfProtectionFilter} instead.
  */
 @Configuration
+@EnableMethodSecurity
 public class SecurityConfig {
 
     static final String[] PUBLIC_GET = {

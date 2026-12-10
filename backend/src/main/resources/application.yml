@@ -79,6 +79,28 @@ syncspace:
     from: ${MAIL_FROM:SyncSpace <no-reply@syncspace.local>}
   outbox:
     poll-interval: PT2S
+  # S3-compatible object storage (MinIO in docker-compose). Objects are private; browsers only
+  # ever get short-lived presigned URLs.
+  storage:
+    endpoint: ${STORAGE_ENDPOINT:http://localhost:9000}
+    public-endpoint: ${STORAGE_PUBLIC_ENDPOINT:}
+    region: ${STORAGE_REGION:us-east-1}
+    bucket: ${STORAGE_BUCKET:syncspace-dev}
+    access-key: ${STORAGE_ACCESS_KEY:syncspace}
+    secret-key: ${STORAGE_SECRET_KEY:dev-only-storage-secret}
+    path-style: ${STORAGE_PATH_STYLE:true}
+    create-bucket: ${STORAGE_CREATE_BUCKET:true}
+    upload-url-ttl: PT5M
+    download-url-ttl: PT10M
+  workspaces:
+    max-owned-per-user: 20
+    max-memberships-per-user: 100
+    deletion-retention: P30D
+    purge-interval: PT1H
+    avatar:
+      max-bytes: 1048576
+      min-side: 16
+      max-side: 4096
   security:
     # Where emailed links point (the Next.js app).
     app-base-url: ${APP_BASE_URL:http://localhost:3000}
@@ -120,3 +142,6 @@ syncspace:
       refresh-session: { limit: 60, window: PT1M }
       change-password-user: { limit: 10, window: PT1H }
       change-email-user: { limit: 5, window: PT1H }
+      workspace-create-user: { limit: 10, window: PT1H }
+      workspace-delete-user: { limit: 5, window: PT1H }
+      workspace-avatar-user: { limit: 20, window: PT1H }

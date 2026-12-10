@@ -9,6 +9,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.MountableFile;
 
 /**
@@ -28,6 +29,10 @@ public abstract class IntegrationTestBase {
 
     protected static final PostgreSQLContainer<?> POSTGRES;
     protected static final GenericContainer<?> REDIS;
+    /** S3-compatible storage; same image as docker-compose (Chainguard's MinIO build). */
+    protected static final GenericContainer<?> MINIO;
+    public static final String MINIO_USER = "minio_test";
+    public static final String MINIO_PW = "minio_test_password";
 
     static {
         Path initScript = Path.of("..", "infra", "postgres", "init", "01-roles.sh").toAbsolutePath().normalize();
@@ -41,12 +46,23 @@ public abstract class IntegrationTestBase {
                 .withCopyFileToContainer(MountableFile.forHostPath(initScript, 0755),
                         "/docker-entrypoint-initdb.d/01-roles.sh");
         REDIS = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+        MINIO = new GenericContainer<>("cgr.dev/chainguard/minio:latest")
+                .withCommand("server", "/data")
+                .withEnv("MINIO_ROOT_USER", MINIO_USER)
+                .withEnv("MINIO_ROOT_PASSWORD", MINIO_PW)
+                .withExposedPorts(9000)
+                .waitingFor(Wait.forHttp("/minio/health/live").forPort(9000));
         POSTGRES.start();
         REDIS.start();
+        MINIO.start();
     }
 
     public static String syncspaceJdbcUrl() {
         return "jdbc:postgresql://" + POSTGRES.getHost() + ":" + POSTGRES.getMappedPort(5432) + "/syncspace";
+    }
+
+    public static String minioUrl() {
+        return "http://" + MINIO.getHost() + ":" + MINIO.getMappedPort(9000);
     }
 
     @DynamicPropertySource
@@ -59,6 +75,11 @@ public abstract class IntegrationTestBase {
         registry.add("spring.flyway.password", () -> MIGRATOR_PW);
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
+        registry.add("syncspace.storage.endpoint", IntegrationTestBase::minioUrl);
+        registry.add("syncspace.storage.access-key", () -> MINIO_USER);
+        registry.add("syncspace.storage.secret-key", () -> MINIO_PW);
+        registry.add("syncspace.storage.bucket", () -> "syncspace-test");
+        registry.add("syncspace.storage.create-bucket", () -> "true");
     }
 
     @Autowired

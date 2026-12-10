@@ -14,7 +14,7 @@ Design docs: [Architecture](docs/ARCHITECTURE.md) · [Database](docs/DATABASE.md
 | `packages/shared/` | Zod schemas and types shared by web + collab |
 | `packages/api-types/` | TypeScript types generated from the backend OpenAPI spec |
 | `e2e/` | Playwright end-to-end tests against the full local stack |
-| `infra/` | Docker Compose for Postgres 16, Redis 7 and Mailpit; DB role setup |
+| `infra/` | Docker Compose for Postgres 16, Redis 7, Mailpit and MinIO; DB role setup |
 
 ## Prerequisites
 
@@ -26,7 +26,7 @@ Design docs: [Architecture](docs/ARCHITECTURE.md) · [Database](docs/DATABASE.md
 
 ```powershell
 pnpm install
-pnpm infra:up                        # Postgres :5433, Redis :6379, Mailpit :1025 / UI :8025
+pnpm infra:up                        # Postgres :5433, Redis :6379, Mailpit :1025 / UI :8025, MinIO :9000 / console :9001
 cd backend; .\mvnw.cmd spring-boot:run   # API on :8080 (runs Flyway on start)
 pnpm --filter @syncspace/shared build
 pnpm dev:collab                      # collab server on :1234
@@ -44,6 +44,7 @@ Override ports and passwords via a root `.env` (see `.env.example`).
 | Collab | http://localhost:1234/health |
 | Web | http://localhost:3000 (sign-in at `/login`; service status at `/status`) |
 | Mailpit (dev email inbox) | http://localhost:8025 |
+| MinIO console (object storage) | http://localhost:9001 (user `syncspace`, password from `STORAGE_SECRET_KEY`) |
 | API docs | http://localhost:8080/swagger-ui |
 
 ## Checks

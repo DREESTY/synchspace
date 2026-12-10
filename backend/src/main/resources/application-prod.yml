@@ -12,3 +12,6 @@ syncspace:
       key-file: ""
     cookies:
       secure: true
+  storage:
+    # Buckets are provisioned (private, CORS limited to the app origin) outside the app.
+    create-bucket: false

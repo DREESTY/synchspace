@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 3 M1)_
+_Last updated: 2026-12-10 (Phase 3 M2)_
 
 ## Milestones
 | Phase | Status |
@@ -171,7 +171,7 @@ Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no s
 | Milestone | Status | Verified by |
 |---|---|---|
 | M1 Schema + domain: V4 (workspaces, memberships, invitations, `audit_logs` FK + `trace_id`, `user_profiles.last_workspace_id`), entities, repositories, permission policy, slug rules | ✅ | `mvnw verify` 142/142 (63 new) (2026-12-10); V4 applied to the existing local Phase 2 database (54 users, 170 audit rows kept) |
-| M2 Workspace APIs + avatar storage | ⏳ | |
+| M2 Workspace APIs (create, list, resolve, get, update, archive, restore, delete, switch) + avatar storage (MinIO, presigned URLs, content validation) + purge job | ✅ | `mvnw verify` 175/175 (2026-12-10; 33 new: API 17, avatar 6, image 10); backend started against Compose: V5 applied, bucket created, anonymous bucket read 403 |
 | M3 Membership + centralized authorization | ⏳ | |
 | M4 Invitations | ⏳ | |
 | M5 Member management + ownership transfer | ⏳ | |
@@ -194,6 +194,28 @@ M1 details:
 - **Slugs and state machines** (`SlugsTest`, `WorkspaceDomainTest`): slug derivation, including accents, reserved words, non-Latin names and length limits; archive, delete, restore and purge transitions; invitations are single-use, expire at `expires_at`, and a resend rotates the token.
 - **Security review:** invariants are enforced in the database as well as the service. Tokens are stored only as hashes. The audit table's append-only protections are unchanged (ALTER TABLE ADD COLUMN and ADD CONSTRAINT don't fire its row triggers). Workspace rows are never hard-deleted, so the audit FK never forces an audit change.
 - **Deviation from the plan:** no separate `target_type`/`target_id` columns. The existing `resource_type`/`resource_id` columns already name the target, so adding new ones would duplicate them.
+
+M2 details:
+- **Authorization** goes through `WorkspaceAccess` twice: Spring method security (`@PreAuthorize("@workspaceAccess.check(#id, …)")`) at the controller, then again inside the service transaction, locking the workspace row for writes. Non-members, and archived or deleted workspaces, get the same 404 as an unknown id, with an identical body. Members without the permission get 403. Archive, restore and delete see archived or deleted workspaces only for their owner.
+- **Tested:**
+  - every workspace endpoint returns 404 to a non-member;
+  - editors and viewers get 403 on every write; admins can edit settings but can't archive or delete;
+  - preferences are hidden from editors and viewers;
+  - slug derivation and collisions, including 8 parallel creates with the same name, which got 8 distinct slugs;
+  - reserved and invalid slugs; input validation;
+  - the create rate limit (10/h) and the 20-owned-workspaces quota;
+  - version conflicts (409); audit metadata, including that no-op updates aren't audited;
+  - archive hides the workspace from everyone, including the owner, until restored;
+  - delete requires the password (failed attempts are audited) and the exact name; the deleted workspace is restorable; the purge leaves a tombstone, frees the slug, keeps the audit trail, and blocks restore afterwards.
+- **Avatars:** the server hands out a presigned PUT for a server-generated key, with Content-Type and Content-Length signed. The browser uploads directly. On confirm, the server re-reads the object and fully decodes it: JDK ImageIO for PNG/JPEG, TwelveMonkeys for WebP, after a RIFF header check. The format must match the declared type, and dimensions must be 16–4096 px with the size checked before decoding. Downloads are 10-minute presigned GETs; the bucket is private.
+  - Tested against real MinIO: all three formats round-trip; unsigned access is refused (403); the previous avatar object is deleted; SVG/HTML declared as PNG, JPEG declared as PNG, truncated WebP and too-small images are all rejected (422) and their objects deleted; GIF/SVG types and oversize declarations are refused before upload.
+  - The storage itself rejects a different Content-Type or extra bytes (403). Uploads are tied to their workspace and uploader and work once. URLs expire. Abandoned uploads are swept.
+- **Storage abstraction:** `ObjectStorage` (interface) with `S3ObjectStorage` (AWS SDK v2, path-style for MinIO). Production points `STORAGE_*` at AWS S3, R2 or any S3-compatible provider. The prod profile refuses `dev-only` storage secrets and auto-creating buckets.
+- **Infra findings:**
+  - MinIO no longer publishes official images (Docker Hub and Quay removed them in 2025). Compose and Testcontainers use Chainguard's free, maintained build `cgr.dev/chainguard/minio` (the release tested here is 2026-12-07).
+  - The AWS SDK's default Apache HttpClient 5 changed Spring's client auto-detection, so `TestRestTemplate` silently retried 429 responses after `Retry-After` (an hour). The test run hung until I spotted it. The SDK now uses its URLConnection client and the Apache clients are excluded.
+- **Bugs found by the new tests and fixed:** double-hyphen slugs passed request validation and were then reported as "reserved"; mixed-case allowed email domains were rejected before being normalised.
+- **Known limits:** a presigned avatar URL works for anyone who has it until it expires (10 minutes). The purge job runs hourly, so deletion happens up to an hour after `purge_after`.
 
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
@@ -221,4 +243,4 @@ Phase 1 implementation notes:
 3. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 3 M2: workspace create/read/update/archive/restore/delete/switch APIs; MinIO + storage abstraction for avatars.
+- Phase 3 M3: member directory, leave, tenant-isolation tests; then M4 invitations.

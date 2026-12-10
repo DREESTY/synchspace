@@ -14,7 +14,7 @@ public final class Slugs {
 
     public static final int MIN = 3;
     public static final int MAX = 48;
-    private static final Pattern VALID = Pattern.compile("^[a-z0-9](?:[a-z0-9-]{1,46})[a-z0-9]$");
+    private static final Pattern VALID = Pattern.compile("^(?!.*--)[a-z0-9](?:[a-z0-9-]{1,46})[a-z0-9]$");
     private static final Pattern NON_ALNUM = Pattern.compile("[^a-z0-9]+");
     private static final Pattern MARKS = Pattern.compile("\\p{M}+");
 
