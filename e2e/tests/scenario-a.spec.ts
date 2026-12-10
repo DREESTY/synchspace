@@ -34,7 +34,9 @@ test('register, verify by email, sign in and stay signed in across reloads', asy
   await expect(
     page.getByRole('status').filter({ hasText: 'Your email is verified.' }),
   ).toBeVisible();
-  expect(new URL(page.url()).hash).toBe(''); // one-time token stripped from the address bar
+  // The one-time token is stripped from the address bar once the page has hydrated, which can
+  // be after the load event on a busy machine: wait for it rather than reading the URL once.
+  await expect.poll(() => new URL(page.url()).hash).toBe('');
 
   // 3. Sign in
   await page.getByRole('link', { name: 'Sign in' }).click();

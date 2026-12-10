@@ -18,6 +18,11 @@ test('password reset by email signs out every other session', async ({ browser, 
   const since = new Date(Date.now() - 1000);
   await page.goto('/login');
   await page.getByRole('link', { name: 'Forgot password?' }).click();
+  // A client-side route change: the sign-in page (which also has an Email field) stays mounted
+  // until the new page renders. Wait for the destination before filling, or the value is typed
+  // into the outgoing form and the reset form is submitted empty.
+  await expect(page).toHaveURL(/\/forgot-password$/);
+  await expect(page.getByRole('heading', { name: 'Reset your password' })).toBeVisible();
   await page.getByLabel('Email').fill(acct.email);
   await page.getByRole('button', { name: 'Send reset link' }).click();
   await expect(page.getByText('Check your email')).toBeVisible();
@@ -25,7 +30,9 @@ test('password reset by email signs out every other session', async ({ browser, 
   const mail = await waitForEmail(acct.email, 'Reset your SyncSpace password', since);
   const link = linkFrom(mail.text, '/reset-password');
   await page.goto(link);
-  expect(new URL(page.url()).hash).toBe('');
+  // The one-time token is stripped from the address bar once the page has hydrated, which can
+  // be after the load event on a busy machine: wait for it rather than reading the URL once.
+  await expect.poll(() => new URL(page.url()).hash).toBe('');
 
   // Weak password is rejected by the server without consuming the link
   await page.getByLabel('New password', { exact: true }).fill('password12345');

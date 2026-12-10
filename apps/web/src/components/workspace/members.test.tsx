@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { json, problem } from '@/test/fetch-mock';
-import '@/test/render';
+import { router } from '@/test/render';
 import {
   body,
   member,
@@ -14,7 +14,8 @@ import {
   workspaceRoutes,
   ME,
 } from '@/test/workspace';
-import type { Member, Role } from '@/lib/api/types';
+import type { Member, Role, WorkspaceList } from '@/lib/api/types';
+import { keys } from '@/lib/workspaces/hooks';
 import { MembersPage } from './members';
 
 const people = (withEmail: boolean): Member[] =>
@@ -150,5 +151,42 @@ describe('MembersPage', () => {
     expect(calls.filter((c) => method(c) === 'DELETE').map((c) => c.url)).toEqual([
       '/api/v1/workspaces/ws-1/members/u-ed',
     ]);
+  });
+
+  it('leaving drops the workspace from the cached list before going home, without waiting for the refetch', async () => {
+    // /app reopens the last-used workspace from the cached list. If the left workspace is still
+    // there when /app renders, the user is sent straight back into it ("Workspace not available").
+    const other = workspace('EDITOR', { id: 'ws-2', slug: 'beta', name: 'Beta' });
+    let left = false;
+    const calls = mockApi(
+      routes(
+        (url, init) => {
+          // After leaving, the list refetch never answers: only the cache update can be relied on.
+          if (left && url.pathname === '/api/v1/workspaces' && method({ url: '', init }) === 'GET')
+            return new Promise<Response>(() => {});
+          if (url.pathname.endsWith('/leave') && init.method === 'POST') {
+            left = true;
+            return new Response(null, { status: 204 });
+          }
+          return undefined;
+        },
+        workspaceRoutes(workspace('EDITOR'), [other]),
+        (url) => (url.pathname.endsWith('/members') ? json(200, page(people(false))) : undefined),
+      ),
+    );
+    router.replace.mockClear();
+    const { client } = renderApp(<MembersPage />, { slug: 'acme' });
+    expect(await screen.findByText('Eddie Editor')).toBeInTheDocument();
+    await waitFor(() => expect(client.getQueryData(keys.workspaceList('ACTIVE'))).toBeDefined());
+
+    await userEvent.click(screen.getByRole('button', { name: /Leave/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Leave Acme Design?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: /Leave/ }));
+
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/app'));
+    const list = client.getQueryData<WorkspaceList>(keys.workspaceList('ACTIVE'));
+    expect(list?.items.map((w) => w.id)).toEqual(['ws-2']);
+    expect(list?.lastWorkspaceId).toBeUndefined();
+    expect(calls.some((c) => c.url.endsWith('/workspaces/ws-1/leave'))).toBe(true);
   });
 });
