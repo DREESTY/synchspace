@@ -43,6 +43,14 @@ public class RefreshToken {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    /** The successor, sealed; kept only during the retry window (see RefreshService). */
+    @Column(name = "successor_sealed")
+    private String successorSealed;
+
+    /** SHA-256 of the CSRF value presented by the request that rotated this token. */
+    @Column(name = "rotation_csrf_hash")
+    private byte[] rotationCsrfHash;
+
     protected RefreshToken() {}
 
     public static RefreshToken issue(UUID sessionId, UUID familyId, byte[] tokenHash, Instant expiresAt, Instant now) {
@@ -56,9 +64,15 @@ public class RefreshToken {
         return t;
     }
 
-    public void markRotated(UUID successorId, Instant now) {
+    public void markRotated(UUID successorId, Instant now, String sealedSuccessor, byte[] csrfHash) {
         rotatedAt = now;
         replacedById = successorId;
+        successorSealed = sealedSuccessor;
+        rotationCsrfHash = csrfHash;
+    }
+
+    public void clearSealedSuccessor() {
+        successorSealed = null;
     }
 
     public void revoke(Instant now) {
@@ -76,4 +90,7 @@ public class RefreshToken {
     public Instant getRotatedAt() { return rotatedAt; }
     public UUID getReplacedById() { return replacedById; }
     public Instant getRevokedAt() { return revokedAt; }
+    public byte[] getTokenHash() { return tokenHash; }
+    public String getSuccessorSealed() { return successorSealed; }
+    public byte[] getRotationCsrfHash() { return rotationCsrfHash; }
 }

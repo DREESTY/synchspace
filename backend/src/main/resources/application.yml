@@ -79,6 +79,32 @@ syncspace:
     from: ${MAIL_FROM:SyncSpace <no-reply@syncspace.local>}
   outbox:
     poll-interval: PT2S
+  # S3-compatible object storage (MinIO in docker-compose). Objects are private; browsers only
+  # ever get short-lived presigned URLs.
+  storage:
+    endpoint: ${STORAGE_ENDPOINT:http://localhost:9000}
+    public-endpoint: ${STORAGE_PUBLIC_ENDPOINT:}
+    region: ${STORAGE_REGION:us-east-1}
+    bucket: ${STORAGE_BUCKET:syncspace-dev}
+    access-key: ${STORAGE_ACCESS_KEY:syncspace}
+    secret-key: ${STORAGE_SECRET_KEY:dev-only-storage-secret}
+    path-style: ${STORAGE_PATH_STYLE:true}
+    create-bucket: ${STORAGE_CREATE_BUCKET:true}
+    upload-url-ttl: PT5M
+    download-url-ttl: PT10M
+  workspaces:
+    max-owned-per-user: 20
+    max-memberships-per-user: 100
+    deletion-retention: P30D
+    purge-interval: PT1H
+    avatar:
+      max-bytes: 1048576
+      min-side: 16
+      max-side: 4096
+    invitations:
+      max-pending-per-workspace: 200
+      resend-cooldown: PT1M
+      max-sends: 5
   security:
     # Where emailed links point (the Next.js app).
     app-base-url: ${APP_BASE_URL:http://localhost:3000}
@@ -100,6 +126,10 @@ syncspace:
     session:
       remember-me-ttl: P30D
       default-ttl: P1D
+      # A retry of a refresh whose response was lost (same token and CSRF value, successor not
+      # yet used) gets the same successor within this window instead of revoking the session.
+      # 0 disables. See RefreshService.
+      refresh-retry-window: ${REFRESH_RETRY_WINDOW:PT30S}
     cookies:
       secure: ${COOKIE_SECURE:true}
       same-site: Lax
@@ -120,3 +150,12 @@ syncspace:
       refresh-session: { limit: 60, window: PT1M }
       change-password-user: { limit: 10, window: PT1H }
       change-email-user: { limit: 5, window: PT1H }
+      workspace-create-user: { limit: 10, window: PT1H }
+      workspace-delete-user: { limit: 5, window: PT1H }
+      workspace-avatar-user: { limit: 20, window: PT1H }
+      workspace-invite-user: { limit: 30, window: PT1H }
+      workspace-transfer-user: { limit: 5, window: PT1H }
+      audit-denied-user: { limit: 60, window: PT1H }
+      workspace-invite-workspace: { limit: 100, window: P1D }
+      invitation-token-ip: { limit: 30, window: PT15M }
+      invitation-respond-user: { limit: 30, window: PT1H }

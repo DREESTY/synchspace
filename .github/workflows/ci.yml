@@ -74,7 +74,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - name: Start Postgres, Redis and Mailpit
+      - name: Start Postgres, Redis, Mailpit and MinIO
         run: docker compose -f infra/docker-compose.yml up -d --wait
       - name: Build backend jar (tests run in the backend job)
         working-directory: backend
@@ -96,13 +96,21 @@ jobs:
       - name: Run end-to-end tests
         working-directory: e2e
         run: pnpm test:e2e
-      - name: Upload Playwright report
+      - name: Collect service logs
+        if: failure()
+        run: |
+          mkdir -p e2e/logs
+          docker compose -f infra/docker-compose.yml logs --no-color > e2e/logs/services.log 2>&1 || true
+          tail -n 200 e2e/logs/services.log
+          tail -n 200 e2e/logs/backend.log || true
+      # Report (HTML), per-test traces/screenshots/service logs, and the backend and service logs.
+      - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
-          path: e2e/playwright-report
+          name: e2e-failure-artifacts
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+            e2e/logs
           retention-days: 7
-      - name: Service logs on failure
-        if: failure()
-        run: docker compose -f infra/docker-compose.yml logs --tail=200

@@ -4,6 +4,14 @@ logging:
     format:
       console: ecs
 
+# The OpenAPI spec and Swagger UI are for development (and the api-types generator), not for the
+# public production surface. Set SPRINGDOC_API_DOCS_ENABLED=true to expose them deliberately.
+springdoc:
+  api-docs:
+    enabled: ${SPRINGDOC_API_DOCS_ENABLED:false}
+  swagger-ui:
+    enabled: ${SPRINGDOC_API_DOCS_ENABLED:false}
+
 syncspace:
   security:
     jwt:
@@ -12,3 +20,6 @@ syncspace:
       key-file: ""
     cookies:
       secure: true
+  storage:
+    # Buckets are provisioned (private, CORS limited to the app origin) outside the app.
+    create-bucket: false

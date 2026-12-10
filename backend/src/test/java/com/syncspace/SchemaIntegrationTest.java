@@ -37,7 +37,8 @@ class SchemaIntegrationTest extends IntegrationTestBase {
         List<String> rows = jdbc.queryForList(
                 "select version || ':' || installed_by from flyway_schema_history where success order by installed_rank",
                 String.class);
-        assertThat(rows).containsExactly("1:syncspace_migrator", "2:syncspace_migrator", "3:syncspace_migrator");
+        assertThat(rows).startsWith("1:syncspace_migrator", "2:syncspace_migrator", "3:syncspace_migrator", "4:syncspace_migrator")
+                .allMatch(r -> r.endsWith(":syncspace_migrator"));
         assertThat(jdbc.queryForObject("select current_user", String.class)).isEqualTo("syncspace_app");
     }
 

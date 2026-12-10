@@ -51,6 +51,22 @@ services:
       timeout: 3s
       retries: 20
 
+  # S3-compatible object storage (private bucket, presigned URLs): API :9000, console :9001.
+  # MinIO stopped publishing official images (Docker Hub/Quay, 2025); Chainguard maintains a free
+  # build. The backend creates the bucket on startup in development (syncspace.storage.create-bucket).
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    command: ['server', '/data', '--console-address', ':9001']
+    environment:
+      MINIO_ROOT_USER: ${STORAGE_ACCESS_KEY:-syncspace}
+      MINIO_ROOT_PASSWORD: ${STORAGE_SECRET_KEY:-dev-only-storage-secret}
+    ports:
+      - '${MINIO_API_PORT:-9000}:9000'
+      - '${MINIO_CONSOLE_PORT:-9001}:9001'
+    volumes:
+      - miniodata:/data
+
 volumes:
   pgdata:
   redisdata:
+  miniodata:

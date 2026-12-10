@@ -32,7 +32,18 @@ public record SecurityProperties(
             boolean generateDevKey,
             List<String> previousPublicKeysPem) {}
 
-    public record Session(Duration rememberMeTtl, Duration defaultTtl) {}
+    /**
+     * {@code refreshRetryWindow}: how long after a rotation a retry of the same refresh request
+     * (same token and CSRF value, successor unused) receives the same successor instead of being
+     * treated as token reuse. Zero disables retries.
+     */
+    public record Session(Duration rememberMeTtl, Duration defaultTtl, Duration refreshRetryWindow) {
+        public Session {
+            if (refreshRetryWindow == null) refreshRetryWindow = Duration.ZERO;
+            if (refreshRetryWindow.isNegative() || refreshRetryWindow.compareTo(Duration.ofMinutes(2)) > 0)
+                throw new IllegalArgumentException("refresh-retry-window must be between 0 and 2 minutes");
+        }
+    }
 
     public record Cookies(boolean secure, String sameSite) {}
 

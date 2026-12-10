@@ -20,6 +20,16 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
     @Query("select t from RefreshToken t where t.tokenHash = :hash")
     Optional<RefreshToken> findByHash(byte[] hash);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from RefreshToken t where t.id = :id")
+    Optional<RefreshToken> findByIdForUpdate(UUID id);
+
+    /** Drops sealed successors whose retry window has ended. */
+    @Modifying
+    @Query("update RefreshToken t set t.successorSealed = null"
+            + " where t.successorSealed is not null and t.rotatedAt < :cutoff")
+    int clearSealedRotatedBefore(Instant cutoff);
+
     @Modifying
     @Query("update RefreshToken t set t.revokedAt = :now where t.familyId = :familyId and t.revokedAt is null")
     int revokeFamily(UUID familyId, Instant now);
@@ -27,4 +37,12 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
     @Modifying
     @Query("update RefreshToken t set t.revokedAt = :now where t.sessionId = :sessionId and t.revokedAt is null")
     int revokeBySession(UUID sessionId, Instant now);
+
+    @Modifying
+    @Query("update RefreshToken t set t.successorSealed = null where t.familyId = :familyId and t.successorSealed is not null")
+    int clearSealedInFamily(UUID familyId);
+
+    @Modifying
+    @Query("update RefreshToken t set t.successorSealed = null where t.sessionId = :sessionId and t.successorSealed is not null")
+    int clearSealedInSession(UUID sessionId);
 }

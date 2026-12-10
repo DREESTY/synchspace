@@ -23,7 +23,21 @@
         <shedlock.version>6.11.0</shedlock.version>
         <uuid-generator.version>5.2.0</uuid-generator.version>
         <bouncycastle.version>1.87</bouncycastle.version>
+        <awssdk.version>2.60.2</awssdk.version>
+        <twelvemonkeys.version>3.15.3</twelvemonkeys.version>
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>bom</artifactId>
+                <version>${awssdk.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
@@ -98,6 +112,38 @@
             <groupId>net.javacrumbs.shedlock</groupId>
             <artifactId>shedlock-provider-jdbc-template</artifactId>
             <version>${shedlock.version}</version>
+        </dependency>
+        <!-- Object storage (S3 API: MinIO locally, any S3-compatible provider in production).
+             Uses the SDK's JDK URLConnection client; the Apache and Netty clients are excluded so
+             they don't change Spring's HTTP client auto-detection (Apache HttpClient 5 would make
+             RestTemplate silently retry 429/503 responses). -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>s3</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>software.amazon.awssdk</groupId>
+                    <artifactId>netty-nio-client</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>software.amazon.awssdk</groupId>
+                    <artifactId>apache-client</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>software.amazon.awssdk</groupId>
+                    <artifactId>apache5-client</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>url-connection-client</artifactId>
+        </dependency>
+        <!-- WebP decoding for ImageIO, so uploaded WebP avatars are fully decoded, not just header-checked. -->
+        <dependency>
+            <groupId>com.twelvemonkeys.imageio</groupId>
+            <artifactId>imageio-webp</artifactId>
+            <version>${twelvemonkeys.version}</version>
         </dependency>
         <dependency>
             <!-- UUIDv7 primary keys (docs/ARCHITECTURE.md ADR 11) -->

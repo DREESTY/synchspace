@@ -1,14 +1,14 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 2 M6)_
+_Last updated: 2026-12-10 (Phase 3 M8)_
 
 ## Milestones
 | Phase | Status |
 |---|---|
 | 0 Architecture & planning | ✅ Approved (owner continued to Phase 1) |
 | 1 Foundation | ✅ Merged (PR #1), CI green |
-| 2 Authentication | 🟡 All milestones done on `phase-2-auth` and verified locally; CI e2e job not yet run on GitHub (needs a PR) |
-| 3 Workspaces | ⏳ Pending |
+| 2 Authentication | ✅ Merged (PR #2), CI green |
+| 3 Workspaces | 🟡 In progress on `phase-3-workspaces` (see below) |
 | 4 Documents | ⏳ Pending |
 | 5 Real-time collaboration | ⏳ Pending |
 | 6 Offline-first | ⏳ Pending |
@@ -44,7 +44,7 @@ _Last updated: 2026-12-10 (Phase 2 M6)_
 | Manual: DB roles | ✅ `flyway_schema_history.installed_by = syncspace_migrator`; `syncspace_app` has SELECT/INSERT/UPDATE/DELETE only on `shedlock` |
 | GitHub Actions CI | ✅ green on PR #1 (after the Maven-wrapper bootstrap fix) |
 
-## Phase 2 — Authentication (complete locally; awaiting CI on a PR)
+## Phase 2 — Authentication (merged, PR #2)
 Decisions (owner-approved 2026-12-10): RS256 JWTs; Google OAuth deferred (schema ready); auth emails via the transactional outbox (V3); Scenario A steps 1–4 = register → verify email → log in → session survives reload; duplicate-email registration returns the same 202, sends **no** email, is audit-logged and IP rate-limited.
 
 | Milestone | Status | Verified by |
@@ -165,6 +165,232 @@ Other M6 notes:
 
 Known limits (by design, to revisit): rate-limit windows are fixed, not sliding; the duplicate-email path does the same Argon2 work as the new-account path, but its response timing isn't measured by a test. Concurrent refreshes from two tabs of one browser are treated as reuse by the server, so the client serialises them (Web Locks, verified in M5). Browsers without Web Locks (very old ones) fall back to per-tab single-flight only. If a refresh response is lost in transit after the server rotated the token, the next refresh looks like reuse and ends the session, so the user signs in again; a short reuse grace window could soften this later. The theme boot script is inline, so the Phase 10 CSP will need its hash.
 
+## Phase 3 — Workspaces (in progress)
+Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no second audit table); workspace avatars via MinIO and an S3-compatible storage abstraction (PNG/JPEG/WebP, ≤ 1 MB, contents validated, private, short-lived presigned URLs); only the owner grants or revokes ADMIN, admins manage editors and viewers; deleted workspaces restorable for 30 days, then purged to a tombstone; Radix UI primitives for dialogs, menus and popovers.
+
+| Milestone | Status | Verified by |
+|---|---|---|
+| M1 Schema + domain: V4 (workspaces, memberships, invitations, `audit_logs` FK + `trace_id`, `user_profiles.last_workspace_id`), entities, repositories, permission policy, slug rules | ✅ | `mvnw verify` 142/142 (63 new) (2026-12-10); V4 applied to the existing local Phase 2 database (54 users, 170 audit rows kept) |
+| M2 Workspace APIs (create, list, resolve, get, update, archive, restore, delete, switch) + avatar storage (MinIO, presigned URLs, content validation) + purge job | ✅ | `mvnw verify` 175/175 (2026-12-10; 33 new: API 17, avatar 6, image 10); backend started against Compose: V5 applied, bucket created, anonymous bucket read 403 |
+| M3 Member directory (search, role filter, 3 sorts, keyset pagination, role counts), member lookup, leave; authorization documented (ARCHITECTURE §3a) | ✅ | `mvnw verify` 182/182 (2026-12-10; 7 new) |
+| M4 Invitations: create, list, resend (token rotation), revoke; anonymous preview; accept/reject by token or from `/me/invitations`; emails via the outbox; expiry sweeper; rate limits | ✅ | `mvnw verify` 200/200 (2026-12-10; 18 new) |
+| M5 Role changes, member removal, ownership transfer (password, workspace version, row locks), notification emails to the affected people | ✅ | `mvnw verify` 214/214 (2026-12-10; 14 new: 12 integration, 2 unit) |
+| M6 Audit history API (filters, keyset paging both directions, V6 indexes), before/after values, metadata redaction, refused-attempt auditing, security hardening (body size cap, prod API docs off, SQL hygiene) | ✅ | `mvnw verify` 256/256 (2026-12-10; 42 new); JS lint, format, typecheck, 74 tests and builds pass; V6 applied to the local DB (170 audit rows kept) |
+| M7 Workspace frontend: shell (sidebar, switcher, breadcrumbs, notifications, theme, mobile drawer), dashboard, creation with image upload, members, invitations, invite acceptance, settings (general, members and invitation policy, security and ownership transfer, danger zone), deleted workspaces, audit history | ✅ | JS tests 147/147 (web 133: 60 existing + 73 new in 12 files; shared 10; collab 4), stable over 2 consecutive runs; format, lint, typecheck and builds pass; backend `mvnw test` 256/256 (no backend changes); every flow exercised in a browser against the real backend with four test accounts (2026-12-10) |
+| M8 Full-stack integration + Playwright: reusable fixtures, 25 new browser scenarios (workspaces, invitations, members and roles, audit, access and errors, session expiry, responsive, refresh resilience), refresh-token retry window (V7), CI failure artifacts | ✅ | Playwright 32/32 against the real stack (Postgres, Redis, Mailpit, MinIO, backend jar, `next start`); backend `mvnw verify` 264/264 (8 new in `RefreshRetryIntegrationTest`); JS 149/149 (web 135); format, lint, typecheck and builds pass (2026-12-10) |
+| M9 CI, docs, final QA | ⏳ | |
+
+M1 details:
+- **Database invariants** (`WorkspaceSchemaIntegrationTest`, 14 tests, raw SQL as the app role so no service code masks a gap):
+  - at most one OWNER per workspace, and `owner_id` must match it at commit. A workspace without an owner membership, a mismatched owner, and deleting or demoting the owner's membership are all rejected; a transfer done in one transaction (demote, promote, move `owner_id`) is accepted;
+  - one membership per user per workspace, and only the four roles;
+  - status columns must agree with their timestamps, and only purged rows lose their slug;
+  - slug format and uniqueness;
+  - one pending invitation per email (case-insensitive) per workspace, allowed again once answered; OWNER can't be invited; token hashes must be 32 bytes and unique;
+  - audit rows must reference a real workspace and record the trace ID; UPDATE/DELETE stay blocked for the app role and the migrator;
+  - the app role can't alter or drop constraints and indexes.
+- **Upgrade path** (`MigrationUpgradeIntegrationTest`): a fresh database migrated to V3, seeded with Phase 2 data, then migrated to V4. Data is kept, the old user can own a workspace, and the audit protections still hold.
+- **Policy** (`WorkspacePolicyTest`): the permission matrix and every actor × target × new-role combination for role changes and removals, against an explicit allow-list. Nobody changes their own role; OWNER is only reachable by transfer; admins can't touch admins or the owner; the owner can't leave.
+- **Slugs and state machines** (`SlugsTest`, `WorkspaceDomainTest`): slug derivation, including accents, reserved words, non-Latin names and length limits; archive, delete, restore and purge transitions; invitations are single-use, expire at `expires_at`, and a resend rotates the token.
+- **Security review:** invariants are enforced in the database as well as the service. Tokens are stored only as hashes. The audit table's append-only protections are unchanged (ALTER TABLE ADD COLUMN and ADD CONSTRAINT don't fire its row triggers). Workspace rows are never hard-deleted, so the audit FK never forces an audit change.
+- **Deviation from the plan:** no separate `target_type`/`target_id` columns. The existing `resource_type`/`resource_id` columns already name the target, so adding new ones would duplicate them.
+
+M2 details:
+- **Authorization** goes through `WorkspaceAccess` twice: Spring method security (`@PreAuthorize("@workspaceAccess.check(#id, …)")`) at the controller, then again inside the service transaction, locking the workspace row for writes. Non-members, and archived or deleted workspaces, get the same 404 as an unknown id, with an identical body. Members without the permission get 403. Archive, restore and delete see archived or deleted workspaces only for their owner.
+- **Tested:**
+  - every workspace endpoint returns 404 to a non-member;
+  - editors and viewers get 403 on every write; admins can edit settings but can't archive or delete;
+  - preferences are hidden from editors and viewers;
+  - slug derivation and collisions, including 8 parallel creates with the same name, which got 8 distinct slugs;
+  - reserved and invalid slugs; input validation;
+  - the create rate limit (10/h) and the 20-owned-workspaces quota;
+  - version conflicts (409); audit metadata, including that no-op updates aren't audited;
+  - archive hides the workspace from everyone, including the owner, until restored;
+  - delete requires the password (failed attempts are audited) and the exact name; the deleted workspace is restorable; the purge leaves a tombstone, frees the slug, keeps the audit trail, and blocks restore afterwards.
+- **Avatars:** the server hands out a presigned PUT for a server-generated key, with Content-Type and Content-Length signed. The browser uploads directly. On confirm, the server re-reads the object and fully decodes it: JDK ImageIO for PNG/JPEG, TwelveMonkeys for WebP, after a RIFF header check. The format must match the declared type, and dimensions must be 16–4096 px with the size checked before decoding. Downloads are 10-minute presigned GETs; the bucket is private.
+  - Tested against real MinIO: all three formats round-trip; unsigned access is refused (403); the previous avatar object is deleted; SVG/HTML declared as PNG, JPEG declared as PNG, truncated WebP and too-small images are all rejected (422) and their objects deleted; GIF/SVG types and oversize declarations are refused before upload.
+  - The storage itself rejects a different Content-Type or extra bytes (403). Uploads are tied to their workspace and uploader and work once. URLs expire. Abandoned uploads are swept.
+- **Storage abstraction:** `ObjectStorage` (interface) with `S3ObjectStorage` (AWS SDK v2, path-style for MinIO). Production points `STORAGE_*` at AWS S3, R2 or any S3-compatible provider. The prod profile refuses `dev-only` storage secrets and auto-creating buckets.
+- **Infra findings:**
+  - MinIO no longer publishes official images (Docker Hub and Quay removed them in 2025). Compose and Testcontainers use Chainguard's free, maintained build `cgr.dev/chainguard/minio` (the release tested here is 2026-12-07).
+  - The AWS SDK's default Apache HttpClient 5 changed Spring's client auto-detection, so `TestRestTemplate` silently retried 429 responses after `Retry-After` (an hour). The test run hung until I spotted it. The SDK now uses its URLConnection client and the Apache clients are excluded.
+- **Bugs found by the new tests and fixed:** double-hyphen slugs passed request validation and were then reported as "reserved"; mixed-case allowed email domains were rejected before being normalised.
+- **Known limits:** a presigned avatar URL works for anyone who has it until it expires (10 minutes). The purge job runs hourly, so deletion happens up to an hour after `purge_after`.
+
+M3 details (`MembershipIntegrationTest`, 7 tests):
+- **Directory:** search, role filter, name/role sorts; keyset pages of 2 with no gaps or duplicates; a cursor is bound to its sort; forged or garbage cursors return 400; `limit` is clamped to 1–100; `%` in a search is escaped, not a wildcard; role counts are returned.
+- **Email privacy:** only the owner and admins see member emails or can search by email. Editors and viewers see names and usernames.
+- **Tenant isolation:** asking workspace A about a member of workspace B returns 404 `MEMBER_NOT_FOUND`; B's member list returns 404 `WORKSPACE_NOT_FOUND`.
+- **Several workspaces:** one user is OWNER, ADMIN and VIEWER in three workspaces, and admin rights in one grant nothing in another.
+- **Leaving:** access ends immediately, the last-workspace pointer is cleared, and the event is audited. The owner gets 403 `OWNER_CANNOT_LEAVE`. Four parallel leaves give exactly one 204 and three 404s, with one audit row.
+- **Immediate revocation:** after the membership row is deleted, the same access token gets 404 on the next request; after a demotion, it gets 403.
+- **Security review:**
+  - authorization runs at the method-security layer and again inside the transaction, against the locked row for writes;
+  - the directory is filtered by the path's workspace ID in SQL (no IDOR);
+  - search input is length-capped and its LIKE wildcards escaped;
+  - cursors are validated and only feed bound parameters;
+  - the admin/owner rules for role changes and removal are already in `WorkspacePolicy`, and their endpoints arrive in M5.
+
+M4 details (`InvitationIntegrationTest`, 18 tests):
+- **Lifecycle:** create, email (link in the URL fragment), anonymous preview, accept → membership with the invited role and `invited_by`, audit `invitation.created` / `invitation.accepted` / `member.joined`. Using a link a second time gives 410. Only the token's SHA-256 is stored; the sealed token is removed from the outbox after delivery. The audit log holds the invitation id, not the email address.
+- **No account enumeration:** inviting an address with or without an account returns the same status, fields and email. Someone who signs up later with the invited address can accept.
+- **Recipient checks:** the signed-in user's verified email must match the invitation. A different user gets 403 `INVITATION_EMAIL_MISMATCH` with a masked hint; an unverified email gets 403; anonymous gets 401. Unknown tokens get one uniform 404; malformed tokens get 400.
+- **Who may invite:** editors and viewers get 403 and outsiders 404. Admins invite editors and viewers only, and can't resend or revoke the owner's ADMIN invitation (`canManage` is false). The owner can turn admin invitations off. Inviting as OWNER is a 400.
+- **Address rules:** invalid addresses are rejected; existing members get 409 `ALREADY_MEMBER`; a second pending invitation (case-insensitive) gets 409 with the existing id. The workspace's default role and allowed email domains apply.
+- **Resend** rotates the token (the old link returns 404), with a 1-minute cooldown and at most 5 sends. **Revoke** kills the link (410); an id from another workspace gets 404.
+- **Expiry:** expired invitations show as EXPIRED in preview and lists and are refused (410). The sweeper marks them and audits it. Re-inviting before the sweeper runs retires the stale row.
+- **Archived workspaces:** their invitations can't be accepted, and preview hides the workspace name and inviter. `/me/invitations` lists only active workspaces; accepting or rejecting by id works only for invitations addressed to the caller.
+- **Rate limits:** 30 invitations/h per user (429 with `Retry-After`); preview and accept are throttled per IP against token guessing.
+- **Concurrency:** 6 parallel accepts of one token give exactly one 200 and one `member.joined`. In 5 rounds of accept racing revoke, each round ends either accepted with a member or revoked with none. Lock order is always workspace row, then invitation row.
+- **Emails:** user-controlled workspace and inviter names are HTML-escaped.
+- **Known limits:**
+  - An invitation stays valid if the person who sent it later loses their admin role; the workspace still controls it.
+  - If the expiry sweeper conflicts with a concurrent change, that batch is rolled back and retried on the next run.
+
+M5 details (`MemberManagementIntegrationTest` 12, `WorkspacePolicyTest` +2):
+- **Policy (unit):** every (actor, target, new role) combination is checked against the allow-list. Each refusal names its rule: self, OWNER only through transfer, ADMIN only by the owner, not permitted, or unchanged (a no-op only where the actor could make the change). Transfer is allowed for the owner alone.
+- **Role changes:** the owner promotes and demotes freely; admins switch editors and viewers only (403 `ADMIN_IS_OWNER_ONLY`). Nobody changes their own role. OWNER can't be assigned (400). Editors and viewers get 403 and outsiders 404. A member of another workspace gets 404. A stale member version gets 409, and setting the current role is a non-audited no-op. Promotion and demotion take effect on the member's next request with the same token. Changes are audited with from→to and emailed to the member. Five parallel changes with one version give exactly one 200 and four 409s.
+- **Removal:** admins can't remove admins; nobody removes the owner or themselves (use leave). Access ends on the next request, the last-workspace pointer is cleared, removal is audited and emailed, and the person can be re-invited.
+- **Leave:** the owner gets `OWNER_CANNOT_LEAVE`, and can leave after transferring.
+- **Ownership transfer:**
+  - The target becomes OWNER and the previous owner ADMIN; `owner_id` matches and there is exactly one OWNER row.
+  - It is audited with both roles, and both people are emailed.
+  - Immediately afterwards the old owner can't archive or transfer but can still edit settings, and the new owner can archive or restore and demote the old owner.
+  - Failures change nothing: wrong password (400, and the attempt is audited even though the request rolls back), non-member or unknown target (404), self (400), stale version (409), admin, editor or outsider (403/404), missing password (400), disabled target account (409). Attempts are limited to 5/h.
+- **Concurrency:** in 3 rounds of 4 parallel transfers to different members, exactly one succeeds each time and the rest get 409/403, always leaving one consistent owner. In 3 rounds of a transfer racing removal of its target, the result is always either transferred (and the removal refused because the target is now owner) or removed (and the transfer gets 404).
+- **Atomicity:** a role change inside a transaction that then fails leaves no role change, no audit row and no outbox email. The same change committed leaves exactly one of each.
+- **Security review:**
+  - authorization is checked by method security and again after the workspace row lock, in SQL scoped to the path's workspace (no IDOR);
+  - all role rules live in one pure, exhaustively tested function;
+  - the transfer password check is rate-limited before verification, length-capped (1024), and failed attempts are audited independently;
+  - roles are never cached, so changes apply immediately;
+  - the one-owner invariant is enforced by row locks, versions, a unique index and deferred triggers;
+  - notification emails hold names only (HTML-escaped) and no tokens.
+- **Known limit:** invitations a removed admin had sent stay valid; the workspace can still revoke them (see M4).
+
+M6 details (`AuditLogIntegrationTest` 10, `AuthorizationRegressionIntegrationTest` 5, `AuditRedactorTest` 27):
+- **Access:** owners and admins read the history; editors and viewers get 403 (and the attempt is itself logged); outsiders, other workspaces' owners and unknown ids get 404; anonymous and invalid tokens get 401. POST/PUT/PATCH/DELETE return 405. Archived workspaces return 404.
+- **Isolation:** a workspace's pages contain exactly its own rows. A target id from another workspace finds nothing.
+- **Filters:**
+  - Covered: actor, single and multiple actions, category, target type, target id, date range (from inclusive, to exclusive), combined filters, and both sort orders.
+  - Rejected with 400: invalid actions and categories (including `%` wildcards), invalid target types, a reversed range, malformed dates or UUIDs, an unknown order, more than 20 actions, and garbage cursors.
+- **Paging:** 65 rows, 40 of them sharing a timestamp, paged 7 at a time newest-first and oldest-first, match the SQL order exactly with no gaps or duplicates. A cursor is bound to its order; `limit` is clamped to 1–200 (default 50).
+- **Efficiency:** with 20 000 rows (analyzed), the action-filtered and unfiltered queries use `audit_logs_ws_action_idx` and `audit_logs_workspace_idx` with no Sort or Seq Scan, and ascending order scans the same index backwards. 15 pages of a filtered query finish within the test's time limit.
+- **Details:**
+  - Each event carries the actor's name, a target label (member name, invitation address, workspace name) and a trace id equal to the causing request's `X-Request-Id`.
+  - Changes record `{from, to}` for description, icon, every setting, and roles.
+  - No IP hashes or actor emails are returned.
+- **Redaction:** credentials passed to `AuditService.record` are stored redacted. Rows inserted around the service are redacted on read. A scan of every real event finds no unredacted password, token or secret value.
+- **Immutability:** the app role cannot UPDATE, DELETE, TRUNCATE, disable or drop the trigger, drop the FK or table, or set `session_replication_role`. A self-grant is a no-op. The migration role is stopped by the trigger.
+- **Concurrency:** 16 threads × 25 events plus 8 parallel invitation API calls give exactly 400 + 8 rows, all pageable without duplicates.
+- **Refused attempts:** a missing permission, role escalation (with the reason), forbidden removal and a wrong delete password are each recorded. The cap holds at 60 per user per hour, and requests beyond it are still refused.
+- **Authorization regression:** 14 workspace endpoints × 5 roles (70 probes) match the permission matrix, and outsiders always get `WORKSPACE_NOT_FOUND`. 13 endpoints require authentication. Ids swapped across workspaces in members, invitations, transfer and `/me/invitations` get 404 and change nothing.
+- **Hardening:**
+  - Bodies over 64 KiB get 413, before authentication too.
+  - Malformed JSON, type confusion, NUL bytes and bad UUIDs get 400 with no stack traces, class names or SQL.
+  - SQL-looking search input is treated as data.
+
+**M6 security review findings:**
+
+| Area | Finding | Result |
+|---|---|---|
+| Request bodies | No size cap on JSON bodies (memory and CPU abuse) | **Fixed:** `RequestSizeLimitFilter`, 64 KiB, tested |
+| API docs | Swagger UI and `/v3/api-docs` public in production (they map the attack surface) | **Fixed:** off in the `prod` profile unless `SPRINGDOC_API_DOCS_ENABLED=true`. This is configuration only, not exercised by a test (the prod profile needs real secrets to start) |
+| SQL construction | Two places built SQL text from strings: a private where-clause helper and an enum literal. Neither took user input | **Hardened:** both now use fixed SQL with bound parameters. Every other query binds its values; dynamic SQL is assembled only from constant fragments |
+| Audit metadata | No central safeguard against a call site logging a credential | **Fixed:** `AuditRedactor` on write and read |
+| Audit history | Description, icon and settings changes recorded only "changed" or the new value | **Fixed:** `{from, to}` |
+| Failed attempts | Permission denials, role escalation and forbidden removals were not recorded | **Fixed:** recorded independently, capped per user |
+| Authentication and sessions | Phase 2 tests (bearer JWT plus a live session check, refresh rotation with reuse detection, CSRF on cookie endpoints) all still pass | No change needed |
+| Password reset | Generic responses, single-use hashed tokens, a newer link invalidates older ones, expiry, rate limits per account and IP, sessions revoked on reset; all covered by Phase 2 tests | No change needed |
+| Tenant isolation and IDOR | Every workspace-scoped query is filtered by the path's workspace in SQL after the access check; the regression matrix and swap tests pass | No issues found |
+| Role escalation | One pure policy function, exhaustive unit tests, specific refusals, attempts audited | No issues found |
+| Invitation tokens | 256-bit, hash-only storage, sealed in the outbox, sent in the URL fragment and in request bodies only, single use, rotated on resend, verified-email match, throttled per IP | No issues found |
+| Avatars | Private bucket, presigned 5-minute PUT with signed type and length, server-side decode, 10-minute GET | No issues found |
+| Rate limits | Present on auth, workspace create/delete/avatar/transfer, invitations (user, workspace, IP) and denial auditing | No issues found |
+| Accepted risks | A presigned avatar URL works for anyone holding it until it expires (10 min). Non-member 404 probes are not audited (to keep outsiders out of workspace logs). Invitations sent by a removed admin stay valid until revoked | Documented |
+
+M7 details:
+- **Stack:** Next 15 App Router, TanStack Query 5 (server state, cache dropped on sign-out or account change), Radix Dialog, Dropdown Menu and Popover, react-hook-form + Zod, types generated from the live OpenAPI spec (`packages/api-types`, regenerated). No other dependencies.
+- **Permissions:** pages follow the `permissions`, `invitableRoles` and `role` the API returns. Actions a role lacks are absent or read-only, and the API still decides: every refusal is shown as returned. Admins get no actions for the owner, other admins or themselves.
+- **Data:** every number and event shown comes from the API (member and role counts, pending invitations, audit events). Documents is an honest "coming later" page.
+- **Conflicts:** workspace saves, policy saves, role changes and ownership transfer send the version; on `VERSION_CONFLICT` the UI keeps the user's edits, reloads, and the next attempt uses the fresh version.
+- **Invitation links:** see API_DOCUMENTATION (Invitations). The token leaves the address bar on load and is kept only in the tab's `sessionStorage` across sign-in.
+- **Browser verification (real backend, Compose, Mailpit, MinIO):**
+  - create a workspace with an image;
+  - invite as admin, editor and viewer; duplicate invite; resend cooldown; revoke;
+  - accept from the link after "sign in with another account", and from the notifications bell; a used link;
+  - viewer's restricted navigation, members and settings;
+  - role change with a stale version;
+  - ownership transfer: wrong password, then success, with the old owner shown as admin;
+  - audit history: paging over 45 events, category, sort and date filters, before/after details, trace id;
+  - general settings with an address change (redirect); invitation policy, enforced on the next invite;
+  - remove a member; leave; delete with name and password; restore;
+  - phone layout and drawer; light theme kept across sign-in; keyboard sign-out.
+- **Tests (73 new):** pure helpers (slugs, role rules, audit text and changes, retry policy, breadcrumbs, date filters, token handling, domains) and component tests against a mocked API with the real providers: switcher, creation, invite dialog, members by role, stale role change, removal, invite acceptance (all end states, mismatch), ownership transfer (wrong password, conflict), general settings (read-only, discard, conflict, address change), audit history (permission, paging, details, filters, inverted range, retry), workspace gate (not found, retry), shell navigation by role and the mobile drawer, cache behaviour on sign-out.
+
+**Bugs found and fixed during M7 verification:**
+
+| Found by | Bug | Fix |
+|---|---|---|
+| Browser | A malformed or unknown invite link showed "already used" from a token kept by an earlier link | A link token always wins; finished tokens are cleared |
+| Browser | After a role-change conflict every retry conflicted again (dialog kept the old version) | The dialog reads the refreshed member |
+| Browser | Viewers saw disabled image buttons in settings | Read-only image area |
+| Browser | Stray scrollbar on the invitation tabs; a stray breadcrumb separator and an overlapping close button on phones; one stat card per row on phones | Layout fixes |
+| Test | After a server error (taken address, duplicate invitation) focus could not reach the field, which was still disabled | Focus moves once the form is idle (`useFocusWhenIdle`) |
+| Test | Restoring the session on page load cleared the query cache, refetching and remounting the invitation page (a click could be lost) | The cache is cleared only on sign-out or an account change; covered by a test |
+
+**Observed, not changed (Phase 2 behaviour):** a page load aborted while its refresh call is in flight can leave the browser with a rotated-away refresh cookie; the next refresh is then treated as token reuse and the session is revoked (`auth.refresh.reuse_detected`). Seen once while navigating during a slow dev-server compile. → Confirmed and fixed in M8 (below).
+
+**Not covered in the browser:** an expired session mid-use (covered by the existing `RequireAuth` tests) and removing a workspace image from settings (the removal call is the same one creation and replacement use).
+
+M8 details:
+- **E2E architecture** (`e2e/support`):
+  - `fixtures.ts`: an auto fixture that clears rate-limit counters before each test and attaches the docker service logs when a test fails; `newPerson()` gives a fresh verified account with its own API context, i.e. a separate device.
+  - `api.ts`: a bearer client for the real public API (through the same Next proxy as the browser), browser sign-in through the real login endpoint, and builders for workspaces, invitations (token taken from the email in Mailpit) and memberships (invite, then accept as the invitee).
+  - `services.ts`: Redis reset, service logs, and SQL only to age state (an expired invitation or session).
+  - Existing specs moved onto the fixtures. No sleeps: every wait is a Playwright assertion, `expect.poll` or a response wait. One worker, no retries.
+- **Scenarios added (25):** see the README table. They cover workspaces (create, switch, delete with name and password, restore, version conflict), invitations (UI invite, then sign in from the link and accept; decline on home and by link; expired; revoked; wrong account; invalid link; single use), members (role change and its effect, 7 escalation attempts refused, removal with immediate loss of access, leaving, ownership transfer with a wrong password first), audit (25-row paging, sort, 3 filters, details, 403 for editors, 404 for outsiders, invalid cursor, refused attempts recorded), access (signed-out deep link and return, open-redirect guard, 9 cross-workspace routes, 12 malformed or unknown inputs, recovery after a 503, session expiry), responsive layouts at 1280, 768 and 375 px, and refresh resilience (4).
+- **Mocking:** only two places replace a backend response. In refresh resilience, Playwright drops a response *after* the real backend handled it. In the API-recovery test, one members request returns a 503 to exercise the error and retry UI. Everything else is real.
+- **CI:** the e2e job starts Postgres, Redis, Mailpit and MinIO (the backend creates the bucket), and on failure uploads `e2e-failure-artifacts`: the HTML report, per-test traces, screenshots and service logs, the backend log (`LOGGING_FILE_NAME`) and the full compose logs.
+
+**Security investigation: refresh token lost during navigation (M7 observation), confirmed and fixed**
+- **Reproduced** (`refresh-resilience.spec.ts`, real backend): let the refresh reach the backend, then drop the response so the browser keeps its old cookies. Before the fix all 3 scenarios ended the session, and the audit log showed `auth.refresh.reuse_detected`:
+  - a lost response followed by a retry;
+  - a navigation that cancels an in-flight refresh;
+  - 3 uncoordinated simultaneous refreshes with the same cookie.
+- **Root cause:** the server treated *any* second presentation of a rotated token as theft, including the harmless case where it rotated but the client never received the result. Web Locks only help when the client knows a refresh is in flight; they cannot recover a lost response.
+- **Evaluated:**
+  - A plain grace period (accept the previous token for N seconds) was rejected. It would accept a stolen previous token from anywhere, and it mints a new token each time, so the family branches.
+  - **Chosen:** idempotent retry. Only a retry of the *same request* gets the *same* successor. It must present the same token and the same CSRF value (`ss_csrf`, random per browser sign-in, hashed on the rotated row). It must arrive within 30 s (`REFRESH_RETRY_WINDOW`; 0 disables; maximum 2 minutes). The successor must be unused, unrevoked and unexpired, with the session and user active, and the sealed value must decrypt and match the successor's hash. No new token is minted, so a family never has two live tokens. Anything else falls through to the unchanged reuse detection: the family and session are revoked and the event audited.
+- **Replay analysis:**
+  - An attacker needs the rotated token *and* that browser's CSRF value, inside 30 s, and before the real client uses the successor. That is no more than stealing the current token for that window.
+  - Once either party uses the successor, any replay is reuse and revokes the session.
+  - A stolen token presented without the CSRF value is reuse even inside the window (tested).
+  - The successor is stored only as AES-256-GCM (the app payload key, as for outbox tokens) on the rotated row. It is cleared after the window, on every session revocation (logout, password reset or change, device revocation), on reuse detection, and by a minute sweep (`RefreshTokenMaintenance`, ShedLock).
+  - Retries are audited as `auth.refresh.retried`. The refresh rate limit is unchanged.
+- **Client:** `refreshSession` retries twice (after 250 ms and 1 s) on a network error or a 502/503/504, well inside the window. A 401 or 403 is never retried.
+- **Tests:**
+  - `RefreshRetryIntegrationTest` (8 tests): a retry gets the same token and no extra row; replay after the successor was used is reuse; replay after the window is reuse; a stolen token without the CSRF value is reuse; no retry after logout, and the sealed values are cleared; 8 concurrent refreshes all get the same successor; the sealed value is encrypted and swept; reuse clears the family's sealed values.
+  - The existing reuse-detection tests (`SessionLifecycleIntegrationTest`, 13) pass unchanged.
+  - Web: 2 new unit tests. E2E: the 3 reproductions now pass, plus a manual retry after repeated failures.
+
+**Bugs found and fixed during M8:**
+
+| Found by | Bug | Fix |
+|---|---|---|
+| E2E (repro) | Refresh token lost during navigation, a dropped connection or a concurrent refresh revoked the session | Retry window (above) |
+| E2E | After "We couldn't reach SyncSpace" → Try again, the app stayed on "Loading" forever: going from the error state to signed in counted as a user change and cleared the query cache, which stranded mounted queries | The provider ignores `error` status and resets queries (mounted ones refetch) instead of `clear()` |
+| E2E | Leaving a workspace landed on "Workspace not available": `/app` reopened the last-used workspace from the stale cached list | The left workspace is removed from the cached list before going home |
+| E2E | The two-tab sessions spec still clicked a "Sign out" button; since M7 it is a menu item | Selector updated |
+| Unit | `RequireAuth` offline test timed out after the client's new automatic retries | Waits for the retries (behaviour unchanged) |
+
+**Limitations:**
+- E2E runs Chromium only, with one worker.
+- The 30-day workspace purge, invitation expiry *by the sweeper* and the 30 s window are verified in backend integration tests; e2e ages rows instead of waiting.
+- Avatar upload is covered by M7 browser checks and backend tests, not by a Playwright spec.
+- Responsive checks cover layout and navigation, not visual regression.
+- Hash-only `/invite` link changes (`#token=A` → `#token=B` without a reload) keep the first token. A new link opened from an email is a fresh load, so this does not affect users.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -191,5 +417,4 @@ Phase 1 implementation notes:
 3. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Open a PR `phase-2-auth` → `main` so CI (backend, TypeScript, e2e) runs; fix anything it finds; owner reviews and merges → closes Phase 2.
-- Phase 3 — Workspaces (also unblocks `DELETE /me`); `POST /me/avatar` follows attachments in Phase 4.
+- Phase 3 M9: CI confirmation on GitHub, docs, final QA and the Phase 3 completion gate (awaiting the go-ahead).

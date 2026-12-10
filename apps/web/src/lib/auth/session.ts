@@ -10,6 +10,10 @@ export type AuthBroadcast = { type: 'logout' } | { type: 'login' };
 
 let inflight: Promise<AuthResponse | null> | null = null;
 
+/** Retries after a network or gateway failure, well inside the backend's 30 s retry window. */
+const RETRY_DELAYS_MS = [250, 1000];
+const RETRYABLE_STATUS = new Set([502, 503, 504]);
+
 /**
  * Exchanges the refresh cookie for a new access token. Refresh tokens rotate on every use and a
  * replayed one revokes the session, so refreshes must never overlap:
@@ -39,16 +43,23 @@ async function postRefresh(): Promise<AuthResponse | null> {
     clearAccessToken(); // never signed in on this browser (or signed out): skip the round trip
     return null;
   }
-  let res: Response;
-  try {
-    res = await fetch('/api/v1/auth/refresh', {
-      method: 'POST',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      headers: { 'X-CSRF-Token': csrf },
-    });
-  } catch {
-    throw ApiError.network();
+  let res: Response | undefined;
+  // A refresh whose response is lost (dropped connection, gateway error) may still have rotated
+  // the token server-side. Retrying promptly, with the same cookies, falls inside the backend's
+  // retry window and receives the same successor instead of looking like token reuse.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      res = await fetch('/api/v1/auth/refresh', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'X-CSRF-Token': csrfToken() ?? csrf },
+      });
+      if (!RETRYABLE_STATUS.has(res.status) || attempt >= RETRY_DELAYS_MS.length) break;
+    } catch {
+      if (attempt >= RETRY_DELAYS_MS.length) throw ApiError.network();
+    }
+    await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
   }
   if (res.ok) {
     const body = (await res.json()) as AuthResponse;

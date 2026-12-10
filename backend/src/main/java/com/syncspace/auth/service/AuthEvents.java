@@ -19,6 +19,8 @@ public final class AuthEvents {
     public static final String LOGIN_FAILED = "auth.login.failed";
     public static final String LOGIN_UNVERIFIED = "auth.login.unverified";
     public static final String REFRESH_REUSE_DETECTED = "auth.refresh.reuse_detected";
+    /** A lost or concurrent refresh was retried inside the retry window and got the same successor. */
+    public static final String REFRESH_RETRIED = "auth.refresh.retried";
     public static final String LOGOUT = "auth.logout";
     public static final String PASSWORD_RESET_REQUESTED = "auth.password_reset.requested";
     public static final String PASSWORD_RESET_COMPLETED = "auth.password_reset.completed";

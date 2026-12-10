@@ -93,7 +93,7 @@ public class AuthController {
 
     @PostMapping("/refresh")
     public ResponseEntity<AuthResponse> refresh(HttpServletRequest request, HttpServletResponse response) {
-        RefreshService.Outcome outcome = refresh.refresh(cookies.readRefresh(request), ctx(request));
+        RefreshService.Outcome outcome = refresh.refresh(cookies.readRefresh(request), cookies.readCsrf(request), ctx(request));
         if (outcome instanceof RefreshService.Refreshed r) {
             return withSession(r.issued(), r.user(), response);
         }

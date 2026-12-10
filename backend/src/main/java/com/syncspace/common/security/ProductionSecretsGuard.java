@@ -1,5 +1,6 @@
 package com.syncspace.common.security;
 
+import com.syncspace.file.storage.StorageProperties;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -15,9 +16,11 @@ class ProductionSecretsGuard {
     static final String DEV_MARKER = "dev-only";
 
     private final SecurityProperties props;
+    private final StorageProperties storage;
 
-    ProductionSecretsGuard(SecurityProperties props) {
+    ProductionSecretsGuard(SecurityProperties props, StorageProperties storage) {
         this.props = props;
+        this.storage = storage;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -28,6 +31,8 @@ class ProductionSecretsGuard {
         if (props.jwt().generateDevKey()) problems.add("jwt.generate-dev-key must be false");
         if (props.jwt().privateKeyPem() == null || props.jwt().privateKeyPem().isBlank()) problems.add("jwt.private-key-pem");
         if (!props.cookies().secure()) problems.add("cookies.secure must be true");
+        if (storage.secretKey() != null && storage.secretKey().contains(DEV_MARKER)) problems.add("storage.secret-key");
+        if (storage.createBucket()) problems.add("storage.create-bucket must be false (provision the bucket explicitly)");
         if (!problems.isEmpty()) {
             throw new IllegalStateException("Refusing to start with insecure production settings: " + problems);
         }

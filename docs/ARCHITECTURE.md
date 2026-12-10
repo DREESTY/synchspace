@@ -161,6 +161,7 @@ Decisions:
 - **Refresh token:** 256-bit random opaque value, only its SHA-256 hash stored. Rotation on every use; each belongs to a `family_id`. Presenting an already-rotated token ⇒ **reuse detected** ⇒ revoke whole family + session + audit log entry.
 - **Remember me:** controls refresh lifetime (session cookie / 1 day vs. persistent 30 days).
 - **Concurrent tabs (implemented in Phase 2):** tabs share the refresh cookie, so the client serialises refreshes with the Web Locks API (and collapses concurrent refreshes within a tab); otherwise two tabs rotating at once would look like token reuse and end the session. Sign-in/out propagate between tabs via `BroadcastChannel`.
+- **Lost refresh responses (Phase 3 M8):** if the server commits a rotation but the browser never stores the new cookie (the request was cancelled by a navigation, or the connection dropped), the browser's next refresh presents the rotated token. Client-side coordination cannot prevent this. A *retry of the same request* therefore receives the same successor rather than revoking the session. It must present the same token and the same CSRF value (`ss_csrf`, per browser) as the rotating request, arrive within `refresh-retry-window` (30 s; 0 disables), and the successor must still be unused, unrevoked and unexpired, with the session and user active. No token is minted, so a family never has two live tokens. Any other replay is reuse, as before. The successor is kept AES-GCM-sealed on the rotated row only for the window: it is cleared after the window, on revocation and on reuse detection, and by a sweep every minute (`RefreshTokenMaintenance`). The client retries a refresh twice (250 ms, 1 s) on network or 502/503/504 errors. Replay risk: a stolen *previous* token and CSRF value is only useful within 30 s of a rotation and before the legitimate client uses the successor. That is equivalent to stealing the current token for that window, and once the successor is used, any replay is detected. Retries are audited as `auth.refresh.retried`.
 - **Client IP behind the proxy (implemented in Phase 2):** the backend derives the client IP (rate limits, audit hashes) from `X-Forwarded-For`, honoured only from `syncspace.security.trusted-proxies`. The Next.js middleware strips client-supplied `X-Forwarded-For`/`X-Real-IP`/`Forwarded` on `/api/*`, so the proxy forwards only the real peer address — otherwise any visitor could choose their own IP and escape per-IP limits. In production behind a load balancer that **overwrites** `X-Forwarded-For`, set `TRUST_UPSTREAM_FORWARDED_FOR=true` on the web tier and add the web tier to the backend's trusted proxies (Phase 11).
 - **Same-origin cookie:** the browser talks to `/api/*` on the frontend origin, proxied by Next.js rewrites. This keeps the refresh cookie first-party even when frontend and backend live on different hosting domains (avoids Safari third-party-cookie breakage). WebSockets go direct to the collab host because the token travels in the Hocuspocus auth message, not a cookie.
 - **CSRF:** only cookie-authenticated endpoints (`/api/v1/auth/refresh`, `/api/v1/auth/logout`) are CSRF-exposed. They require a double-submit token (`ss_csrf` cookie echoed in `X-CSRF-Token`) **and** an `Origin` allow-list check. All other endpoints use `Authorization: Bearer`, which isn't sent automatically.
@@ -190,6 +191,77 @@ else by visibility:
 Every repository query that loads a resource by id also filters by `workspace_id` derived from the authenticated membership — IDOR protection is structural, not per-controller. Integration tests cover each endpoint's cross-workspace case (Scenario F).
 
 ---
+
+### 3a. Workspace authorization (implemented in Phase 3)
+
+All rules live in `WorkspacePolicy` (pure, exhaustively unit-tested); `WorkspaceAccess` applies them. Every workspace-scoped request is checked twice:
+
+1. **At the controller**, by Spring Security method security: `@PreAuthorize("@workspaceAccess.check(#id, 'PERMISSION')")`.
+2. **Inside the service transaction**, by `WorkspaceAccess.require…`, which reads the caller's membership again. Writes also lock the workspace row, so the role a decision uses is the role the change commits against.
+
+Memberships are read from the database on every request. Roles are never cached or put in the JWT, so removal or demotion takes effect on the very next request, even with the same access token. There is no server-side "current workspace": every request names its workspace, and `switch` only records the last-used one for the UI.
+
+| | OWNER | ADMIN | EDITOR | VIEWER |
+|---|---|---|---|---|
+| View workspace, members, member-visible activity | ✓ | ✓ | ✓ | ✓ |
+| See member email addresses | ✓ | ✓ | – | – |
+| Edit name, slug, description, icon, avatar, workspace preferences | ✓ | ✓ | – | – |
+| Invite / resend / revoke as EDITOR or VIEWER | ✓ | ✓ (unless the owner turned off "admins can invite") | – | – |
+| Invite as ADMIN; promote to or demote from ADMIN; remove an admin | ✓ | – | – | – |
+| Change EDITOR ⇄ VIEWER; remove editors and viewers | ✓ | ✓ | – | – |
+| View the audit log | ✓ | ✓ | – | – |
+| Archive / restore / delete; transfer ownership | ✓ | – | – | – |
+| Leave | transfer first | ✓ | ✓ | ✓ |
+
+Further rules:
+- Nobody changes their own role or removes themselves; leaving is a separate action.
+- OWNER is never assigned by a role change or an invitation, only by ownership transfer, after which the previous owner becomes ADMIN.
+- The database enforces exactly one owner (a partial unique index plus deferred triggers; DATABASE.md).
+
+**Membership changes** (role change, removal, leave, ownership transfer, accepting an invitation) each run in one transaction:
+- It locks the workspace row first. `WorkspaceAccess.requireLocked` re-reads the caller's role after the lock is held, so concurrent changes in one workspace run one after another and each sees the previous one's result.
+- It then locks the affected membership rows.
+- Optimistic versions reject requests made from a stale screen: the member's version for role changes, the workspace's version for transfers.
+- The audit row and any notification email (an outbox row) are written in the same transaction, so they exist exactly when the change commits. The one exception is a failed password check, which is audited in its own transaction so the attempt is kept.
+
+An ownership transfer demotes the current owner to ADMIN and flushes before promoting the new owner, because the one-owner unique index is checked per statement. It then updates `workspaces.owner_id`. The deferred owner-consistency triggers verify the result at commit.
+
+**Responses.** Not a member, or an archived, deleted or unknown workspace → **404** with an identical body, so a workspace's existence never leaks across tenants. A member without the permission → **403**. Archived and deleted workspaces remain visible only to their owner, and only through the list, restore and delete endpoints.
+
+### 3b. Audit log (implemented in Phase 3)
+
+`audit_logs` is append-only, enforced at three layers:
+1. **Privileges:** the application role `syncspace_app` has SELECT and INSERT only; UPDATE, DELETE and TRUNCATE are revoked. It doesn't own the table, so it can't alter, drop or disable triggers, and it can't set `session_replication_role`. A self-grant does nothing.
+2. **Triggers:** these refuse UPDATE, DELETE and TRUNCATE even for the table owner, the migration role.
+3. **No API:** the history endpoint is GET-only.
+
+Integration tests cover each of these.
+
+**What a row holds:**
+- actor (null for scheduled jobs)
+- action
+- target (`resource_type`, `resource_id`)
+- workspace
+- `trace_id`: the request's `X-Request-Id`, so a row can be matched to server logs
+- a hashed IP
+- `metadata`: `{from, to}` pairs for changes
+
+**Redaction.** `AuditRedactor` runs on every write and again when the API returns metadata:
+- Values under credential-like keys (password, token, secret, cookie, authorization, private/api key, credential, otp, signature) are replaced with `[REDACTED]`.
+- JWT-, PEM- and bearer-looking values are replaced with `[REDACTED]` under any key; raw email addresses become `[EMAIL]`.
+- Sizes are capped.
+
+Call sites additionally record only hashes of emails and IDs of invitations, never tokens.
+
+**Consistency.** Business changes record their audit row in the same transaction (`AuditService.record`), so the history matches what committed. Refused security-sensitive attempts are written in their own transaction (`recordIndependently`) so they survive the error response:
+- wrong password on delete or transfer;
+- a member lacking a permission (`workspace.permission_denied`, recorded by `WorkspaceAccess.check`);
+- role escalation (`member.role_change_denied`);
+- forbidden removal (`member.remove_denied`).
+
+Refused attempts are capped at 60 per user per hour so a member can't flood the log. Non-members get a 404 and are not written into a workspace's log, because they could otherwise write into any workspace's history.
+
+**Querying.** Every query is pinned to the path's workspace in SQL. Composite indexes start with `workspace_id` and end with `(created_at, id)`: unfiltered, by actor, by action, by target (V6). Keyset pages therefore stay index scans at any depth, in both directions; a test checks the query plans over 20 000 rows.
 
 ## 4. Real-time collaboration & Yjs persistence
 

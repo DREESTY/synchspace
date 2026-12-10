@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../support/fixtures';
 import { createVerifiedAccount, PASSWORD, signIn } from '../support/accounts';
 import { linkFrom, waitForEmail } from '../support/mailpit';
 

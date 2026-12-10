@@ -5,6 +5,7 @@ import com.syncspace.common.web.ProblemResponses;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -25,6 +26,7 @@ import org.springframework.util.AntPathMatcher;
  * by {@link CsrfProtectionFilter} instead.
  */
 @Configuration
+@EnableMethodSecurity
 public class SecurityConfig {
 
     static final String[] PUBLIC_GET = {
@@ -60,6 +62,8 @@ public class SecurityConfig {
                 .authorizeHttpRequests(a -> a
                         .requestMatchers(HttpMethod.GET, PUBLIC_GET).permitAll()
                         .requestMatchers(HttpMethod.POST, AUTH_PATHS).permitAll()
+                        // Anyone holding an invitation link may see what it is for before signing in.
+                        .requestMatchers(HttpMethod.POST, "/api/v1/invitations/preview").permitAll()
                         .requestMatchers("/error").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(o -> o

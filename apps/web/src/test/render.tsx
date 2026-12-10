@@ -10,12 +10,17 @@ export const router = {
   refresh: vi.fn(),
   prefetch: vi.fn(),
 };
-export const nav = { params: new URLSearchParams(), pathname: '/' };
+export const nav = {
+  params: new URLSearchParams(),
+  pathname: '/',
+  routeParams: {} as Record<string, string>,
+};
 
 vi.mock('next/navigation', () => ({
   useRouter: () => router,
   useSearchParams: () => nav.params,
   usePathname: () => nav.pathname,
+  useParams: () => nav.routeParams,
   redirect: vi.fn(),
 }));
 

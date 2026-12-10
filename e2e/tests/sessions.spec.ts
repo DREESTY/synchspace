@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../support/fixtures';
 import { createVerifiedAccount, signIn } from '../support/accounts';
 
 test('two tabs share one session: simultaneous reloads survive rotation, sign-out reaches both', async ({
@@ -21,7 +21,7 @@ test('two tabs share one session: simultaneous reloads survive rotation, sign-ou
 
   // Sign out in tab 1 → tab 2 follows without a reload
   await tab1.getByRole('button', { name: /Account menu/ }).click();
-  await tab1.getByRole('button', { name: 'Sign out' }).click();
+  await tab1.getByRole('menuitem', { name: 'Sign out' }).click();
   await expect(tab1).toHaveURL(/\/login\?notice=signed-out$/);
   await expect(tab1.getByText('You have been signed out.')).toBeVisible();
   await expect(tab2).toHaveURL(/\/login/);

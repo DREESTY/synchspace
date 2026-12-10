@@ -1,9 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 
 /**
- * End-to-end tests against the real stack: backend jar + `next start`, with Postgres, Redis
- * and Mailpit from infra/docker-compose.yml (start it first). Build first:
- *   backend: ./mvnw -DskipTests package   web: pnpm --filter @syncspace/web build
+ * End-to-end tests against the real stack: backend jar + `next start`, with Postgres, Redis,
+ * Mailpit and MinIO from infra/docker-compose.yml (start it first). Build first:
+ *   backend: ./mvnw -DskipTests package   web: pnpm --filter "@syncspace/web..." build
+ * On failure: a trace, screenshot and the docker service logs per test in test-results/, and
+ * the backend's log in logs/backend.log (when Playwright started the backend).
  */
 const CI = !!process.env.CI;
 const java = process.env.JAVA_HOME ? `"${process.env.JAVA_HOME}/bin/java"` : 'java';
@@ -43,7 +45,7 @@ export default defineConfig({
       stdout: 'ignore',
       stderr: 'pipe',
       // Cookies over http://localhost: browsers treat localhost as a secure context.
-      env: { SPRING_PROFILES_ACTIVE: 'default' },
+      env: { SPRING_PROFILES_ACTIVE: 'default', LOGGING_FILE_NAME: 'logs/backend.log' },
     },
     {
       command: 'pnpm --dir ../apps/web start',
