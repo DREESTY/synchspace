@@ -4,6 +4,7 @@ import com.syncspace.activity.AuditService;
 import com.syncspace.activity.AuditService.AuditEvent;
 import com.syncspace.user.service.UserDirectory;
 import com.syncspace.workspace.domain.Workspace;
+import com.syncspace.workspace.domain.WorkspaceInvitation;
 import com.syncspace.workspace.repository.WorkspaceInvitationRepository;
 import com.syncspace.workspace.repository.WorkspaceMembershipRepository;
 import com.syncspace.workspace.repository.WorkspaceRepository;
@@ -24,7 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Scheduled housekeeping (one instance at a time via ShedLock): purges workspaces whose 30-day
- * restore window has passed, and sweeps abandoned avatar uploads. Tests call the methods directly.
+ * restore window has passed, sweeps abandoned avatar uploads and expires stale invitations. Tests call the methods directly.
  */
 @Component
 public class WorkspaceMaintenance {
@@ -60,7 +61,30 @@ public class WorkspaceMaintenance {
     public void scheduledRun() {
         int purged = purgeDue();
         int swept = avatars.sweepExpiredUploads();
-        if (purged + swept > 0) log.info("Workspace maintenance: purged {} workspaces, swept {} uploads", purged, swept);
+        int expired = expireInvitations();
+        if (purged + swept + expired > 0) {
+            log.info("Workspace maintenance: purged {} workspaces, swept {} uploads, expired {} invitations",
+                    purged, swept, expired);
+        }
+    }
+
+    /**
+     * Marks pending invitations past their expiry as EXPIRED. Expired invitations are already
+     * unusable (see {@code effectiveStatus}); this keeps the stored status and audit trail honest.
+     */
+    public int expireInvitations() {
+        Instant now = clock.instant();
+        Integer n = tx.execute(s -> {
+            List<WorkspaceInvitation> due = invitations.findExpiredPending(now, Limit.of(500));
+            for (WorkspaceInvitation i : due) {
+                i.expire(now);
+                audit.record(AuditEvent.inWorkspace("invitation.expired", i.getWorkspaceId(), null, null)
+                        .on("INVITATION", i.getId()));
+            }
+            invitations.saveAllAndFlush(due);
+            return due.size();
+        });
+        return n == null ? 0 : n;
     }
 
     /** Purges every workspace past {@code purge_after}, each in its own transaction. */

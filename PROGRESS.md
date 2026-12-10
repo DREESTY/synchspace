@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 3 M3)_
+_Last updated: 2026-12-10 (Phase 3 M4)_
 
 ## Milestones
 | Phase | Status |
@@ -173,7 +173,7 @@ Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no s
 | M1 Schema + domain: V4 (workspaces, memberships, invitations, `audit_logs` FK + `trace_id`, `user_profiles.last_workspace_id`), entities, repositories, permission policy, slug rules | ✅ | `mvnw verify` 142/142 (63 new) (2026-12-10); V4 applied to the existing local Phase 2 database (54 users, 170 audit rows kept) |
 | M2 Workspace APIs (create, list, resolve, get, update, archive, restore, delete, switch) + avatar storage (MinIO, presigned URLs, content validation) + purge job | ✅ | `mvnw verify` 175/175 (2026-12-10; 33 new: API 17, avatar 6, image 10); backend started against Compose: V5 applied, bucket created, anonymous bucket read 403 |
 | M3 Member directory (search, role filter, 3 sorts, keyset pagination, role counts), member lookup, leave; authorization documented (ARCHITECTURE §3a) | ✅ | `mvnw verify` 182/182 (2026-12-10; 7 new) |
-| M4 Invitations | ⏳ | |
+| M4 Invitations: create, list, resend (token rotation), revoke; anonymous preview; accept/reject by token or from `/me/invitations`; emails via the outbox; expiry sweeper; rate limits | ✅ | `mvnw verify` 200/200 (2026-12-10; 18 new) |
 | M5 Member management + ownership transfer | ⏳ | |
 | M6 Audit API + security | ⏳ | |
 | M7 Frontend | ⏳ | |
@@ -231,6 +231,22 @@ M3 details (`MembershipIntegrationTest`, 7 tests):
   - cursors are validated and only feed bound parameters;
   - the admin/owner rules for role changes and removal are already in `WorkspacePolicy`, and their endpoints arrive in M5.
 
+M4 details (`InvitationIntegrationTest`, 18 tests):
+- **Lifecycle:** create, email (link in the URL fragment), anonymous preview, accept → membership with the invited role and `invited_by`, audit `invitation.created` / `invitation.accepted` / `member.joined`. Using a link a second time gives 410. Only the token's SHA-256 is stored; the sealed token is removed from the outbox after delivery. The audit log holds the invitation id, not the email address.
+- **No account enumeration:** inviting an address with or without an account returns the same status, fields and email. Someone who signs up later with the invited address can accept.
+- **Recipient checks:** the signed-in user's verified email must match the invitation. A different user gets 403 `INVITATION_EMAIL_MISMATCH` with a masked hint; an unverified email gets 403; anonymous gets 401. Unknown tokens get one uniform 404; malformed tokens get 400.
+- **Who may invite:** editors and viewers get 403 and outsiders 404. Admins invite editors and viewers only, and can't resend or revoke the owner's ADMIN invitation (`canManage` is false). The owner can turn admin invitations off. Inviting as OWNER is a 400.
+- **Address rules:** invalid addresses are rejected; existing members get 409 `ALREADY_MEMBER`; a second pending invitation (case-insensitive) gets 409 with the existing id. The workspace's default role and allowed email domains apply.
+- **Resend** rotates the token (the old link returns 404), with a 1-minute cooldown and at most 5 sends. **Revoke** kills the link (410); an id from another workspace gets 404.
+- **Expiry:** expired invitations show as EXPIRED in preview and lists and are refused (410). The sweeper marks them and audits it. Re-inviting before the sweeper runs retires the stale row.
+- **Archived workspaces:** their invitations can't be accepted, and preview hides the workspace name and inviter. `/me/invitations` lists only active workspaces; accepting or rejecting by id works only for invitations addressed to the caller.
+- **Rate limits:** 30 invitations/h per user (429 with `Retry-After`); preview and accept are throttled per IP against token guessing.
+- **Concurrency:** 6 parallel accepts of one token give exactly one 200 and one `member.joined`. In 5 rounds of accept racing revoke, each round ends either accepted with a member or revoked with none. Lock order is always workspace row, then invitation row.
+- **Emails:** user-controlled workspace and inviter names are HTML-escaped.
+- **Known limits:**
+  - An invitation stays valid if the person who sent it later loses their admin role; the workspace still controls it.
+  - If the expiry sweeper conflicts with a concurrent change, that batch is rolled back and retried on the next run.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -257,4 +273,4 @@ Phase 1 implementation notes:
 3. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 3 M4: invitations (create, resend, revoke, preview/accept/reject, `GET /me/invitations`), emails via the outbox, rate limits, expiry sweeper.
+- Phase 3 M5: member role changes, removal and ownership transfer (password re-authentication, concurrency-safe).

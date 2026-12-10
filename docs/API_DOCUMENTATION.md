@@ -61,12 +61,23 @@ Authorization: every `/workspaces/{id}…` route is checked by `WorkspaceAccess`
 | GET | /workspaces/{id}/members/{userId} | VIEW | 404 `MEMBER_NOT_FOUND` for anyone not in this workspace |
 | POST | /workspaces/{id}/leave | VIEW | 204; 403 `OWNER_CANNOT_LEAVE` for the owner |
 
-### Invitations, role changes, ownership, audit
-_Added in M4–M6._
-| PATCH/DELETE | /workspaces/{ws}/members/{userId} (role change / remove) |
-| GET/POST | /workspaces/{ws}/invitations |
-| POST | /workspaces/{ws}/invitations/{id}/resend · DELETE …/{id} (revoke) |
-| POST | /invitations/preview · /invitations/accept · /invitations/reject (token in the body, never the URL) |
+### Invitations
+| Method | Path | Auth / permission | Notes |
+|---|---|---|---|
+| POST | /workspaces/{id}/invitations | MANAGE_INVITATIONS + role rule | `{email, role?}` → 201. Role defaults to the workspace's `defaultInviteRole`; only the owner invites ADMIN; admins invite only if `adminsCanInvite`. The answer is the same whether or not the address has an account. 400 `EMAIL_DOMAIN_NOT_ALLOWED`, 409 `ALREADY_MEMBER` / `INVITATION_PENDING` (with `invitationId`) / `INVITATION_LIMIT_REACHED` (200 pending), 403 `INVITE_ROLE_FORBIDDEN`, 429 (30/h per user, 100/day per workspace) |
+| GET | /workspaces/{id}/invitations?status=&cursor=&limit= | MANAGE_INVITATIONS | newest first, keyset-paginated; `status` is the effective status (a PENDING invitation past its expiry is EXPIRED); `canManage` per row |
+| POST | /workspaces/{id}/invitations/{invId}/resend | same role rule | new token and expiry, the old link stops working; 429 `RESEND_TOO_SOON` (1 min), 409 `RESEND_LIMIT_REACHED` (5 sends), 409 `INVITATION_NOT_PENDING` |
+| DELETE | /workspaces/{id}/invitations/{invId} | same role rule | 204; 409 `INVITATION_NOT_PENDING`; 404 if the id belongs to another workspace |
+| POST | /invitations/preview | **none** | `{token}` → workspace badge, inviter, role, masked email, status, expiry. Workspace details are withheld once the workspace is archived or deleted. 404 `INVITATION_NOT_FOUND`; 429 (30 per 15 min per IP) |
+| POST | /invitations/accept | signed in | `{token}` → `{workspaceId, slug, role, alreadyMember}`. The caller's **verified** email must equal the invited address: 403 `INVITATION_EMAIL_MISMATCH` (with `emailHint`) / `EMAIL_NOT_VERIFIED`. 410 `INVITATION_EXPIRED` / `INVITATION_ALREADY_USED` / `INVITATION_REVOKED`; 409 `MEMBERSHIP_LIMIT_REACHED` |
+| POST | /invitations/reject | signed in | `{token}` → 204; same checks as accept |
+| GET | /me/invitations | signed in | pending invitations to my verified email, in active workspaces |
+| POST | /me/invitations/{invId}/accept · …/reject | signed in | as above, by id; 404 unless the invitation is addressed to me |
+
+Tokens are 256-bit random values. Only their SHA-256 is stored. They are emailed as `/invite#token=…` (a URL fragment, never sent to a server) and always posted in a request body, never put in a URL.
+
+### Role changes, ownership, audit
+_Added in M5–M6._
 
 ## Documents & folders
 | GET | /workspaces/{ws}/tree (folders + document metadata, permission-filtered) |

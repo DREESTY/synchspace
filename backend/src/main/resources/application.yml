@@ -101,6 +101,10 @@ syncspace:
       max-bytes: 1048576
       min-side: 16
       max-side: 4096
+    invitations:
+      max-pending-per-workspace: 200
+      resend-cooldown: PT1M
+      max-sends: 5
   security:
     # Where emailed links point (the Next.js app).
     app-base-url: ${APP_BASE_URL:http://localhost:3000}
@@ -145,3 +149,7 @@ syncspace:
       workspace-create-user: { limit: 10, window: PT1H }
       workspace-delete-user: { limit: 5, window: PT1H }
       workspace-avatar-user: { limit: 20, window: PT1H }
+      workspace-invite-user: { limit: 30, window: PT1H }
+      workspace-invite-workspace: { limit: 100, window: P1D }
+      invitation-token-ip: { limit: 30, window: PT15M }
+      invitation-respond-user: { limit: 30, window: PT1H }

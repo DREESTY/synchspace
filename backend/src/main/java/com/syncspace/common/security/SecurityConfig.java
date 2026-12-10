@@ -62,6 +62,8 @@ public class SecurityConfig {
                 .authorizeHttpRequests(a -> a
                         .requestMatchers(HttpMethod.GET, PUBLIC_GET).permitAll()
                         .requestMatchers(HttpMethod.POST, AUTH_PATHS).permitAll()
+                        // Anyone holding an invitation link may see what it is for before signing in.
+                        .requestMatchers(HttpMethod.POST, "/api/v1/invitations/preview").permitAll()
                         .requestMatchers("/error").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(o -> o

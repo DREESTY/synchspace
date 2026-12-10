@@ -9,7 +9,11 @@ public record WorkspaceProperties(
         int maxMembershipsPerUser,
         Duration deletionRetention,
         Duration purgeInterval,
-        Avatar avatar) {
+        Avatar avatar,
+        Invitations invitations) {
 
     public record Avatar(long maxBytes, int minSide, int maxSide) {}
+
+    /** Pending-invitation cap per workspace; minimum gap between emails and total emails per invitation. */
+    public record Invitations(int maxPendingPerWorkspace, Duration resendCooldown, int maxSends) {}
 }

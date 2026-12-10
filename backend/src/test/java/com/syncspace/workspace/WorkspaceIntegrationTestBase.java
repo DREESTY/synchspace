@@ -70,10 +70,15 @@ public abstract class WorkspaceIntegrationTestBase extends IntegrationTestBase {
 
     /** Creates an ACTIVE, verified account directly and signs in through the real login endpoint. */
     protected Actor actor(String fullName) {
+        return actor(fullName, null);
+    }
+
+    /** As {@link #actor(String)}, with a chosen email address (null: generated). */
+    protected Actor actor(String fullName, String chosenEmail) {
         if (passwordHash == null) passwordHash = hasher.hash(PASSWORD);
         UUID id = Ids.newId();
         String suffix = id.toString().replace("-", "").substring(18);
-        String email = "w" + suffix + "@example.com";
+        String email = chosenEmail != null ? chosenEmail : "w" + suffix + "@example.com";
         String username = "w_" + suffix;
         jdbc.update("""
                 insert into users (id, email, username, password_hash, status, email_verified_at)
@@ -112,6 +117,14 @@ public abstract class WorkspaceIntegrationTestBase extends IntegrationTestBase {
     protected int auditCount(UUID workspaceId, String action) {
         return jdbc.queryForObject("select count(*) from audit_logs where workspace_id = ? and action = ?",
                 Integer.class, workspaceId, action);
+    }
+
+    /** Delivers queued outbox emails and returns the token from the latest email to {@code email}. */
+    protected String deliverAndGetToken(String email) {
+        while (outbox.processBatch() > 0) {}
+        var sent = mail.sentTo(email);
+        assertThat(sent).as("email to %s", email).isNotEmpty();
+        return AuthTestClient.tokenFrom(sent.get(sent.size() - 1).text());
     }
 
     protected String code(Res r) {
