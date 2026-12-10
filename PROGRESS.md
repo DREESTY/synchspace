@@ -403,6 +403,7 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 | Milestone | Status | Verified by |
 |---|---|---|
 | M1 Schema + domain: V8 (`documents`, `document_permissions`, `document_snapshots`, `document_updates`, role grants), entities, repositories, `DocumentAccessPolicy`, fractional positions, tree rules | ✅ | `mvnw verify` 299/299 (35 new) (2026-12-11) |
+| M2 Document metadata API and tree: `DocumentService`/`DocumentController` (create with idempotent client ids, children, detail + path, rename/icon, move/reorder, trash/restore/permanent delete, trash list, recent), V9 `document_visits`, purge job, workspace purge cascade, web `lib/documents` | ✅ | `mvnw verify` 338/338 (39 new); JS 159/159 (9 new), lint/format/typecheck clean (2026-12-11); V8 + V9 applied to the local dev database |
 
 ### M1 — schema, domain model, access policy
 - **Policy** (`DocumentAccessPolicyTest`, 11 tests): every role × visibility × ownership × grant × trash combination (64 live + 64 trashed + non-members) against a hand-written table. A dedicated test asserts that workspace OWNER/ADMIN get NONE on someone else's private document, live or trashed, while still being able to list, transfer and delete it. Grants never lower access and never give MANAGE.
@@ -415,6 +416,45 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 - **Role split** (same test): the app role has no access to Yjs state (read, write or sequence). The collab role reads only `documents(id, workspace_id, deleted_at)`, can't write documents or read grants, members or users, and fully manages the Yjs tables. Purging a subtree as the app role removes its Yjs state through the cascade.
 - **Upgrade** (`MigrationUpgradeIntegrationTest`, new case): a Phase 3 database with a workspace and members migrates to V8; data is kept, documents and grants work, and the role split holds.
 - **Domain** (`PositionsTest`, `DocumentDomainTest`, 11 tests): position keys stay ordered over 2,000 random inserts; 500 appends or prepends keep keys ≤ 20 characters; trash/restore are all-or-nothing; grant levels are VIEW/COMMENT/EDIT only; cycle and depth refusals.
+
+### M2 — document metadata API and tree
+- **Authorization** (`DocumentAuthorizationIntegrationTest`, 12 tests, through HTTP):
+  - workspace OWNER and ADMIN get 404 on someone else's private page on every path (detail, children, rename, move, visit, create under it). The body is identical to a page that doesn't exist; the page is absent from their tree, `path`, `hasChildren` and recent list;
+  - admins can still trash, restore and delete it with no content returned;
+  - grants open a page (admins included) and stop at that page;
+  - VIEWERs change nothing (403, each refusal audited);
+  - EDITORs edit but only manage their own pages;
+  - moving needs EDIT on both parents;
+  - non-members get `WORKSPACE_NOT_FOUND` on all 11 endpoints, and so does a member as soon as they're removed;
+  - ids from another workspace never resolve, even for the owner of both;
+  - archived workspaces hide their pages.
+- **Tree and lifecycle** (`DocumentApiIntegrationTest`, 17 tests):
+  - nested creation with order, path and `hasChildren`;
+  - visibility inheritance;
+  - idempotent create (same user 200 with current state; another user or workspace 409; non-v7 400; trashed 409);
+  - 10-level depth limit;
+  - rename/icon with version conflicts;
+  - reorder (before/after/between/end) and reparent;
+  - cycle and depth refusals on move;
+  - 120 inserts at one spot stay ordered across pages, plus a forced rebalance;
+  - trash takes the subtree and restore brings back exactly that batch;
+  - a separately trashed child stays trashed;
+  - orphan restore goes to the top level;
+  - permanent delete removes the subtree and its Yjs state;
+  - the retention job purges only due batches;
+  - a workspace purge deletes documents, visits and Yjs state;
+  - recent is per user, access-checked and capped at 50;
+  - audit metadata never contains titles.
+- **Concurrency** (`DocumentTreeConcurrencyIntegrationTest`, 6 tests: parallel requests released from a barrier):
+  - crossed moves (A→B ∥ B→A, 10 rounds) and depth races (two moves each valid alone, 12 levels together) always end with exactly one refusal;
+  - a create under a page being moved deep stays within the limit;
+  - 8 parallel creates get distinct positions;
+  - 4 parallel retries of one create make one page and one audit row;
+  - trash ∥ move-under leaves no live child of a trashed page.
+  - With the advisory lock disabled, all 6 fail (a real A↔B cycle formed), so they test the lock.
+- **Schema**: V9 installed by the migrator; visits only for members of the document's workspace, removed with the document or the membership; collab role can't read visits. The upgrade test now migrates Phase 3 → V9.
+- **Web** (`lib/documents`): typed API client, TanStack hooks, error messages (missing and hidden pages share one message), dependency-free UUIDv7 ids. The create id is a mutation variable, so a retry re-sends the same id (tested). Document audit labels are added, with no titles.
+- **Local dev database**: the backend started against Compose and applied V8 and V9 to the existing Phase 3 data; `api-types` was regenerated from it.
 
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
@@ -441,4 +481,4 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 M2 (document metadata API and tree), after the owner approves M1.
+- Phase 4 M3 (document permissions and sharing with members), after the owner approves M2.

@@ -5,6 +5,7 @@ export const AUDIT_CATEGORIES = [
   { value: 'workspace', label: 'Workspace' },
   { value: 'member', label: 'Members' },
   { value: 'invitation', label: 'Invitations' },
+  { value: 'document', label: 'Pages' },
 ] as const;
 
 /** Every action the backend records (API_DOCUMENTATION.md, "Audit history"). */
@@ -34,6 +35,13 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   'invitation.accepted': 'Invitation accepted',
   'invitation.rejected': 'Invitation declined',
   'invitation.expired': 'Invitation expired',
+  'document.created': 'Page created',
+  'document.updated': 'Page updated',
+  'document.moved': 'Page moved',
+  'document.trashed': 'Page trashed',
+  'document.restored': 'Page restored',
+  'document.purged': 'Page deleted',
+  'document.action_denied': 'Page action refused',
 };
 
 export function isDenied(action: string): boolean {
@@ -117,9 +125,33 @@ export function describeAudit(e: AuditEvent): string {
       return 'declined the invitation';
     case 'invitation.expired':
       return `invitation to ${t} expired`;
+    // Page titles are never in the audit log (a private page's title is not for admins to read).
+    case 'document.created':
+      return m.visibility === 'PRIVATE' ? 'created a private page' : 'created a page';
+    case 'document.updated':
+      return Array.isArray(m.fields) && m.fields.length
+        ? `changed a page's ${(m.fields as string[]).map((f) => (f === 'iconEmoji' ? 'icon' : f)).join(', ')}`
+        : 'updated a page';
+    case 'document.moved':
+      return 'moved a page';
+    case 'document.trashed':
+      return countPages('moved', m.count, 'to the trash');
+    case 'document.restored':
+      return countPages('restored', m.count, 'from the trash');
+    case 'document.purged':
+      return m.reason === 'retention'
+        ? countPages('deleted', m.count, 'after 30 days in the trash')
+        : countPages('permanently deleted', m.count, '');
+    case 'document.action_denied':
+      return `was refused: ${String(m.action ?? 'a page action')}`;
     default:
       return e.action;
   }
+}
+
+function countPages(verb: string, count: unknown, rest: string): string {
+  const n = typeof count === 'number' ? count : 1;
+  return `${verb} ${n === 1 ? 'a page' : `${n} pages`}${rest ? ` ${rest}` : ''}`;
 }
 
 /** Display text for one side of a {from, to} pair. */

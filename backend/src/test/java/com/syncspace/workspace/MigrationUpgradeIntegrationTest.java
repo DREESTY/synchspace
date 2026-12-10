@@ -154,7 +154,7 @@ class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
         var result = Flyway.configure().dataSource(url(db), "syncspace_migrator", MIGRATOR_PW)
                 .locations("classpath:db/migration").load().migrate();
         assertThat(result.success).isTrue();
-        assertThat(result.targetSchemaVersion).isEqualTo("8");
+        assertThat(result.targetSchemaVersion).isEqualTo("9"); // V8 documents, V9 document visits
 
         UUID doc = Ids.newId();
         try (Connection c = DriverManager.getConnection(url(db), "syncspace_app", APP_PW); Statement s = c.createStatement()) {

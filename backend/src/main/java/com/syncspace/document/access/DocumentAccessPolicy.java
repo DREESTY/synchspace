@@ -53,6 +53,14 @@ public final class DocumentAccessPolicy {
     }
 
     /**
+     * May this member create a top-level page (or move one to the top level)? Members who can edit,
+     * not VIEWERs. A child page needs EDIT on its parent instead, which a VIEWER never has.
+     */
+    public static boolean canCreateAtRoot(WorkspaceRole role) {
+        return role == OWNER || role == ADMIN || role == WorkspaceRole.EDITOR;
+    }
+
+    /**
      * May this user move the document to the trash, restore it, or delete it for good? Whoever
      * manages it, plus workspace OWNER/ADMIN for PRIVATE documents (they can clean up a
      * private document they can't read, e.g. one left behind by a former member; audited).

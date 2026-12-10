@@ -260,6 +260,23 @@ class DocumentAccessPolicyTest {
     }
 
     @Test
+    void onlyMembersWhoCanEditCreateTopLevelPages() {
+        assertThat(DocumentAccessPolicy.canCreateAtRoot(OWNER)).isTrue();
+        assertThat(DocumentAccessPolicy.canCreateAtRoot(ADMIN)).isTrue();
+        assertThat(DocumentAccessPolicy.canCreateAtRoot(EDITOR)).isTrue();
+        assertThat(DocumentAccessPolicy.canCreateAtRoot(VIEWER)).isFalse();
+        assertThat(DocumentAccessPolicy.canCreateAtRoot(null)).isFalse();
+        // A VIEWER can't create under any parent either: they never reach EDIT.
+        for (DocumentVisibility v : DocumentVisibility.values()) {
+            for (boolean mine : new boolean[] {true, false}) {
+                for (DocumentAccess g : GRANTS) {
+                    assertThat(DocumentAccessPolicy.access(VIEWER, ME, doc(mine, v, false), g).canEdit()).isFalse();
+                }
+            }
+        }
+    }
+
+    @Test
     void accessLevelsAreOrdered() {
         assertThat(MANAGE.canEdit()).isTrue();
         assertThat(EDIT.canComment()).isTrue();

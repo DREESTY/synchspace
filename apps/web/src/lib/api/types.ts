@@ -96,3 +96,20 @@ export type AuditPage = { items: AuditEvent[]; nextCursor?: string };
 export type AvatarUpload = Strict<Schemas['AvatarUploadResponse'], 'headers'>;
 export type CreateWorkspaceInput = Schemas['CreateWorkspaceRequest'];
 export type UpdateWorkspaceInput = Schemas['UpdateWorkspaceRequest'];
+
+export type DocumentVisibility = NonNullable<Schemas['DocumentDetail']['visibility']>;
+export type DocumentAccess = NonNullable<Schemas['DocumentDetail']['access']>;
+export type DocumentPathItem = Strict<Schemas['PathItem'], 'iconEmoji'>;
+export type DocumentDetail = Omit<
+  Strict<Schemas['DocumentDetail'], 'parentId' | 'iconEmoji' | 'lastEditorId'>,
+  'path'
+> & { path: DocumentPathItem[] };
+export type DocumentSummary = Strict<Schemas['DocumentSummary'], 'parentId' | 'iconEmoji'>;
+export type DocumentPage = { items: DocumentSummary[]; nextCursor?: string };
+export type TrashItem = Strict<Schemas['TrashItem'], 'iconEmoji'>;
+export type TrashPage = { items: TrashItem[]; nextCursor?: string };
+export type RecentItem = Strict<Schemas['RecentItem'], 'iconEmoji'>;
+export type RecentList = { items: RecentItem[] };
+export type CreateDocumentInput = Schemas['CreateDocumentRequest'];
+export type UpdateDocumentInput = Schemas['UpdateDocumentRequest'];
+export type MoveDocumentInput = Schemas['MoveDocumentRequest'];

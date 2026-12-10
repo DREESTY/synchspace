@@ -33,6 +33,18 @@ describe('describeAudit', () => {
       'wrong password',
     );
   });
+  it('describes page events without titles', () => {
+    expect(describeAudit(ev('document.trashed', { count: 3 }))).toBe('moved 3 pages to the trash');
+    expect(describeAudit(ev('document.created', { visibility: 'PRIVATE' }))).toBe(
+      'created a private page',
+    );
+    expect(describeAudit(ev('document.updated', { fields: ['title', 'iconEmoji'] }))).toBe(
+      "changed a page's title, icon",
+    );
+    expect(describeAudit(ev('document.purged', { count: 1, reason: 'retention' }))).toBe(
+      'deleted a page after 30 days in the trash',
+    );
+  });
   it('falls back to the raw action for unknown events', () => {
     expect(describeAudit(ev('something.new'))).toBe('something.new');
   });

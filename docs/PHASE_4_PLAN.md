@@ -237,6 +237,16 @@ Order follows dependency and value: schema → API → permissions → collabora
 9. **E2E:** none (no UI yet).
 10. **Definition of done:** OpenAPI and `api-types` regenerated; API_DOCUMENTATION has a Documents section; `mvnw verify` green.
 
+**M2 as built (2026-12-11):** as planned, with these refinements:
+- **Recent** uses `V9__document_visits.sql` (the proposed option), with FKs to the document and to the membership so visits vanish with either.
+- **Idempotent create** keys on the id alone: the same user repeating a create in the same workspace gets 200 with the page's current state, whatever the body. A retry after an offline rename then doesn't fail; any other use of the id is 409 `DOCUMENT_ID_CONFLICT`. Ids must be UUIDv7.
+- **Top-level pages** need OWNER/ADMIN/EDITOR (`DocumentAccessPolicy.canCreateAtRoot`); a VIEWER can't create pages, consistent with the COMMENT cap.
+- **Audit:** `document.updated {fields}` instead of `renamed` (covers icon changes), plus `document.action_denied`. No titles in any metadata, and document targets get no label in the history.
+- **Restore** falls back to the top level when the old parent is still trashed, gone, or the depth limit would be exceeded.
+- **Trash list** shows a trashed batch once, as its top page, but a private page inside someone else's trashed page is listed on its own for its owner.
+- **`templateId` is not accepted yet** (M8).
+- The rate limit is 600 creates/hour per user. The limit applies only to new pages, so retries never count.
+
 ### M3 — Document permissions and sharing (members)
 
 1. **Objective:** private documents and per-member access.

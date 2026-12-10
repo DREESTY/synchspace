@@ -18,6 +18,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -251,6 +252,47 @@ class DocumentSchemaIntegrationTest extends IntegrationTestBase {
         documents.saveAndFlush(first);
         stale.rename("Two", owner, now);
         assertThatThrownBy(() -> documents.saveAndFlush(stale)).isInstanceOf(ObjectOptimisticLockingFailureException.class);
+    }
+
+    // ---- V9 document_visits ---------------------------------------------------------------------
+
+    @Test
+    void v9IsAppliedByTheMigrator() {
+        assertThat(jdbc.queryForList("select installed_by from flyway_schema_history where version = '9' and success",
+                String.class)).containsExactly("syncspace_migrator");
+    }
+
+    @Test
+    void visitsBelongToMembersAndGoWithTheDocumentOrTheMembership() {
+        UUID owner = user();
+        UUID member = user();
+        UUID stranger = user();
+        UUID ws = workspace(owner);
+        UUID otherWs = workspace(stranger);
+        member(ws, member, "EDITOR");
+        UUID d1 = doc(ws, owner, null);
+        UUID d2 = doc(ws, owner, null);
+        String visit = "insert into document_visits (user_id, document_id, workspace_id) values (?, ?, ?)";
+        jdbc.update(visit, owner, d1, ws);
+        jdbc.update(visit, member, d1, ws);
+        jdbc.update(visit, member, d2, ws);
+        // Only members of the document's own workspace.
+        assertThatThrownBy(() -> jdbc.update(visit, stranger, d1, ws)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.update(visit, stranger, d1, otherWs))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        String count = "select count(*) from document_visits where workspace_id = ?";
+        jdbc.update("delete from documents where id = ?", d2);
+        assertThat(jdbc.queryForObject(count, Integer.class, ws)).isEqualTo(2);
+        jdbc.update("delete from workspace_memberships where workspace_id = ? and user_id = ?", ws, member);
+        assertThat(jdbc.queryForObject(count, Integer.class, ws)).isEqualTo(1);
+    }
+
+    @Test
+    void collabRoleCannotReadVisits() throws Exception {
+        try (Connection c = collab(); Statement s = c.createStatement()) {
+            assertThatThrownBy(() -> s.executeQuery("select count(*) from document_visits"))
+                    .hasMessageContaining("permission denied");
+        }
     }
 
     // ---- roles ----------------------------------------------------------------------------------

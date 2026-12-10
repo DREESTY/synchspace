@@ -103,20 +103,43 @@ Actions recorded so far:
 - **Workspace:** `workspace.created` / `updated` / `settings_changed` / `avatar_changed` / `avatar_removed` / `archived` / `restored` / `deleted` / `purged` / `ownership_transferred`.
 - **Members:** `member.joined` / `left` / `removed` / `role_changed`.
 - **Invitations:** `invitation.created` / `resent` / `revoked` / `accepted` / `rejected` / `expired`.
+- **Pages** (Phase 4): `document.created` / `updated` / `moved` / `trashed` / `restored` / `purged`, and `document.action_denied`; see Documents below. Categories filter by prefix, so `category=document` works.
 - **Refused attempts:** `workspace.permission_denied` (a member lacking a permission), `member.role_change_denied` (with the reason), `member.remove_denied`, `workspace.delete_denied` and `workspace.ownership_transfer_denied` (wrong password). Refused attempts are capped at 60 per user per hour.
 
 ### Request limits
 API request bodies are capped at 64 KiB: 413 `PAYLOAD_TOO_LARGE`. A body without a length that runs past the cap gets 400.
 
-## Documents & folders
-| GET | /workspaces/{ws}/tree (folders + document metadata, permission-filtered) |
-| POST/PATCH/DELETE | /workspaces/{ws}/folders[/{id}] (move = PATCH parentId, position) |
-| POST | /workspaces/{ws}/documents {title, folderId?, parentDocumentId?, templateId?, visibility} |
-| GET/PATCH/DELETE | /documents/{id} (metadata only — content is via collab) |
-| POST | /documents/{id}/restore-from-trash |
-| GET/PUT/DELETE | /documents/{id}/permissions[/{userId}] |
-| POST/GET/DELETE | /documents/{id}/share-links[/{linkId}] |
-| GET | /templates |
+## Documents (implemented in Phase 4 M2)
+All under `/workspaces/{id}/documents`, bearer token. Authorization: `WorkspaceAccess` (VIEW) by method security and again inside the service transaction, then `DocumentAccessPolicy` on the rows being read or changed (ARCHITECTURE.md §3). Lists apply the same rule in SQL and again in Java.
+
+- Not a member, or the workspace is archived/deleted → **404 `WORKSPACE_NOT_FOUND`**.
+- A page that doesn't exist, is in another workspace, or that the caller can't read → **404 `DOCUMENT_NOT_FOUND`**, with an identical body in all three cases. This includes workspace OWNER/ADMIN on someone else's PRIVATE page (decision C).
+- Readable but the action needs more access → **403 `DOCUMENT_FORBIDDEN`**, recorded as `document.action_denied`.
+- A trashed page → 409 `DOCUMENT_IN_TRASH` for those who may restore it, 404 for everyone else.
+
+| Method | Path | Access | Notes |
+|---|---|---|---|
+| POST | /documents | top level: OWNER/ADMIN/EDITOR; child: EDIT on the parent | `{id?, parentId?, title?, visibility?}` → 201 `DocumentDetail`. `id` is an optional client-generated **UUIDv7** (400 `INVALID_DOCUMENT_ID` otherwise): repeating a create with the same id by the same user in the same workspace returns **200** with the page's current state and creates nothing; any other use of that id → 409 `DOCUMENT_ID_CONFLICT`; a repeat after the page was trashed → 409 `DOCUMENT_IN_TRASH`. `visibility` defaults to the parent's (WORKSPACE at the top level). Appended after the last sibling. 404 `PARENT_NOT_FOUND`, 400 `DOCUMENT_DEPTH_LIMIT` (10 levels), 400 `TEMPLATE_NOT_IN_TREE`, 429 (600/h per user, counted after the idempotency check) |
+| GET | /documents?parentId=&cursor=&limit= | VIEW on the parent | Children the caller can see, in order: `{items: DocumentSummary[], nextCursor}`; top-level pages without `parentId`. `hasChildren` counts only children the caller can see. Keyset-paginated (limit 1–100, default 50); 400 `INVALID_CURSOR` |
+| GET | /documents/{docId} | VIEW | `DocumentDetail`: metadata, your `access`, `canTrash`, `hasChildren`, `path[]` (ancestors you can see, top level first; hidden ones are left out) |
+| PATCH | /documents/{docId} | EDIT | `{title?, iconEmoji?, version}`; null keeps a field, `iconEmoji: ""` removes the icon. 409 `VERSION_CONFLICT` |
+| POST | /documents/{docId}/move | EDIT on the page, the parent it leaves and the parent it joins (the top level: OWNER/ADMIN/EDITOR) | `{parentId?, afterId?, beforeId?, version}`: the new parent (none = top level), placed after/before a sibling there, or at the end. 400 `DOCUMENT_CYCLE`, `DOCUMENT_DEPTH_LIMIT`, `SIBLING_NOT_FOUND` (not a live sibling there, or after/before out of order); 409 `VERSION_CONFLICT` |
+| POST | /documents/{docId}/trash | delete right¹ | 204. The page and all its live sub-pages go to the trash as one batch (restorable for 30 days) |
+| POST | /documents/{docId}/restore | delete right¹ | 204. Brings back the batch: the page and the sub-pages trashed with it (a sub-page trashed separately stays in the trash). If the old parent is still trashed, gone, or too deep now, the page comes back at the top level. 409 `DOCUMENT_NOT_IN_TRASH` |
+| DELETE | /documents/{docId} | delete right¹ | 204. Only from the trash (409 `DOCUMENT_NOT_IN_TRASH`): deletes the page and everything below it for good, with its collaborative state |
+| GET | /documents/trash?cursor=&limit= | — | Trashed pages you may restore, newest first: `{items: TrashItem[], nextCursor}`. A page trashed with a parent you can also restore is listed once, as that parent; your private page inside someone else's trashed page is listed on its own. Titles are shown here to admins (decision C), never content |
+| GET | /documents/recent | — | Up to 50 pages you opened lately and can still read: `{items: RecentItem[]}` |
+| POST | /documents/{docId}/visits | VIEW | 204. Records that you opened the page (kept: your last 50 per workspace) |
+
+¹ Delete right (`DocumentAccessPolicy.canDelete`): workspace OWNER/ADMIN on any page, PRIVATE ones included, without gaining read access; an EDITOR on pages they own.
+
+Concurrency: create, move, trash, restore and delete take a per-workspace lock (`pg_advisory_xact_lock`) and validate against the tree as the previous operation left it, so concurrent moves can't form a cycle or exceed the depth limit.
+
+Trashed pages are purged automatically after 30 days (`document.purged` with `reason: retention`); purging a workspace deletes its pages.
+
+Audit (no titles are ever recorded): `document.created {visibility, parentId?}`, `document.updated {fields}`, `document.moved {fromParentId, toParentId}` (reordering among the same siblings is not audited), `document.trashed {count}`, `document.restored {count, toTopLevel}`, `document.purged {count, reason?}`, `document.action_denied {action, documentId?}`.
+
+Later milestones: `GET/PUT/DELETE /documents/{docId}/permissions[/{userId}]` (M3), templates (M8); share links moved to Phase 7. Document content is not served by this API: it goes through the collaboration server (M4).
 
 ## Revisions
 | GET | /documents/{id}/revisions |

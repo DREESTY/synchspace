@@ -125,6 +125,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Child pages you can see, in order (top-level pages without parentId); keyset-paginated */
+        get: operations["children"];
+        put?: never;
+        /** Create a page (201); repeating a create with the same client id returns it (200) */
+        post: operations["create_2"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/visits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record that you opened the page (for the recent list) */
+        post: operations["visit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Move a page and its sub-pages to the trash */
+        post: operations["moveToTrash"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore a trashed page with the sub-pages trashed with it */
+        post: operations["restore_1"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Move or reorder (EDIT on the page and on both parents) */
+        post: operations["move"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{id}/avatar/uploads": {
         parameters: {
             query?: never;
@@ -453,6 +539,25 @@ export interface paths {
         patch: operations["changeRole"];
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/documents/{docId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A page's details, your access and its path */
+        get: operations["get_2"];
+        put?: never;
+        post?: never;
+        /** Delete a trashed page and its sub-pages for good */
+        delete: operations["purge"];
+        options?: never;
+        head?: never;
+        /** Rename or change the icon (EDIT) */
+        patch: operations["update_1"];
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -466,7 +571,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch: operations["update_1"];
+        patch: operations["update_2"];
         trace?: never;
     };
     "/api/v1/workspaces/{id}/members": {
@@ -478,6 +583,40 @@ export interface paths {
         };
         /** Members, searchable and filterable by role; keyset-paginated */
         get: operations["list_2"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Trashed pages you may restore or delete, newest first */
+        get: operations["trash"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/recent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pages you opened lately and can still read (up to 50) */
+        get: operations["recent"];
         put?: never;
         post?: never;
         delete?: never;
@@ -743,6 +882,87 @@ export interface components {
             id?: string;
             fullName?: string;
         };
+        CreateDocumentRequest: {
+            /**
+             * Format: uuid
+             * @description Optional client-generated UUIDv7. Repeating a create with the same id is safe: the same user gets 200 with the document's current state; any other use is 409 DOCUMENT_ID_CONFLICT
+             */
+            id?: string;
+            /**
+             * Format: uuid
+             * @description Parent page (EDIT required); omit for a top-level page
+             */
+            parentId?: string;
+            title?: string;
+            /**
+             * @description Default: the parent's visibility, or WORKSPACE at the top level
+             * @enum {string}
+             */
+            visibility?: "PRIVATE" | "WORKSPACE";
+        };
+        DocumentDetail: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            workspaceId?: string;
+            /** Format: uuid */
+            parentId?: string;
+            title?: string;
+            iconEmoji?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            template?: boolean;
+            /**
+             * @description Your effective access
+             * @enum {string}
+             */
+            access?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** @description You may move it to the trash */
+            canTrash?: boolean;
+            hasChildren?: boolean;
+            /** @description Ancestors you can see, top level first */
+            path?: components["schemas"]["PathItem"][];
+            /** Format: uuid */
+            ownerId?: string;
+            /** Format: uuid */
+            createdBy?: string;
+            /** Format: uuid */
+            lastEditorId?: string;
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: int64 */
+            version?: number;
+        };
+        PathItem: {
+            /** Format: uuid */
+            id?: string;
+            title?: string;
+            iconEmoji?: string;
+        };
+        MoveDocumentRequest: {
+            /**
+             * Format: uuid
+             * @description New parent; omit for the top level
+             */
+            parentId?: string;
+            /**
+             * Format: uuid
+             * @description Place right after this sibling
+             */
+            afterId?: string;
+            /**
+             * Format: uuid
+             * @description Place right before this sibling. Neither: at the end
+             */
+            beforeId?: string;
+            /**
+             * Format: int64
+             * @description The version you moved; 409 VERSION_CONFLICT if it changed
+             */
+            version: number;
+        };
         AvatarUploadRequest: {
             contentType: string;
             /** Format: int64 */
@@ -890,6 +1110,17 @@ export interface components {
             /** Format: int64 */
             version?: number;
         };
+        UpdateDocumentRequest: {
+            /** @description Omit to keep; '' for untitled */
+            title?: string;
+            /** @description Omit to keep; '' to remove the icon */
+            iconEmoji?: string;
+            /**
+             * Format: int64
+             * @description The version you edited; 409 VERSION_CONFLICT if it changed
+             */
+            version: number;
+        };
         UpdateMeRequest: {
             fullName?: string;
             username?: string;
@@ -967,6 +1198,74 @@ export interface components {
         InvitationPage: {
             items?: components["schemas"]["InvitationView"][];
             nextCursor?: string;
+        };
+        DocumentPage: {
+            items?: components["schemas"]["DocumentSummary"][];
+            /** @description Opaque; pass back as ?cursor= for the next page. Null on the last page */
+            nextCursor?: string;
+        };
+        DocumentSummary: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            parentId?: string;
+            title?: string;
+            iconEmoji?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            /**
+             * @description Your effective access
+             * @enum {string}
+             */
+            access?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** @description Has child pages you can see */
+            hasChildren?: boolean;
+            /** Format: uuid */
+            ownerId?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: int64 */
+            version?: number;
+        };
+        TrashItem: {
+            /** Format: uuid */
+            id?: string;
+            title?: string;
+            iconEmoji?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            /** Format: uuid */
+            ownerId?: string;
+            /** Format: uuid */
+            deletedBy?: string;
+            /** Format: date-time */
+            deletedAt?: string;
+            /**
+             * Format: date-time
+             * @description Deleted for good after this
+             */
+            purgeAfter?: string;
+        };
+        TrashPage: {
+            items?: components["schemas"]["TrashItem"][];
+            nextCursor?: string;
+        };
+        RecentItem: {
+            /** Format: uuid */
+            id?: string;
+            title?: string;
+            iconEmoji?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            /** @enum {string} */
+            access?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** Format: date-time */
+            visitedAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+        };
+        RecentList: {
+            items?: components["schemas"]["RecentItem"][];
         };
         ActorRef: {
             /** Format: uuid */
@@ -1255,6 +1554,148 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["InvitationView"];
+                };
+            };
+        };
+    };
+    children: {
+        parameters: {
+            query?: {
+                parentId?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentPage"];
+                };
+            };
+        };
+    };
+    create_2: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDocumentRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentDetail"];
+                };
+            };
+        };
+    };
+    visit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    moveToTrash: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    restore_1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    move: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveDocumentRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentDetail"];
                 };
             };
         };
@@ -1815,6 +2256,77 @@ export interface operations {
             };
         };
     };
+    get_2: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentDetail"];
+                };
+            };
+        };
+    };
+    purge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateDocumentRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentDetail"];
+                };
+            };
+        };
+    };
     me: {
         parameters: {
             query?: never;
@@ -1835,7 +2347,7 @@ export interface operations {
             };
         };
     };
-    update_1: {
+    update_2: {
         parameters: {
             query?: never;
             header?: never;
@@ -1883,6 +2395,53 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["MemberPage"];
+                };
+            };
+        };
+    };
+    trash: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["TrashPage"];
+                };
+            };
+        };
+    };
+    recent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["RecentList"];
                 };
             };
         };

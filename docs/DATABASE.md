@@ -81,7 +81,7 @@ erDiagram
 
 **Audit (V4 changes to `audit_logs`).** `workspace_id` now references `workspaces`; new `trace_id` (the request's `X-Request-Id`); `resource_type`/`resource_id` name the event's target; index (workspace_id, created_at desc, id desc) for keyset paging. The append-only protections from V3 (no UPDATE/DELETE/TRUNCATE privilege for the app role, blocking triggers) are unchanged.
 
-### Documents (implemented in Phase 4 M1, V8)
+### Documents (implemented in Phase 4 M1–M2, V8–V9)
 One nested page tree per workspace: a page with children is the folder, so there is no `folders` table (PHASE_4_PLAN decision B). Content is Yjs state written by the collab server only (decision A).
 
 | Table | Key columns | Constraints / indexes |
@@ -90,10 +90,13 @@ One nested page tree per workspace: a page with children is the folder, so there
 | document_permissions | document_id, workspace_id, user_id, access `VIEW/COMMENT/EDIT`, granted_by, granted_at, updated_at, version | PK(document_id, user_id); **FK (workspace_id, document_id) → documents ON DELETE CASCADE**; **FK (workspace_id, user_id) → workspace_memberships ON DELETE CASCADE**: grants exist only for current members of the document's workspace and vanish with the membership; idx(workspace_id, user_id) |
 | document_snapshots | document_id PK → documents ON DELETE CASCADE, state bytea, state_vector bytea, last_seq, updated_at | collab role only |
 | document_updates | seq identity PK, document_id → documents ON DELETE CASCADE, update bytea (non-empty), created_at | idx(document_id, seq); collab role only |
+| document_visits (V9, Phase 4 M2) | user_id, document_id, workspace_id, visited_at | PK(user_id, document_id); **FK (workspace_id, document_id) → documents ON DELETE CASCADE**; **FK (workspace_id, user_id) → workspace_memberships ON DELETE CASCADE**; idx(user_id, workspace_id, visited_at desc); idx(workspace_id, document_id). Feeds "recent"; the service keeps the last 50 per user and workspace. App role only |
 
 **Tree rules.** Sibling order uses fractional-index keys (`Positions`): base-62 fractions, so a move rewrites one row; appending and prepending step one digit, so keys stay short. `COLLATE "C"` makes SQL order byte order, the same as Java's `String.compareTo` (tested with mixed-case keys). Cycles and the 10-level depth limit need the ancestor chain, so the service checks them under a workspace-scoped advisory lock with bounded recursive queries (`DocumentRepository.ancestorIds`, `subtreeHeight`), which terminate even on a corrupted cycle.
 
-**Trash and purge.** Trashing a page takes its subtree along; every row records the page that was trashed (`trash_root_id`), so restore brings back exactly that batch. Purge hard-deletes rows (audit entries keep their ids; there is no FK to documents). A parent can't be deleted out from under a live child (`documents_parent_fk`, no cascade), so a trashed subtree is purged in one statement. Each document's Yjs state goes with it through ON DELETE CASCADE, which PostgreSQL runs with the table owner's rights: the app role purges documents without any privilege on the Yjs tables.
+**Tree lock.** Create, move, trash, restore and purge take `pg_advisory_xact_lock(0x53534454, hash(workspace_id))` before reading the tree, so structural changes in one workspace run one at a time (tested: without the lock, crossed moves form a cycle).
+
+**Trash and purge.** Trashing a page takes its subtree along; every row records the page that was trashed (`trash_root_id`), so restore brings back exactly that batch. Purge hard-deletes rows (audit entries keep their ids; there is no FK to documents). A parent can't be deleted out from under a live child (`documents_parent_fk`, no cascade), so a trashed subtree is purged in one statement. `DocumentMaintenance` (hourly, ShedLock) purges each due batch in its own transaction; a workspace purge deletes its documents first, in one statement, before the memberships they reference. Each document's Yjs state goes with it through ON DELETE CASCADE, which PostgreSQL runs with the table owner's rights: the app role purges documents without any privilege on the Yjs tables.
 
 ### Content (later phases)
 | Table | Key columns | Constraints / indexes |
