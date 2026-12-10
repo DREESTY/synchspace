@@ -25,7 +25,9 @@ test('password reset by email signs out every other session', async ({ browser, 
   const mail = await waitForEmail(acct.email, 'Reset your SyncSpace password', since);
   const link = linkFrom(mail.text, '/reset-password');
   await page.goto(link);
-  expect(new URL(page.url()).hash).toBe('');
+  // The one-time token is stripped from the address bar once the page has hydrated, which can
+  // be after the load event on a busy machine: wait for it rather than reading the URL once.
+  await expect.poll(() => new URL(page.url()).hash).toBe('');
 
   // Weak password is rejected by the server without consuming the link
   await page.getByLabel('New password', { exact: true }).fill('password12345');
