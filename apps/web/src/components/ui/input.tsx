@@ -17,3 +17,19 @@ export function Input({
     />
   );
 }
+
+/** Input with a fixed text prefix (e.g. a URL path). Field's id/aria props reach the input. */
+export function PrefixedInput({
+  prefix,
+  className,
+  ...props
+}: InputHTMLAttributes<HTMLInputElement> & { ref?: Ref<HTMLInputElement>; prefix: string }) {
+  return (
+    <div className={cn('flex rounded-md shadow-xs', className)}>
+      <span className="inline-flex select-none items-center rounded-l-md border border-r-0 border-input bg-muted px-3 text-sm text-muted-foreground">
+        {prefix}
+      </span>
+      <Input className="rounded-l-none shadow-none" {...props} />
+    </div>
+  );
+}

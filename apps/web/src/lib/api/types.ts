@@ -1,0 +1,98 @@
+import type { components } from '@syncspace/api-types';
+
+type Schemas = components['schemas'];
+
+/**
+ * The generated OpenAPI types mark every response field optional (springdoc doesn't emit
+ * `required` for Java records). `Strict` makes them required except the keys listed as optional:
+ * the backend omits null fields (`default-property-inclusion: non_null`).
+ */
+type Strict<T, Optional extends keyof T = never> = {
+  [K in Exclude<keyof T, Optional>]-?: Exclude<T[K], undefined>;
+} & { [K in Optional]?: Exclude<T[K], undefined> };
+
+export type Role = NonNullable<Schemas['MemberView']['role']>;
+export type InvitableRole = Exclude<Role, 'OWNER'>;
+export type Permission = NonNullable<Schemas['WorkspaceDetail']['permissions']>[number];
+export type IconColor = NonNullable<Schemas['WorkspaceDetail']['iconColor']>;
+export type WorkspaceStatus = NonNullable<Schemas['WorkspaceDetail']['status']>;
+export type InvitationStatus = NonNullable<Schemas['InvitationView']['status']>;
+
+export type OwnerView = Strict<Schemas['OwnerView']>;
+export type Preferences = Strict<Schemas['PreferencesDto']>;
+export type WorkspaceDetail = Omit<
+  Strict<
+    Schemas['WorkspaceDetail'],
+    | 'description'
+    | 'iconEmoji'
+    | 'iconColor'
+    | 'avatarUrl'
+    | 'preferences'
+    | 'archivedAt'
+    | 'deletedAt'
+    | 'purgeAfter'
+  >,
+  'owner' | 'preferences'
+> & { owner: OwnerView; preferences?: Preferences };
+export type WorkspaceSummary = Strict<
+  Schemas['WorkspaceSummary'],
+  | 'description'
+  | 'iconEmoji'
+  | 'iconColor'
+  | 'avatarUrl'
+  | 'archivedAt'
+  | 'deletedAt'
+  | 'purgeAfter'
+>;
+export type WorkspaceList = { items: WorkspaceSummary[]; lastWorkspaceId?: string };
+
+export type Member = Strict<Schemas['MemberView'], 'email' | 'invitedBy' | 'username'>;
+export type MemberPage = {
+  items: Member[];
+  nextCursor?: string;
+  roleCounts: Record<Role, number>;
+};
+
+export type Invitation = Omit<
+  Strict<Schemas['InvitationView'], 'respondedAt' | 'lastSentAt'>,
+  'invitedBy'
+> & {
+  invitedBy?: { id: string; fullName?: string };
+};
+export type InvitationPage = { items: Invitation[]; nextCursor?: string };
+export type WorkspaceBadge = Strict<
+  Schemas['WorkspaceBadge'],
+  'iconEmoji' | 'iconColor' | 'avatarUrl'
+>;
+export type InvitationPreview = Omit<
+  Strict<Schemas['InvitationPreview'], 'workspace' | 'inviterName' | 'emailHint'>,
+  'workspace'
+> & { workspace?: WorkspaceBadge };
+export type MyInvitation = {
+  id: string;
+  workspaceId: string;
+  workspace: WorkspaceBadge;
+  inviterName?: string;
+  role: Role;
+  createdAt: string;
+  expiresAt: string;
+};
+export type AcceptedInvitation = Strict<Schemas['AcceptedInvitation']>;
+
+export type AuditActor = Strict<Schemas['ActorRef'], 'fullName' | 'username'>;
+export type AuditTarget = Strict<Schemas['TargetRef'], 'label' | 'id'>;
+export type AuditEvent = {
+  id: string;
+  action: string;
+  /** Absent for system events (expiry sweeps, purges). */
+  actor?: AuditActor;
+  target?: AuditTarget;
+  createdAt: string;
+  traceId?: string;
+  metadata?: Record<string, unknown>;
+};
+export type AuditPage = { items: AuditEvent[]; nextCursor?: string };
+
+export type AvatarUpload = Strict<Schemas['AvatarUploadResponse'], 'headers'>;
+export type CreateWorkspaceInput = Schemas['CreateWorkspaceRequest'];
+export type UpdateWorkspaceInput = Schemas['UpdateWorkspaceRequest'];

@@ -49,6 +49,23 @@ Override ports and passwords via a root `.env` (see `.env.example`).
 
 The API docs (Swagger UI and `/v3/api-docs`) are served in development only. The `prod` profile turns them off unless `SPRINGDOC_API_DOCS_ENABLED=true`.
 
+## Web app
+
+Sign in at http://localhost:3000/login. `/app` opens your last-used workspace, or lists the invitations waiting for you and offers to create one.
+
+| Route | Page |
+|---|---|
+| `/app/new` | Create a workspace (name, address, description, color, image) |
+| `/app/deleted` | Workspaces you deleted; restore within 30 days |
+| `/w/{slug}` | Workspace overview: members, pending invitations, your role, recent activity |
+| `/w/{slug}/members` | Member directory: search, role filter, sort; change roles, remove, leave |
+| `/w/{slug}/invitations` | Invite, resend, revoke; invitations by status (owners and admins) |
+| `/w/{slug}/activity` | Audit history with filters and details (owners and admins) |
+| `/w/{slug}/settings` | General, members and invitation policy, security (ownership transfer), danger zone (leave, delete) |
+| `/invite#token=…` | Accept or decline an emailed invitation |
+
+What a page shows follows the permissions the API returns for your role. The API re-checks every request, so a hidden action is a convenience, not the protection. Server state is cached with TanStack Query and dropped on sign-out.
+
 ## Checks
 
 ```powershell

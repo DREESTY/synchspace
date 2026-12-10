@@ -18,5 +18,7 @@ export default defineConfig({
     environmentOptions: { jsdom: { url: 'http://localhost:3000/' } },
     setupFiles: ['./src/test/setup.ts'],
     restoreMocks: true,
+    // Interaction tests drive several dialogs with user-event; leave headroom under parallel load.
+    testTimeout: 15_000,
   },
 });

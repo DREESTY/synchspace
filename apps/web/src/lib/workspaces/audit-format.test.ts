@@ -1,0 +1,69 @@
+import { describe, expect, it } from 'vitest';
+import type { AuditEvent } from '../api/types';
+import { AUDIT_ACTIONS, auditChanges, describeAudit, displayValue, isDenied } from './audit-format';
+
+const ev = (action: string, metadata?: Record<string, unknown>, label?: string): AuditEvent => ({
+  id: 'e',
+  action,
+  createdAt: '2026-12-10T10:00:00Z',
+  ...(metadata ? { metadata } : {}),
+  ...(label ? { target: { type: 'USER', id: 't', label } } : {}),
+});
+
+describe('describeAudit', () => {
+  it('describes every action the backend records', () => {
+    for (const action of Object.keys(AUDIT_ACTIONS)) {
+      const text = describeAudit(ev(action, {}, 'Vera'));
+      expect(text, action).not.toBe(action);
+      expect(text.length).toBeGreaterThan(3);
+    }
+  });
+  it('includes roles and changed fields', () => {
+    expect(describeAudit(ev('member.role_changed', { from: 'VIEWER', to: 'ADMIN' }, 'Vera'))).toBe(
+      "changed Vera's role from viewer to admin",
+    );
+    expect(
+      describeAudit(
+        ev('workspace.updated', {
+          changes: { name: { from: 'A', to: 'B' }, slug: { from: 'a', to: 'b' } },
+        }),
+      ),
+    ).toBe('updated the name, address');
+    expect(describeAudit(ev('workspace.ownership_transfer_denied', {}, 'Adam'))).toContain(
+      'wrong password',
+    );
+  });
+  it('falls back to the raw action for unknown events', () => {
+    expect(describeAudit(ev('something.new'))).toBe('something.new');
+  });
+});
+
+describe('auditChanges and displayValue', () => {
+  it('extracts before/after pairs', () => {
+    expect(
+      auditChanges(
+        ev('workspace.settings_changed', {
+          changes: {
+            adminsCanInvite: { from: true, to: false },
+            allowedEmailDomains: { from: [], to: ['acme.com'] },
+          },
+        }),
+      ),
+    ).toEqual([
+      { field: 'admins can invite', from: 'Yes', to: 'No' },
+      { field: 'allowed email domains', from: 'None', to: 'acme.com' },
+    ]);
+    expect(auditChanges(ev('member.role_changed', { from: 'EDITOR', to: 'VIEWER' }))).toEqual([
+      { field: 'role', from: 'Editor', to: 'Viewer' },
+    ]);
+    expect(auditChanges(ev('member.joined', { role: 'VIEWER' }))).toEqual([]);
+  });
+  it('renders empty and icon values readably', () => {
+    expect(displayValue(null)).toBe('—');
+    expect(displayValue({ emoji: '🎨', color: 'INDIGO' })).toBe('🎨 indigo');
+  });
+  it('flags refused attempts', () => {
+    expect(isDenied('member.remove_denied')).toBe(true);
+    expect(isDenied('member.removed')).toBe(false);
+  });
+});

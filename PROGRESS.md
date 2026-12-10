@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 3 M6)_
+_Last updated: 2026-12-10 (Phase 3 M7)_
 
 ## Milestones
 | Phase | Status |
@@ -176,7 +176,7 @@ Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no s
 | M4 Invitations: create, list, resend (token rotation), revoke; anonymous preview; accept/reject by token or from `/me/invitations`; emails via the outbox; expiry sweeper; rate limits | ✅ | `mvnw verify` 200/200 (2026-12-10; 18 new) |
 | M5 Role changes, member removal, ownership transfer (password, workspace version, row locks), notification emails to the affected people | ✅ | `mvnw verify` 214/214 (2026-12-10; 14 new: 12 integration, 2 unit) |
 | M6 Audit history API (filters, keyset paging both directions, V6 indexes), before/after values, metadata redaction, refused-attempt auditing, security hardening (body size cap, prod API docs off, SQL hygiene) | ✅ | `mvnw verify` 256/256 (2026-12-10; 42 new); JS lint, format, typecheck, 74 tests and builds pass; V6 applied to the local DB (170 audit rows kept) |
-| M7 Frontend | ⏳ | |
+| M7 Workspace frontend: shell (sidebar, switcher, breadcrumbs, notifications, theme, mobile drawer), dashboard, creation with image upload, members, invitations, invite acceptance, settings (general, members and invitation policy, security and ownership transfer, danger zone), deleted workspaces, audit history | ✅ | JS tests 147/147 (web 133: 60 existing + 73 new in 12 files; shared 10; collab 4), stable over 2 consecutive runs; format, lint, typecheck and builds pass; backend `mvnw test` 256/256 (no backend changes); every flow exercised in a browser against the real backend with four test accounts (2026-12-10) |
 | M8 Integration + Playwright | ⏳ | |
 | M9 CI, docs, final QA | ⏳ | |
 
@@ -309,6 +309,40 @@ M6 details (`AuditLogIntegrationTest` 10, `AuthorizationRegressionIntegrationTes
 | Rate limits | Present on auth, workspace create/delete/avatar/transfer, invitations (user, workspace, IP) and denial auditing | No issues found |
 | Accepted risks | A presigned avatar URL works for anyone holding it until it expires (10 min). Non-member 404 probes are not audited (to keep outsiders out of workspace logs). Invitations sent by a removed admin stay valid until revoked | Documented |
 
+M7 details:
+- **Stack:** Next 15 App Router, TanStack Query 5 (server state, cache dropped on sign-out or account change), Radix Dialog, Dropdown Menu and Popover, react-hook-form + Zod, types generated from the live OpenAPI spec (`packages/api-types`, regenerated). No other dependencies.
+- **Permissions:** pages follow the `permissions`, `invitableRoles` and `role` the API returns. Actions a role lacks are absent or read-only, and the API still decides: every refusal is shown as returned. Admins get no actions for the owner, other admins or themselves.
+- **Data:** every number and event shown comes from the API (member and role counts, pending invitations, audit events). Documents is an honest "coming later" page.
+- **Conflicts:** workspace saves, policy saves, role changes and ownership transfer send the version; on `VERSION_CONFLICT` the UI keeps the user's edits, reloads, and the next attempt uses the fresh version.
+- **Invitation links:** see API_DOCUMENTATION (Invitations). The token leaves the address bar on load and is kept only in the tab's `sessionStorage` across sign-in.
+- **Browser verification (real backend, Compose, Mailpit, MinIO):**
+  - create a workspace with an image;
+  - invite as admin, editor and viewer; duplicate invite; resend cooldown; revoke;
+  - accept from the link after "sign in with another account", and from the notifications bell; a used link;
+  - viewer's restricted navigation, members and settings;
+  - role change with a stale version;
+  - ownership transfer: wrong password, then success, with the old owner shown as admin;
+  - audit history: paging over 45 events, category, sort and date filters, before/after details, trace id;
+  - general settings with an address change (redirect); invitation policy, enforced on the next invite;
+  - remove a member; leave; delete with name and password; restore;
+  - phone layout and drawer; light theme kept across sign-in; keyboard sign-out.
+- **Tests (73 new):** pure helpers (slugs, role rules, audit text and changes, retry policy, breadcrumbs, date filters, token handling, domains) and component tests against a mocked API with the real providers: switcher, creation, invite dialog, members by role, stale role change, removal, invite acceptance (all end states, mismatch), ownership transfer (wrong password, conflict), general settings (read-only, discard, conflict, address change), audit history (permission, paging, details, filters, inverted range, retry), workspace gate (not found, retry), shell navigation by role and the mobile drawer, cache behaviour on sign-out.
+
+**Bugs found and fixed during M7 verification:**
+
+| Found by | Bug | Fix |
+|---|---|---|
+| Browser | A malformed or unknown invite link showed "already used" from a token kept by an earlier link | A link token always wins; finished tokens are cleared |
+| Browser | After a role-change conflict every retry conflicted again (dialog kept the old version) | The dialog reads the refreshed member |
+| Browser | Viewers saw disabled image buttons in settings | Read-only image area |
+| Browser | Stray scrollbar on the invitation tabs; a stray breadcrumb separator and an overlapping close button on phones; one stat card per row on phones | Layout fixes |
+| Test | After a server error (taken address, duplicate invitation) focus could not reach the field, which was still disabled | Focus moves once the form is idle (`useFocusWhenIdle`) |
+| Test | Restoring the session on page load cleared the query cache, refetching and remounting the invitation page (a click could be lost) | The cache is cleared only on sign-out or an account change; covered by a test |
+
+**Observed, not changed (Phase 2 behaviour):** a page load aborted while its refresh call is in flight can leave the browser with a rotated-away refresh cookie; the next refresh is then treated as token reuse and the session is revoked (`auth.refresh.reuse_detected`). Seen once while navigating during a slow dev-server compile. A short grace period for the previous refresh token would avoid it.
+
+**Not covered in the browser:** an expired session mid-use (covered by the existing `RequireAuth` tests) and removing a workspace image from settings (the removal call is the same one creation and replacement use).
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -335,4 +369,4 @@ Phase 1 implementation notes:
 3. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 3 M7: frontend: workspace switcher, dashboard, members, invitations, settings (general/members/invitations/security/audit/danger), invite acceptance; regenerate api-types from the real OpenAPI spec.
+- Phase 3 M8: integration and Playwright scenarios for workspaces.

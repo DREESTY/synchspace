@@ -76,6 +76,8 @@ Authorization: every `/workspaces/{id}…` route is checked by `WorkspaceAccess`
 
 Tokens are 256-bit random values. Only their SHA-256 is stored. They are emailed as `/invite#token=…` (a URL fragment, never sent to a server) and always posted in a request body, never put in a URL.
 
+The web app's `/invite` page reads the fragment, removes it from the address bar and history, and previews the invitation without a session. A signed-out visitor who signs in (or one who switches accounts after `INVITATION_EMAIL_MISMATCH`) returns to `/invite`. The token is kept for that trip in the tab's `sessionStorage` only, and it is cleared once the invitation is accepted, declined, found invalid, or ended (`EXPIRED`, `REVOKED`, `ACCEPTED`, `REJECTED`). A token in a newly opened link always replaces a kept one.
+
 ### Role changes, removal, ownership
 | Method | Path | Permission | Notes |
 |---|---|---|---|
