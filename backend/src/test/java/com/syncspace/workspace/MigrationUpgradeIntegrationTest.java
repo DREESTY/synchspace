@@ -51,12 +51,24 @@ class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
 
         UUID user = Ids.newId();
         UUID audit = Ids.newId();
+        UUID session = Ids.newId();
+        UUID family = Ids.newId();
+        UUID rotatedToken = Ids.newId();
+        UUID liveToken = Ids.newId();
         try (Connection c = DriverManager.getConnection(url(DB), "syncspace_app", APP_PW); Statement s = c.createStatement()) {
             s.executeUpdate("insert into users (id, email, username, password_hash, status) values ('" + user
                     + "', 'old@example.com', 'old_user', 'x', 'ACTIVE')");
             s.executeUpdate("insert into user_profiles (user_id, full_name) values ('" + user + "', 'Old User')");
             s.executeUpdate("insert into audit_logs (id, actor_id, action, metadata) values ('" + audit + "', '" + user
                     + "', 'auth.login.succeeded', '{\"k\":1}'::jsonb)");
+            // A signed-in Phase 2 user: one rotated and one live refresh token (V7 adds columns here).
+            s.executeUpdate("insert into user_sessions (id, user_id, remember_me) values ('" + session + "', '" + user
+                    + "', true)");
+            s.executeUpdate("insert into refresh_tokens (id, session_id, family_id, token_hash, expires_at, rotated_at,"
+                    + " replaced_by_id) values ('" + rotatedToken + "', '" + session + "', '" + family
+                    + "', sha256('old'::bytea), now() + interval '30 days', now(), '" + liveToken + "')");
+            s.executeUpdate("insert into refresh_tokens (id, session_id, family_id, token_hash, expires_at) values ('"
+                    + liveToken + "', '" + session + "', '" + family + "', sha256('live'::bytea), now() + interval '30 days')");
         }
 
         var result = Flyway.configure().dataSource(url(DB), "syncspace_migrator", MIGRATOR_PW)
@@ -77,6 +89,15 @@ class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
                 assertThat(rs.next()).isTrue();
                 assertThat(rs.getString(1)).isNull();
                 assertThat(rs.getString(2)).isEqualTo("Old User");
+            }
+            // Existing refresh tokens survive V7 with no retry state: an old rotated token can't be retried.
+            try (ResultSet rs = s.executeQuery("select count(*), count(successor_sealed), count(rotation_csrf_hash),"
+                    + " count(rotated_at) from refresh_tokens where family_id = '" + family + "'")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getInt(1)).isEqualTo(2);
+                assertThat(rs.getInt(2)).isZero();
+                assertThat(rs.getInt(3)).isZero();
+                assertThat(rs.getInt(4)).isEqualTo(1);
             }
             // The pre-existing user can own a workspace in the upgraded schema, and the app role has DML on it.
             c.setAutoCommit(false);
