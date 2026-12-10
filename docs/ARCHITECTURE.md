@@ -191,6 +191,34 @@ Every repository query that loads a resource by id also filters by `workspace_id
 
 ---
 
+### 3a. Workspace authorization (implemented in Phase 3)
+
+All rules live in `WorkspacePolicy` (pure, exhaustively unit-tested); `WorkspaceAccess` applies them. Every workspace-scoped request is checked twice:
+
+1. **At the controller**, by Spring Security method security: `@PreAuthorize("@workspaceAccess.check(#id, 'PERMISSION')")`.
+2. **Inside the service transaction**, by `WorkspaceAccess.require…`, which reads the caller's membership again. Writes also lock the workspace row, so the role a decision uses is the role the change commits against.
+
+Memberships are read from the database on every request. Roles are never cached or put in the JWT, so removal or demotion takes effect on the very next request, even with the same access token. There is no server-side "current workspace": every request names its workspace, and `switch` only records the last-used one for the UI.
+
+| | OWNER | ADMIN | EDITOR | VIEWER |
+|---|---|---|---|---|
+| View workspace, members, member-visible activity | ✓ | ✓ | ✓ | ✓ |
+| See member email addresses | ✓ | ✓ | – | – |
+| Edit name, slug, description, icon, avatar, workspace preferences | ✓ | ✓ | – | – |
+| Invite / resend / revoke as EDITOR or VIEWER | ✓ | ✓ (unless the owner turned off "admins can invite") | – | – |
+| Invite as ADMIN; promote to or demote from ADMIN; remove an admin | ✓ | – | – | – |
+| Change EDITOR ⇄ VIEWER; remove editors and viewers | ✓ | ✓ | – | – |
+| View the audit log | ✓ | ✓ | – | – |
+| Archive / restore / delete; transfer ownership | ✓ | – | – | – |
+| Leave | transfer first | ✓ | ✓ | ✓ |
+
+Further rules:
+- Nobody changes their own role or removes themselves; leaving is a separate action.
+- OWNER is never assigned by a role change or an invitation, only by ownership transfer, after which the previous owner becomes ADMIN.
+- The database enforces exactly one owner (a partial unique index plus deferred triggers; DATABASE.md).
+
+**Responses.** Not a member, or an archived, deleted or unknown workspace → **404** with an identical body, so a workspace's existence never leaks across tenants. A member without the permission → **403**. Archived and deleted workspaces remain visible only to their owner, and only through the list, restore and delete endpoints.
+
 ## 4. Real-time collaboration & Yjs persistence
 
 ```mermaid

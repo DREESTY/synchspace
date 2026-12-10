@@ -54,9 +54,15 @@ Authorization: every `/workspaces/{id}…` route is checked by `WorkspaceAccess`
 
 `avatarUrl` in responses is a presigned GET valid for 10 minutes; the bucket itself is private.
 
-### Members, invitations, ownership, audit
-_Added in M3–M6; see below as each lands._
-| GET | /workspaces/{ws}/members?query= |
+### Members
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| GET | /workspaces/{id}/members?query=&role=&sort=NAME\|JOINED\|ROLE&cursor=&limit= | VIEW | `{items[], nextCursor, roleCounts}`; keyset pagination (default 25, max 100), opaque cursor bound to its sort (400 `INVALID_CURSOR`). `email` only for owner/admin, and search matches email only for them |
+| GET | /workspaces/{id}/members/{userId} | VIEW | 404 `MEMBER_NOT_FOUND` for anyone not in this workspace |
+| POST | /workspaces/{id}/leave | VIEW | 204; 403 `OWNER_CANNOT_LEAVE` for the owner |
+
+### Invitations, role changes, ownership, audit
+_Added in M4–M6._
 | PATCH/DELETE | /workspaces/{ws}/members/{userId} (role change / remove) |
 | GET/POST | /workspaces/{ws}/invitations |
 | POST | /workspaces/{ws}/invitations/{id}/resend · DELETE …/{id} (revoke) |

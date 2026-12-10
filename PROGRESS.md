@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 3 M2)_
+_Last updated: 2026-12-10 (Phase 3 M3)_
 
 ## Milestones
 | Phase | Status |
@@ -172,7 +172,7 @@ Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no s
 |---|---|---|
 | M1 Schema + domain: V4 (workspaces, memberships, invitations, `audit_logs` FK + `trace_id`, `user_profiles.last_workspace_id`), entities, repositories, permission policy, slug rules | ✅ | `mvnw verify` 142/142 (63 new) (2026-12-10); V4 applied to the existing local Phase 2 database (54 users, 170 audit rows kept) |
 | M2 Workspace APIs (create, list, resolve, get, update, archive, restore, delete, switch) + avatar storage (MinIO, presigned URLs, content validation) + purge job | ✅ | `mvnw verify` 175/175 (2026-12-10; 33 new: API 17, avatar 6, image 10); backend started against Compose: V5 applied, bucket created, anonymous bucket read 403 |
-| M3 Membership + centralized authorization | ⏳ | |
+| M3 Member directory (search, role filter, 3 sorts, keyset pagination, role counts), member lookup, leave; authorization documented (ARCHITECTURE §3a) | ✅ | `mvnw verify` 182/182 (2026-12-10; 7 new) |
 | M4 Invitations | ⏳ | |
 | M5 Member management + ownership transfer | ⏳ | |
 | M6 Audit API + security | ⏳ | |
@@ -217,6 +217,20 @@ M2 details:
 - **Bugs found by the new tests and fixed:** double-hyphen slugs passed request validation and were then reported as "reserved"; mixed-case allowed email domains were rejected before being normalised.
 - **Known limits:** a presigned avatar URL works for anyone who has it until it expires (10 minutes). The purge job runs hourly, so deletion happens up to an hour after `purge_after`.
 
+M3 details (`MembershipIntegrationTest`, 7 tests):
+- **Directory:** search, role filter, name/role sorts; keyset pages of 2 with no gaps or duplicates; a cursor is bound to its sort; forged or garbage cursors return 400; `limit` is clamped to 1–100; `%` in a search is escaped, not a wildcard; role counts are returned.
+- **Email privacy:** only the owner and admins see member emails or can search by email. Editors and viewers see names and usernames.
+- **Tenant isolation:** asking workspace A about a member of workspace B returns 404 `MEMBER_NOT_FOUND`; B's member list returns 404 `WORKSPACE_NOT_FOUND`.
+- **Several workspaces:** one user is OWNER, ADMIN and VIEWER in three workspaces, and admin rights in one grant nothing in another.
+- **Leaving:** access ends immediately, the last-workspace pointer is cleared, and the event is audited. The owner gets 403 `OWNER_CANNOT_LEAVE`. Four parallel leaves give exactly one 204 and three 404s, with one audit row.
+- **Immediate revocation:** after the membership row is deleted, the same access token gets 404 on the next request; after a demotion, it gets 403.
+- **Security review:**
+  - authorization runs at the method-security layer and again inside the transaction, against the locked row for writes;
+  - the directory is filtered by the path's workspace ID in SQL (no IDOR);
+  - search input is length-capped and its LIKE wildcards escaped;
+  - cursors are validated and only feed bound parameters;
+  - the admin/owner rules for role changes and removal are already in `WorkspacePolicy`, and their endpoints arrive in M5.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -243,4 +257,4 @@ Phase 1 implementation notes:
 3. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 3 M3: member directory, leave, tenant-isolation tests; then M4 invitations.
+- Phase 3 M4: invitations (create, resend, revoke, preview/accept/reject, `GET /me/invitations`), emails via the outbox, rate limits, expiry sweeper.
