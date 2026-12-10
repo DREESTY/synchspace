@@ -176,9 +176,9 @@ public class InvitationService {
             switch (status) {
                 case PENDING -> sql.append(" and status = 'PENDING' and expires_at > ?");
                 case EXPIRED -> sql.append(" and (status = 'EXPIRED' or (status = 'PENDING' and expires_at <= ?))");
-                default -> sql.append(" and status = '").append(status.name()).append("'");
+                default -> sql.append(" and status = ?");
             }
-            if (status == InvitationStatus.PENDING || status == InvitationStatus.EXPIRED) args.add(Timestamp.from(now));
+            args.add(status == InvitationStatus.PENDING || status == InvitationStatus.EXPIRED ? Timestamp.from(now) : status.name());
         }
         Cursor c = Cursor.decode(cursor);
         if (c != null) {
@@ -266,7 +266,7 @@ public class InvitationService {
         limiter.enforce("invitation-token-ip", String.valueOf(ctx.ipHash()));
         limiter.enforce("invitation-respond-user", me.userId().toString());
         byte[] hash = SecureTokens.sha256(token);
-        UUID workspaceId = peekWorkspace("token_hash = ?", hash);
+        UUID workspaceId = peekWorkspaceByTokenHash(hash);
         return accept(me, workspaceId, () -> invitations.lockByTokenHash(hash), ctx);
     }
 
@@ -275,7 +275,7 @@ public class InvitationService {
         limiter.enforce("invitation-token-ip", String.valueOf(ctx.ipHash()));
         limiter.enforce("invitation-respond-user", me.userId().toString());
         byte[] hash = SecureTokens.sha256(token);
-        UUID workspaceId = peekWorkspace("token_hash = ?", hash);
+        UUID workspaceId = peekWorkspaceByTokenHash(hash);
         reject(me, workspaceId, () -> invitations.lockByTokenHash(hash), ctx);
     }
 
@@ -402,8 +402,8 @@ public class InvitationService {
         }
     }
 
-    private UUID peekWorkspace(String where, Object arg) {
-        return jdbc.queryForList("select workspace_id from workspace_invitations where " + where, UUID.class, arg)
+    private UUID peekWorkspaceByTokenHash(byte[] hash) {
+        return jdbc.queryForList("select workspace_id from workspace_invitations where token_hash = ?", UUID.class, hash)
                 .stream().findFirst().orElseThrow(InvitationService::notFound);
     }
 

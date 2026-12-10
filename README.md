@@ -47,6 +47,8 @@ Override ports and passwords via a root `.env` (see `.env.example`).
 | MinIO console (object storage) | http://localhost:9001 (user `syncspace`, password from `STORAGE_SECRET_KEY`) |
 | API docs | http://localhost:8080/swagger-ui |
 
+The API docs (Swagger UI and `/v3/api-docs`) are served in development only. The `prod` profile turns them off unless `SPRINGDOC_API_DOCS_ENABLED=true`.
+
 ## Checks
 
 ```powershell

@@ -45,10 +45,13 @@ public class WorkspaceAccess {
 
     private final WorkspaceRepository workspaces;
     private final WorkspaceMembershipRepository memberships;
+    private final DeniedActionRecorder denials;
 
-    public WorkspaceAccess(WorkspaceRepository workspaces, WorkspaceMembershipRepository memberships) {
+    public WorkspaceAccess(WorkspaceRepository workspaces, WorkspaceMembershipRepository memberships,
+            DeniedActionRecorder denials) {
         this.workspaces = workspaces;
         this.memberships = memberships;
+        this.denials = denials;
     }
 
     /** Method-security entry point: true, false (→ 403), or throws 404 for non-members. */
@@ -57,7 +60,10 @@ public class WorkspaceAccess {
         WorkspacePermission p = WorkspacePermission.valueOf(permission);
         AccessContext ctx = resolve(workspaceId, CurrentUser.require(), false, p == WorkspacePermission.ARCHIVE_AND_RESTORE
                 || p == WorkspacePermission.DELETE);
-        return ctx.can(p);
+        boolean allowed = ctx.can(p);
+        // A member reaching for a permission their role lacks is worth a record in the workspace's log.
+        if (!allowed) denials.record("workspace.permission_denied", ctx, java.util.Map.of("permission", p.name()));
+        return allowed;
     }
 
     /** For reads and for writes guarded by optimistic versions. Active workspaces only. */

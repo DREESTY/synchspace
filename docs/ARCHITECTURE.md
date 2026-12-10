@@ -227,6 +227,41 @@ An ownership transfer demotes the current owner to ADMIN and flushes before prom
 
 **Responses.** Not a member, or an archived, deleted or unknown workspace → **404** with an identical body, so a workspace's existence never leaks across tenants. A member without the permission → **403**. Archived and deleted workspaces remain visible only to their owner, and only through the list, restore and delete endpoints.
 
+### 3b. Audit log (implemented in Phase 3)
+
+`audit_logs` is append-only, enforced at three layers:
+1. **Privileges:** the application role `syncspace_app` has SELECT and INSERT only; UPDATE, DELETE and TRUNCATE are revoked. It doesn't own the table, so it can't alter, drop or disable triggers, and it can't set `session_replication_role`. A self-grant does nothing.
+2. **Triggers:** these refuse UPDATE, DELETE and TRUNCATE even for the table owner, the migration role.
+3. **No API:** the history endpoint is GET-only.
+
+Integration tests cover each of these.
+
+**What a row holds:**
+- actor (null for scheduled jobs)
+- action
+- target (`resource_type`, `resource_id`)
+- workspace
+- `trace_id`: the request's `X-Request-Id`, so a row can be matched to server logs
+- a hashed IP
+- `metadata`: `{from, to}` pairs for changes
+
+**Redaction.** `AuditRedactor` runs on every write and again when the API returns metadata:
+- Values under credential-like keys (password, token, secret, cookie, authorization, private/api key, credential, otp, signature) are replaced with `[REDACTED]`.
+- JWT-, PEM- and bearer-looking values are replaced with `[REDACTED]` under any key; raw email addresses become `[EMAIL]`.
+- Sizes are capped.
+
+Call sites additionally record only hashes of emails and IDs of invitations, never tokens.
+
+**Consistency.** Business changes record their audit row in the same transaction (`AuditService.record`), so the history matches what committed. Refused security-sensitive attempts are written in their own transaction (`recordIndependently`) so they survive the error response:
+- wrong password on delete or transfer;
+- a member lacking a permission (`workspace.permission_denied`, recorded by `WorkspaceAccess.check`);
+- role escalation (`member.role_change_denied`);
+- forbidden removal (`member.remove_denied`).
+
+Refused attempts are capped at 60 per user per hour so a member can't flood the log. Non-members get a 404 and are not written into a workspace's log, because they could otherwise write into any workspace's history.
+
+**Querying.** Every query is pinned to the path's workspace in SQL. Composite indexes start with `workspace_id` and end with `(created_at, id)`: unfiltered, by actor, by action, by target (V6). Keyset pages therefore stay index scans at any depth, in both directions; a test checks the query plans over 20 000 rows.
+
 ## 4. Real-time collaboration & Yjs persistence
 
 ```mermaid

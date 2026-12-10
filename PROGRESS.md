@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 3 M5)_
+_Last updated: 2026-12-10 (Phase 3 M6)_
 
 ## Milestones
 | Phase | Status |
@@ -175,7 +175,7 @@ Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no s
 | M3 Member directory (search, role filter, 3 sorts, keyset pagination, role counts), member lookup, leave; authorization documented (ARCHITECTURE §3a) | ✅ | `mvnw verify` 182/182 (2026-12-10; 7 new) |
 | M4 Invitations: create, list, resend (token rotation), revoke; anonymous preview; accept/reject by token or from `/me/invitations`; emails via the outbox; expiry sweeper; rate limits | ✅ | `mvnw verify` 200/200 (2026-12-10; 18 new) |
 | M5 Role changes, member removal, ownership transfer (password, workspace version, row locks), notification emails to the affected people | ✅ | `mvnw verify` 214/214 (2026-12-10; 14 new: 12 integration, 2 unit) |
-| M6 Audit API + security | ⏳ | |
+| M6 Audit history API (filters, keyset paging both directions, V6 indexes), before/after values, metadata redaction, refused-attempt auditing, security hardening (body size cap, prod API docs off, SQL hygiene) | ✅ | `mvnw verify` 256/256 (2026-12-10; 42 new); JS lint, format, typecheck, 74 tests and builds pass; V6 applied to the local DB (170 audit rows kept) |
 | M7 Frontend | ⏳ | |
 | M8 Integration + Playwright | ⏳ | |
 | M9 CI, docs, final QA | ⏳ | |
@@ -268,6 +268,47 @@ M5 details (`MemberManagementIntegrationTest` 12, `WorkspacePolicyTest` +2):
   - notification emails hold names only (HTML-escaped) and no tokens.
 - **Known limit:** invitations a removed admin had sent stay valid; the workspace can still revoke them (see M4).
 
+M6 details (`AuditLogIntegrationTest` 10, `AuthorizationRegressionIntegrationTest` 5, `AuditRedactorTest` 27):
+- **Access:** owners and admins read the history; editors and viewers get 403 (and the attempt is itself logged); outsiders, other workspaces' owners and unknown ids get 404; anonymous and invalid tokens get 401. POST/PUT/PATCH/DELETE return 405. Archived workspaces return 404.
+- **Isolation:** a workspace's pages contain exactly its own rows. A target id from another workspace finds nothing.
+- **Filters:**
+  - Covered: actor, single and multiple actions, category, target type, target id, date range (from inclusive, to exclusive), combined filters, and both sort orders.
+  - Rejected with 400: invalid actions and categories (including `%` wildcards), invalid target types, a reversed range, malformed dates or UUIDs, an unknown order, more than 20 actions, and garbage cursors.
+- **Paging:** 65 rows, 40 of them sharing a timestamp, paged 7 at a time newest-first and oldest-first, match the SQL order exactly with no gaps or duplicates. A cursor is bound to its order; `limit` is clamped to 1–200 (default 50).
+- **Efficiency:** with 20 000 rows (analyzed), the action-filtered and unfiltered queries use `audit_logs_ws_action_idx` and `audit_logs_workspace_idx` with no Sort or Seq Scan, and ascending order scans the same index backwards. 15 pages of a filtered query finish within the test's time limit.
+- **Details:**
+  - Each event carries the actor's name, a target label (member name, invitation address, workspace name) and a trace id equal to the causing request's `X-Request-Id`.
+  - Changes record `{from, to}` for description, icon, every setting, and roles.
+  - No IP hashes or actor emails are returned.
+- **Redaction:** credentials passed to `AuditService.record` are stored redacted. Rows inserted around the service are redacted on read. A scan of every real event finds no unredacted password, token or secret value.
+- **Immutability:** the app role cannot UPDATE, DELETE, TRUNCATE, disable or drop the trigger, drop the FK or table, or set `session_replication_role`. A self-grant is a no-op. The migration role is stopped by the trigger.
+- **Concurrency:** 16 threads × 25 events plus 8 parallel invitation API calls give exactly 400 + 8 rows, all pageable without duplicates.
+- **Refused attempts:** a missing permission, role escalation (with the reason), forbidden removal and a wrong delete password are each recorded. The cap holds at 60 per user per hour, and requests beyond it are still refused.
+- **Authorization regression:** 14 workspace endpoints × 5 roles (70 probes) match the permission matrix, and outsiders always get `WORKSPACE_NOT_FOUND`. 13 endpoints require authentication. Ids swapped across workspaces in members, invitations, transfer and `/me/invitations` get 404 and change nothing.
+- **Hardening:**
+  - Bodies over 64 KiB get 413, before authentication too.
+  - Malformed JSON, type confusion, NUL bytes and bad UUIDs get 400 with no stack traces, class names or SQL.
+  - SQL-looking search input is treated as data.
+
+**M6 security review findings:**
+
+| Area | Finding | Result |
+|---|---|---|
+| Request bodies | No size cap on JSON bodies (memory and CPU abuse) | **Fixed:** `RequestSizeLimitFilter`, 64 KiB, tested |
+| API docs | Swagger UI and `/v3/api-docs` public in production (they map the attack surface) | **Fixed:** off in the `prod` profile unless `SPRINGDOC_API_DOCS_ENABLED=true`. This is configuration only, not exercised by a test (the prod profile needs real secrets to start) |
+| SQL construction | Two places built SQL text from strings: a private where-clause helper and an enum literal. Neither took user input | **Hardened:** both now use fixed SQL with bound parameters. Every other query binds its values; dynamic SQL is assembled only from constant fragments |
+| Audit metadata | No central safeguard against a call site logging a credential | **Fixed:** `AuditRedactor` on write and read |
+| Audit history | Description, icon and settings changes recorded only "changed" or the new value | **Fixed:** `{from, to}` |
+| Failed attempts | Permission denials, role escalation and forbidden removals were not recorded | **Fixed:** recorded independently, capped per user |
+| Authentication and sessions | Phase 2 tests (bearer JWT plus a live session check, refresh rotation with reuse detection, CSRF on cookie endpoints) all still pass | No change needed |
+| Password reset | Generic responses, single-use hashed tokens, a newer link invalidates older ones, expiry, rate limits per account and IP, sessions revoked on reset; all covered by Phase 2 tests | No change needed |
+| Tenant isolation and IDOR | Every workspace-scoped query is filtered by the path's workspace in SQL after the access check; the regression matrix and swap tests pass | No issues found |
+| Role escalation | One pure policy function, exhaustive unit tests, specific refusals, attempts audited | No issues found |
+| Invitation tokens | 256-bit, hash-only storage, sealed in the outbox, sent in the URL fragment and in request bodies only, single use, rotated on resend, verified-email match, throttled per IP | No issues found |
+| Avatars | Private bucket, presigned 5-minute PUT with signed type and length, server-side decode, 10-minute GET | No issues found |
+| Rate limits | Present on auth, workspace create/delete/avatar/transfer, invitations (user, workspace, IP) and denial auditing | No issues found |
+| Accepted risks | A presigned avatar URL works for anyone holding it until it expires (10 min). Non-member 404 probes are not audited (to keep outsiders out of workspace logs). Invitations sent by a removed admin stay valid until revoked | Documented |
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -294,4 +335,4 @@ Phase 1 implementation notes:
 3. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 3 M6: audit log API (workspace activity, paging, filters), security hardening review.
+- Phase 3 M7: frontend: workspace switcher, dashboard, members, invitations, settings (general/members/invitations/security/audit/danger), invite acceptance; regenerate api-types from the real OpenAPI spec.

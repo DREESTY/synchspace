@@ -11,6 +11,7 @@ import com.syncspace.user.repository.UserRepository;
 import com.syncspace.user.service.UserDirectory;
 import com.syncspace.user.service.UserDirectory.Person;
 import com.syncspace.workspace.access.WorkspaceAccess;
+import com.syncspace.workspace.access.DeniedActionRecorder;
 import com.syncspace.workspace.access.WorkspaceAccess.AccessContext;
 import com.syncspace.workspace.access.WorkspaceErrors;
 import com.syncspace.workspace.access.WorkspacePermission;
@@ -65,12 +66,13 @@ public class MemberManagementService {
     private final RateLimiter limiter;
     private final AuditService audit;
     private final OutboxService outbox;
+    private final DeniedActionRecorder denials;
     private final Clock clock;
 
     public MemberManagementService(WorkspaceAccess access, WorkspaceRepository workspaces,
             WorkspaceMembershipRepository memberships, MembershipService directory, WorkspaceViews views,
             UserDirectory users, UserRepository userRepo, PasswordHasher hasher, RateLimiter limiter,
-            AuditService audit, OutboxService outbox, Clock clock) {
+            AuditService audit, OutboxService outbox, DeniedActionRecorder denials, Clock clock) {
         this.access = access;
         this.workspaces = workspaces;
         this.memberships = memberships;
@@ -82,6 +84,7 @@ public class MemberManagementService {
         this.limiter = limiter;
         this.audit = audit;
         this.outbox = outbox;
+        this.denials = denials;
         this.clock = clock;
     }
 
@@ -96,6 +99,8 @@ public class MemberManagementService {
                 userId, req.role());
         if (refusal.isPresent()) {
             if (refusal.get() == RoleChangeRefusal.UNCHANGED) return directory.get(workspaceId, userId); // idempotent
+            denials.record("member.role_change_denied", a, Map.of("reason", refusal.get().name(),
+                    "targetUserId", userId.toString(), "from", target.getRole().name(), "to", req.role().name()));
             throw refused(refusal.get());
         }
         WorkspaceRole from = target.getRole();
@@ -114,6 +119,8 @@ public class MemberManagementService {
         AccessContext a = access.requireLocked(workspaceId, WorkspacePermission.MANAGE_MEMBERS);
         WorkspaceMembership target = memberships.lock(workspaceId, userId).orElseThrow(MembershipService::memberNotFound);
         if (!WorkspacePolicy.canRemove(a.role(), a.userId(), target.getRole(), userId)) {
+            denials.record("member.remove_denied", a, Map.of("targetUserId", userId.toString(),
+                    "targetRole", target.getRole().name()));
             if (a.userId().equals(userId)) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "CANNOT_REMOVE_SELF",
                         "To leave this workspace, use Leave instead.");

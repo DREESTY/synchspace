@@ -38,6 +38,6 @@ public final class MemberDtos {
 
     public record TransferOwnershipRequest(
             @NotNull UUID newOwnerId,
-            @Schema(description = "The current owner's password") @NotBlank @Size(max = 1024) String password,
+            @Schema(description = "The current owner's password") @NotBlank @Size(max = 512) String password,
             @Schema(description = "The workspace version the owner saw; 409 VERSION_CONFLICT if it changed") @NotNull Long version) {}
 }

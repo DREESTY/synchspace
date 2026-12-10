@@ -17,7 +17,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Append-only security/audit trail ({@code audit_logs}). Never store raw IPs, emails, tokens or
- * passwords in {@code metadata} — use the hashed values from ClientInfo.
+ * passwords in {@code metadata} — use the hashed values from ClientInfo. {@link AuditRedactor}
+ * scrubs metadata on every write as a backstop.
  */
 @Service
 public class AuditService {
@@ -45,7 +46,7 @@ public class AuditService {
     public void record(AuditEvent e) {
         try {
             jdbc.update(INSERT, Ids.newId(), e.workspaceId(), e.actorId(), e.action(), e.resourceType(),
-                    e.resourceId(), e.ipHash(), mapper.writeValueAsString(e.metadata()), currentTraceId(),
+                    e.resourceId(), e.ipHash(), mapper.writeValueAsString(AuditRedactor.redact(e.metadata())), currentTraceId(),
                     Timestamp.from(clock.instant()));
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException(ex);

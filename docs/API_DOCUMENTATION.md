@@ -83,8 +83,28 @@ Tokens are 256-bit random values. Only their SHA-256 is stored. They are emailed
 | DELETE | /workspaces/{id}/members/{userId} | MANAGE_MEMBERS | 204; access ends on the member's next request. 400 `CANNOT_REMOVE_SELF` (use leave), 403 `CANNOT_REMOVE_OWNER` / `ADMIN_IS_OWNER_ONLY`. The member is emailed |
 | POST | /workspaces/{id}/transfer-ownership | TRANSFER_OWNERSHIP (owner) | `{newOwnerId, password, version}` (workspace version) → workspace detail with your new role (ADMIN). The target must be a current member with an active account. 400 `INVALID_CURRENT_PASSWORD` (attempt audited) / `ALREADY_OWNER`, 404 `MEMBER_NOT_FOUND`, 409 `VERSION_CONFLICT` / `NEW_OWNER_INACTIVE`, 429 (5/h). Both people are emailed |
 
-### Audit
-_Added in M6._
+### Audit history
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| GET | /workspaces/{id}/audit-events | VIEW_AUDIT_LOG (owner, admin) | Filters: `actorId`, `action` (repeatable, ≤ 20, exact), `category` (action prefix: `workspace`, `member`, `invitation`), `targetType` (`WORKSPACE`, `USER`, `INVITATION`), `targetId`, `from` (inclusive), `to` (exclusive), both ISO-8601. `order=DESC` (default) or `ASC`. Keyset `cursor` (bound to its order), `limit` 1–200 (default 50). → `{items[], nextCursor}` |
+
+Each item: `{id, action, actor: {id, fullName, username} | null (system), target: {type, id, label}, createdAt, traceId, metadata}`.
+- `label` is the member's name, the invitation's address, or the workspace name.
+- `traceId` equals the `X-Request-Id` of the request that caused the event.
+- Changes carry `{from, to}`: names, slugs, descriptions, icons, every workspace setting, and member roles.
+- No email addresses of actors and no IP hashes are returned.
+- Metadata is redacted on write and again on read (see ARCHITECTURE.md §3b).
+
+The endpoint is read-only: POST, PUT, PATCH and DELETE return 405. Archived workspaces return 404 here until they are restored.
+
+Actions recorded so far:
+- **Workspace:** `workspace.created` / `updated` / `settings_changed` / `avatar_changed` / `avatar_removed` / `archived` / `restored` / `deleted` / `purged` / `ownership_transferred`.
+- **Members:** `member.joined` / `left` / `removed` / `role_changed`.
+- **Invitations:** `invitation.created` / `resent` / `revoked` / `accepted` / `rejected` / `expired`.
+- **Refused attempts:** `workspace.permission_denied` (a member lacking a permission), `member.role_change_denied` (with the reason), `member.remove_denied`, `workspace.delete_denied` and `workspace.ownership_transfer_denied` (wrong password). Refused attempts are capped at 60 per user per hour.
+
+### Request limits
+API request bodies are capped at 64 KiB: 413 `PAYLOAD_TOO_LARGE`. A body without a length that runs past the cap gets 400.
 
 ## Documents & folders
 | GET | /workspaces/{ws}/tree (folders + document metadata, permission-filtered) |

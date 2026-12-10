@@ -246,14 +246,14 @@ public class WorkspaceService {
             w.changeSlug(req.slug(), now);
         }
         if (req.description() != null && !req.description().strip().equals(w.getDescription())) {
-            changes.put("description", "changed");
+            changes.put("description", fromTo(w.getDescription(), req.description().strip()));
             w.describe(req.description().strip(), now);
         }
         if (req.iconEmoji() != null || req.iconColor() != null) {
             String emoji = req.iconEmoji() == null ? w.getIconEmoji() : blankToNull(req.iconEmoji());
             IconColor color = req.iconColor() == null ? w.getIconColor() : req.iconColor();
             if (!Objects.equals(emoji, w.getIconEmoji()) || color != w.getIconColor()) {
-                changes.put("icon", "changed");
+                changes.put("icon", fromTo(iconOf(w.getIconEmoji(), w.getIconColor()), iconOf(emoji, color)));
                 w.changeIcon(emoji, color, now);
             }
         }
@@ -262,15 +262,15 @@ public class WorkspaceService {
             WorkspacePreferences next = toPreferences(req.preferences());
             WorkspacePreferences prev = w.getPreferences();
             if (!next.equals(prev)) {
-                if (next.adminsCanInvite() != prev.adminsCanInvite()) settingChanges.put("adminsCanInvite", next.adminsCanInvite());
+                if (next.adminsCanInvite() != prev.adminsCanInvite()) settingChanges.put("adminsCanInvite", fromTo(prev.adminsCanInvite(), next.adminsCanInvite()));
                 if (!next.allowedEmailDomains().equals(prev.allowedEmailDomains())) {
-                    settingChanges.put("allowedEmailDomains", next.allowedEmailDomains());
+                    settingChanges.put("allowedEmailDomains", fromTo(prev.allowedEmailDomains(), next.allowedEmailDomains()));
                 }
                 if (next.invitationExpiryDays() != prev.invitationExpiryDays()) {
-                    settingChanges.put("invitationExpiryDays", next.invitationExpiryDays());
+                    settingChanges.put("invitationExpiryDays", fromTo(prev.invitationExpiryDays(), next.invitationExpiryDays()));
                 }
                 if (next.defaultInviteRole() != prev.defaultInviteRole()) {
-                    settingChanges.put("defaultInviteRole", next.defaultInviteRole().name());
+                    settingChanges.put("defaultInviteRole", fromTo(prev.defaultInviteRole().name(), next.defaultInviteRole().name()));
                 }
                 w.changePreferences(next, now);
             }
@@ -393,6 +393,21 @@ public class WorkspaceService {
     private static com.syncspace.common.error.ApiException slugReserved() {
         return WorkspaceErrors.field(HttpStatus.BAD_REQUEST, "SLUG_RESERVED", "That workspace address isn't available.",
                 "slug", "SLUG_RESERVED");
+    }
+
+    /** Audit before/after pair; nulls kept (a cleared field is a change to null). */
+    private static Map<String, Object> fromTo(Object from, Object to) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("from", from);
+        m.put("to", to);
+        return m;
+    }
+
+    private static Map<String, Object> iconOf(String emoji, IconColor color) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("emoji", emoji);
+        m.put("color", color == null ? null : color.name());
+        return m;
     }
 
     private static String strip(String s) {
