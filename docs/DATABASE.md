@@ -63,7 +63,7 @@ erDiagram
 | users | id, email (citext), username (citext), password_hash null (OAuth-only), status `PENDING_VERIFICATION/ACTIVE/DISABLED/DELETED`, token_version int, email_verified_at, last_active_at, deleted_at | unique(email) where deleted_at null; unique(username) |
 | user_profiles | user_id PK/FK, full_name, avatar_attachment_id, timezone, theme | |
 | user_sessions | id, user_id, user_agent, ip_hash, remember_me, created_at, last_seen_at, revoked_at | idx(user_id) where revoked_at null |
-| refresh_tokens | id, session_id, family_id, token_hash, expires_at, rotated_at, revoked_at | unique(token_hash); idx(family_id) |
+| refresh_tokens | id, session_id, family_id, token_hash, expires_at, rotated_at, revoked_at, successor_sealed, rotation_csrf_hash (V7) | unique(token_hash); idx(family_id); partial idx(rotated_at) where successor_sealed is not null. `successor_sealed` (AES-GCM) lives only for the refresh retry window (ARCHITECTURE §refresh) |
 | email_verification_tokens / password_reset_tokens | id, user_id, token_hash, new_email (verify only), expires_at, used_at | unique(token_hash) |
 | oauth_identities | id, user_id, provider, provider_subject | unique(provider, provider_subject) |
 

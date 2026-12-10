@@ -48,6 +48,16 @@ public class AuthCookies {
         return null;
     }
 
+    /** The {@code ss_csrf} cookie value (on refresh/logout already checked against the header). */
+    public String readCsrf(HttpServletRequest request) {
+        Cookie[] cookies = request.getCookies();
+        if (cookies == null) return null;
+        for (Cookie c : cookies) {
+            if (CsrfProtectionFilter.COOKIE.equals(c.getName()) && !c.getValue().isBlank()) return c.getValue();
+        }
+        return null;
+    }
+
     private ResponseCookie cookie(String name, String value, String path, boolean httpOnly, Duration maxAge) {
         ResponseCookie.ResponseCookieBuilder b = ResponseCookie.from(name, value)
                 .path(path)

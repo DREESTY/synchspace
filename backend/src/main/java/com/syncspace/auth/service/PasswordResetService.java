@@ -94,7 +94,7 @@ public class PasswordResetService {
         int revoked = 0;
         for (UserSession s : sessions.findActiveByUserId(user.getId())) {
             s.revoke(now, "PASSWORD_RESET");
-            refreshTokens.revokeBySession(s.getId(), now);
+            refreshTokens.revokeBySession(s.getId(), now); refreshTokens.clearSealedInSession(s.getId());
             revoked++;
         }
         mailer.sendNotice(AuthEvents.EMAIL_PASSWORD_CHANGED, user.getId(), user.getEmail(), summaries.displayName(user));

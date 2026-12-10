@@ -23,7 +23,7 @@ import { Select } from '@/components/ui/select';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { Alert } from '@/components/ui/alert';
-import type { InvitableRole, Member, Role } from '@/lib/api/types';
+import type { InvitableRole, Member, Role, WorkspaceList } from '@/lib/api/types';
 import { cn } from '@/lib/cn';
 import { useDebounced } from '@/lib/use-debounced';
 import { memberApi, type MemberSort } from '@/lib/workspaces/api';
@@ -64,6 +64,16 @@ export function useLeaveWorkspace() {
     onSuccess: () => {
       toast({ title: `You left ${ws.name}` });
       qc.removeQueries({ queryKey: keys.workspace(ws.slug) });
+      // Drop it from the cached list before going home: /app reopens the last-used workspace
+      // from that list, and would otherwise send the user straight back into this one.
+      qc.setQueryData<WorkspaceList>(keys.workspaces, (old) => {
+        if (!old) return old;
+        const { lastWorkspaceId, ...rest } = old;
+        const items = old.items.filter((w) => w.id !== ws.id);
+        return lastWorkspaceId && lastWorkspaceId !== ws.id
+          ? { ...rest, items, lastWorkspaceId }
+          : { ...rest, items };
+      });
       void qc.invalidateQueries({ queryKey: keys.workspaces });
       router.replace('/app');
     },

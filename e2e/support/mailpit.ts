@@ -37,8 +37,11 @@ export async function waitForEmail(
   return { subject: msg.Subject, text: msg.Text };
 }
 
-/** The link in an auth email (token in the #fragment). */
-export function linkFrom(text: string, path: '/verify-email' | '/reset-password'): string {
+/** The link in an auth or invitation email (token in the #fragment). */
+export function linkFrom(
+  text: string,
+  path: '/verify-email' | '/reset-password' | '/invite',
+): string {
   const m = text.match(new RegExp(String.raw`https?://\S+${path}#token=[A-Za-z0-9_-]+`));
   if (!m) throw new Error(`No ${path} link in email:\n${text}`);
   return m[0];

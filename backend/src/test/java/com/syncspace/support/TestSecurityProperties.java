@@ -18,7 +18,7 @@ public final class TestSecurityProperties {
                 "test-payload-key",
                 new SecurityProperties.Jwt("https://issuer.test", "syncspace", Duration.ofMinutes(15), null, "",
                         true, List.of()),
-                new SecurityProperties.Session(Duration.ofDays(30), Duration.ofDays(1)),
+                new SecurityProperties.Session(Duration.ofDays(30), Duration.ofDays(1), Duration.ofSeconds(30)),
                 new SecurityProperties.Cookies(true, "Lax"),
                 new SecurityProperties.Tokens(Duration.ofHours(24), Duration.ofMinutes(30)),
                 Map.of("test", new SecurityProperties.RateLimit(3, Duration.ofMinutes(1))));

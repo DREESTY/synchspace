@@ -135,6 +135,33 @@ describe('refreshSession', () => {
     await expect(tab.refreshSession()).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
   });
 
+  it('retries a refresh whose response was lost, with the same cookies', async () => {
+    let n = 0;
+    const calls = mockFetch(() => {
+      n++;
+      return n === 1 ? Promise.reject(new TypeError('Failed to fetch')) : json(200, auth('at-2'));
+    });
+    const tab = await openTab();
+    await expect(tab.refreshSession()).resolves.toMatchObject({ accessToken: 'at-2' });
+    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => header(c, 'X-CSRF-Token'))).toEqual(['csrf-1', 'csrf-1']);
+  });
+
+  it('retries gateway errors but not client errors', async () => {
+    let n = 0;
+    const calls = mockFetch(() =>
+      ++n < 3 ? problem(502, 'BAD_GATEWAY') : json(200, auth('at-3')),
+    );
+    let tab = await openTab();
+    await expect(tab.refreshSession()).resolves.toMatchObject({ accessToken: 'at-3' });
+    expect(calls).toHaveLength(3);
+
+    const once = mockFetch(() => problem(401, 'INVALID_REFRESH_TOKEN'));
+    tab = await openTab();
+    await expect(tab.refreshSession()).resolves.toBeNull();
+    expect(once).toHaveLength(1);
+  });
+
   it('logout calls the API with CSRF, clears memory and notifies other tabs', async () => {
     const calls = mockFetch(() => new Response(null, { status: 204 }));
     const tab = await openTab();

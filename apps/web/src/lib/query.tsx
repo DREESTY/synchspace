@@ -28,13 +28,20 @@ export function QueryProvider({ children, client }: { children: ReactNode; clien
   const [qc] = useState(() => client ?? makeQueryClient());
   const { user, status } = useAuth();
   const userId = status === 'authenticated' ? (user?.id ?? null) : null;
-  // `undefined` until the session is first resolved; restoring it on load is not a user change.
-  const previous = useRef<string | null | undefined>(undefined);
+  // The last signed-in user; `null` until someone has been. Restoring a session (or recovering
+  // from a failed restore) and a first sign-in are not user changes.
+  const previous = useRef<string | null>(null);
   useEffect(() => {
-    if (status === 'loading') return;
-    // Sign-out or another account: drop the previous user's data.
-    if (previous.current !== undefined && previous.current !== userId) qc.clear();
-    previous.current = userId;
+    if (status === 'loading' || status === 'error') return;
+    // Sign-out or another account: drop the previous user's data. `resetQueries` empties every
+    // query but keeps mounted ones subscribed (they refetch for the new user); `clear()` would
+    // strand them in a pending state.
+    if (previous.current !== null && previous.current !== userId) {
+      qc.getMutationCache().clear();
+      void qc.resetQueries();
+    }
+    if (userId !== null) previous.current = userId;
+    else if (status === 'anonymous') previous.current = null;
   }, [status, userId, qc]);
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }

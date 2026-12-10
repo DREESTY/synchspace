@@ -6,6 +6,7 @@ import com.syncspace.common.id.Ids;
 import com.syncspace.common.security.AccessTokenService;
 import com.syncspace.common.security.AccessTokenService.IssuedAccessToken;
 import com.syncspace.common.security.SecureTokens;
+import com.syncspace.common.security.SecretBox;
 import com.syncspace.common.security.SecurityProperties;
 import com.syncspace.user.domain.User;
 import com.syncspace.user.domain.UserSession;
@@ -28,14 +29,16 @@ public class SessionIssuer {
     private final RefreshTokenRepository refreshTokens;
     private final AccessTokenService accessTokens;
     private final SecurityProperties props;
+    private final SecretBox box;
     private final Clock clock;
 
     public SessionIssuer(UserSessionRepository sessions, RefreshTokenRepository refreshTokens,
-            AccessTokenService accessTokens, SecurityProperties props, Clock clock) {
+            AccessTokenService accessTokens, SecurityProperties props, SecretBox box, Clock clock) {
         this.sessions = sessions;
         this.refreshTokens = refreshTokens;
         this.accessTokens = accessTokens;
         this.props = props;
+        this.box = box;
         this.clock = clock;
     }
 
@@ -50,16 +53,32 @@ public class SessionIssuer {
                 session.getId());
     }
 
-    /** Rotates {@code current} (already locked by the caller) to a successor in the same family. */
+    /**
+     * Rotates {@code current} (already locked by the caller) to a successor in the same family.
+     * With a retry window and the rotating request's CSRF hash, the successor is kept sealed on
+     * {@code current} so that a retry of this same request can receive it again.
+     */
     @Transactional(propagation = Propagation.MANDATORY)
-    public Issued rotate(RefreshToken current, UserSession session, User user, RequestContext ctx) {
+    public Issued rotate(RefreshToken current, UserSession session, User user, RequestContext ctx, byte[] csrfHash) {
         Instant now = clock.instant();
         String raw = SecureTokens.newToken();
         RefreshToken next = refreshTokens.save(RefreshToken.issue(session.getId(), current.getFamilyId(),
                 SecureTokens.sha256(raw), now.plus(ttl(session.isRememberMe())), now));
-        current.markRotated(next.getId(), now);
+        boolean retryable = csrfHash != null && props.session().refreshRetryWindow().isPositive();
+        current.markRotated(next.getId(), now, retryable ? box.seal(raw) : null, retryable ? csrfHash : null);
         session.touch(now, ctx.ipHash());
         return new Issued(accessTokens.issue(user.getId(), session.getId(), user.getTokenVersion()), raw,
+                session.isRememberMe(), session.getId());
+    }
+
+    /**
+     * Re-delivers an existing, unused successor (a retry inside the window): a new access token
+     * and the same refresh token. No token is created, so the family never branches.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Issued redeliver(String successorRaw, UserSession session, User user, RequestContext ctx) {
+        session.touch(clock.instant(), ctx.ipHash());
+        return new Issued(accessTokens.issue(user.getId(), session.getId(), user.getTokenVersion()), successorRaw,
                 session.isRememberMe(), session.getId());
     }
 

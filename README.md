@@ -86,6 +86,28 @@ cd e2e; pnpm exec playwright install chromium   # first time only
 pnpm test:e2e
 ```
 
-Emails are read from Mailpit's API. The run clears rate-limit counters in the local Redis first.
+The suite runs against the real stack (Postgres, Redis, Mailpit, MinIO, backend, `next start`),
+one worker, no retries. Each test creates its own verified accounts and workspaces through the
+public API (`e2e/support/api.ts`, `fixtures.ts`), reads emails (verification, invitations) from
+Mailpit's API, and drives the behaviour under test in the browser. Rate-limit counters in the local
+Redis are cleared before each test. Direct SQL (`support/services.ts`) is used only to age state
+the product can't reach quickly: an expired invitation or session.
+
+| Spec | Covers |
+|---|---|
+| `scenario-a` | register, verify, sign in, stay signed in, protected pages |
+| `sessions`, `password-reset`, `refresh-resilience` | tabs, device revocation, password change/reset, lost or cancelled refresh responses, concurrent refreshes |
+| `workspaces` | create, switch, delete (name + password), restore, rename with version conflict |
+| `invitations` | invite from the UI, sign in from the email link and accept, decline (home and link), expired, revoked, wrong account, invalid link |
+| `members` | role changes and their effect, admin escalation attempts, removal, leaving, ownership transfer |
+| `audit` | paging, sort, category/action/person filters, details, access by role, refused attempts recorded |
+| `access` | signed-out deep links, open-redirect guard, cross-workspace access, malformed ids, API error recovery, session expiry |
+| `responsive` | desktop 1280, tablet 768, mobile 375: navigation (sidebar or drawer), no sideways scrolling, dialogs fit |
+| `rate-limit` | spoofed `X-Forwarded-For` does not escape per-IP limits |
+
+On failure, `e2e/test-results/` holds a trace, a screenshot and the docker service logs for each
+failed test (`pnpm exec playwright show-trace <trace.zip>`), and `e2e/logs/backend.log` holds the
+backend log when Playwright started the backend. CI uploads both, plus the HTML report, as
+`e2e-failure-artifacts`. Don't run `next dev` while running e2e: it overwrites the production build in `.next`.
 
 Regenerate API types while the backend is running: `pnpm --filter @syncspace/api-types generate`.

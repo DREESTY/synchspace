@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../support/fixtures';
 
 /**
  * Regression: per-IP limits must not be bypassable by sending a different X-Forwarded-For on

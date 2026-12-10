@@ -47,7 +47,10 @@ describe('RequireAuth (page reload behaviour)', () => {
     let fail = true;
     mockFetch(() => (fail ? Promise.reject(new TypeError('offline')) : json(200, session)));
     renderWithAuth(<RequireAuth>secret area</RequireAuth>);
-    expect(await screen.findByText("We couldn't reach SyncSpace")).toBeInTheDocument();
+    // after the refresh client's own automatic retries (~1.25 s)
+    expect(
+      await screen.findByText("We couldn't reach SyncSpace", undefined, { timeout: 4000 }),
+    ).toBeInTheDocument();
     expect(router.replace).not.toHaveBeenCalled();
     fail = false;
     await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));

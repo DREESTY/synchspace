@@ -176,7 +176,7 @@ public class AccountService {
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Session not found."));
         Instant now = clock.instant();
         s.revoke(now, "USER_REVOKED");
-        refreshTokens.revokeBySession(s.getId(), now);
+        refreshTokens.revokeBySession(s.getId(), now); refreshTokens.clearSealedInSession(s.getId());
         audit.record(AuditEvent.of(AuthEvents.SESSION_REVOKED, principal.userId(), ctx.ipHash())
                 .on("SESSION", s.getId()));
     }
@@ -195,7 +195,7 @@ public class AccountService {
         for (UserSession s : sessions.findActiveByUserId(principal.userId())) {
             if (s.getId().equals(principal.sessionId())) continue;
             s.revoke(now, reason);
-            refreshTokens.revokeBySession(s.getId(), now);
+            refreshTokens.revokeBySession(s.getId(), now); refreshTokens.clearSealedInSession(s.getId());
             n++;
         }
         return n;

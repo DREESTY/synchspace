@@ -126,6 +126,10 @@ syncspace:
     session:
       remember-me-ttl: P30D
       default-ttl: P1D
+      # A retry of a refresh whose response was lost (same token and CSRF value, successor not
+      # yet used) gets the same successor within this window instead of revoking the session.
+      # 0 disables. See RefreshService.
+      refresh-retry-window: ${REFRESH_RETRY_WINDOW:PT30S}
     cookies:
       secure: ${COOKIE_SECURE:true}
       same-site: Lax

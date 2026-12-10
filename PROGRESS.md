@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 3 M7)_
+_Last updated: 2026-12-10 (Phase 3 M8)_
 
 ## Milestones
 | Phase | Status |
@@ -177,7 +177,7 @@ Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no s
 | M5 Role changes, member removal, ownership transfer (password, workspace version, row locks), notification emails to the affected people | ✅ | `mvnw verify` 214/214 (2026-12-10; 14 new: 12 integration, 2 unit) |
 | M6 Audit history API (filters, keyset paging both directions, V6 indexes), before/after values, metadata redaction, refused-attempt auditing, security hardening (body size cap, prod API docs off, SQL hygiene) | ✅ | `mvnw verify` 256/256 (2026-12-10; 42 new); JS lint, format, typecheck, 74 tests and builds pass; V6 applied to the local DB (170 audit rows kept) |
 | M7 Workspace frontend: shell (sidebar, switcher, breadcrumbs, notifications, theme, mobile drawer), dashboard, creation with image upload, members, invitations, invite acceptance, settings (general, members and invitation policy, security and ownership transfer, danger zone), deleted workspaces, audit history | ✅ | JS tests 147/147 (web 133: 60 existing + 73 new in 12 files; shared 10; collab 4), stable over 2 consecutive runs; format, lint, typecheck and builds pass; backend `mvnw test` 256/256 (no backend changes); every flow exercised in a browser against the real backend with four test accounts (2026-12-10) |
-| M8 Integration + Playwright | ⏳ | |
+| M8 Full-stack integration + Playwright: reusable fixtures, 25 new browser scenarios (workspaces, invitations, members and roles, audit, access and errors, session expiry, responsive, refresh resilience), refresh-token retry window (V7), CI failure artifacts | ✅ | Playwright 32/32 against the real stack (Postgres, Redis, Mailpit, MinIO, backend jar, `next start`); backend `mvnw verify` 264/264 (8 new in `RefreshRetryIntegrationTest`); JS 149/149 (web 135); format, lint, typecheck and builds pass (2026-12-10) |
 | M9 CI, docs, final QA | ⏳ | |
 
 M1 details:
@@ -339,9 +339,57 @@ M7 details:
 | Test | After a server error (taken address, duplicate invitation) focus could not reach the field, which was still disabled | Focus moves once the form is idle (`useFocusWhenIdle`) |
 | Test | Restoring the session on page load cleared the query cache, refetching and remounting the invitation page (a click could be lost) | The cache is cleared only on sign-out or an account change; covered by a test |
 
-**Observed, not changed (Phase 2 behaviour):** a page load aborted while its refresh call is in flight can leave the browser with a rotated-away refresh cookie; the next refresh is then treated as token reuse and the session is revoked (`auth.refresh.reuse_detected`). Seen once while navigating during a slow dev-server compile. A short grace period for the previous refresh token would avoid it.
+**Observed, not changed (Phase 2 behaviour):** a page load aborted while its refresh call is in flight can leave the browser with a rotated-away refresh cookie; the next refresh is then treated as token reuse and the session is revoked (`auth.refresh.reuse_detected`). Seen once while navigating during a slow dev-server compile. → Confirmed and fixed in M8 (below).
 
 **Not covered in the browser:** an expired session mid-use (covered by the existing `RequireAuth` tests) and removing a workspace image from settings (the removal call is the same one creation and replacement use).
+
+M8 details:
+- **E2E architecture** (`e2e/support`):
+  - `fixtures.ts`: an auto fixture that clears rate-limit counters before each test and attaches the docker service logs when a test fails; `newPerson()` gives a fresh verified account with its own API context, i.e. a separate device.
+  - `api.ts`: a bearer client for the real public API (through the same Next proxy as the browser), browser sign-in through the real login endpoint, and builders for workspaces, invitations (token taken from the email in Mailpit) and memberships (invite, then accept as the invitee).
+  - `services.ts`: Redis reset, service logs, and SQL only to age state (an expired invitation or session).
+  - Existing specs moved onto the fixtures. No sleeps: every wait is a Playwright assertion, `expect.poll` or a response wait. One worker, no retries.
+- **Scenarios added (25):** see the README table. They cover workspaces (create, switch, delete with name and password, restore, version conflict), invitations (UI invite, then sign in from the link and accept; decline on home and by link; expired; revoked; wrong account; invalid link; single use), members (role change and its effect, 7 escalation attempts refused, removal with immediate loss of access, leaving, ownership transfer with a wrong password first), audit (25-row paging, sort, 3 filters, details, 403 for editors, 404 for outsiders, invalid cursor, refused attempts recorded), access (signed-out deep link and return, open-redirect guard, 9 cross-workspace routes, 12 malformed or unknown inputs, recovery after a 503, session expiry), responsive layouts at 1280, 768 and 375 px, and refresh resilience (4).
+- **Mocking:** only two places replace a backend response. In refresh resilience, Playwright drops a response *after* the real backend handled it. In the API-recovery test, one members request returns a 503 to exercise the error and retry UI. Everything else is real.
+- **CI:** the e2e job starts Postgres, Redis, Mailpit and MinIO (the backend creates the bucket), and on failure uploads `e2e-failure-artifacts`: the HTML report, per-test traces, screenshots and service logs, the backend log (`LOGGING_FILE_NAME`) and the full compose logs.
+
+**Security investigation: refresh token lost during navigation (M7 observation), confirmed and fixed**
+- **Reproduced** (`refresh-resilience.spec.ts`, real backend): let the refresh reach the backend, then drop the response so the browser keeps its old cookies. Before the fix all 3 scenarios ended the session, and the audit log showed `auth.refresh.reuse_detected`:
+  - a lost response followed by a retry;
+  - a navigation that cancels an in-flight refresh;
+  - 3 uncoordinated simultaneous refreshes with the same cookie.
+- **Root cause:** the server treated *any* second presentation of a rotated token as theft, including the harmless case where it rotated but the client never received the result. Web Locks only help when the client knows a refresh is in flight; they cannot recover a lost response.
+- **Evaluated:**
+  - A plain grace period (accept the previous token for N seconds) was rejected. It would accept a stolen previous token from anywhere, and it mints a new token each time, so the family branches.
+  - **Chosen:** idempotent retry. Only a retry of the *same request* gets the *same* successor. It must present the same token and the same CSRF value (`ss_csrf`, random per browser sign-in, hashed on the rotated row). It must arrive within 30 s (`REFRESH_RETRY_WINDOW`; 0 disables; maximum 2 minutes). The successor must be unused, unrevoked and unexpired, with the session and user active, and the sealed value must decrypt and match the successor's hash. No new token is minted, so a family never has two live tokens. Anything else falls through to the unchanged reuse detection: the family and session are revoked and the event audited.
+- **Replay analysis:**
+  - An attacker needs the rotated token *and* that browser's CSRF value, inside 30 s, and before the real client uses the successor. That is no more than stealing the current token for that window.
+  - Once either party uses the successor, any replay is reuse and revokes the session.
+  - A stolen token presented without the CSRF value is reuse even inside the window (tested).
+  - The successor is stored only as AES-256-GCM (the app payload key, as for outbox tokens) on the rotated row. It is cleared after the window, on every session revocation (logout, password reset or change, device revocation), on reuse detection, and by a minute sweep (`RefreshTokenMaintenance`, ShedLock).
+  - Retries are audited as `auth.refresh.retried`. The refresh rate limit is unchanged.
+- **Client:** `refreshSession` retries twice (after 250 ms and 1 s) on a network error or a 502/503/504, well inside the window. A 401 or 403 is never retried.
+- **Tests:**
+  - `RefreshRetryIntegrationTest` (8 tests): a retry gets the same token and no extra row; replay after the successor was used is reuse; replay after the window is reuse; a stolen token without the CSRF value is reuse; no retry after logout, and the sealed values are cleared; 8 concurrent refreshes all get the same successor; the sealed value is encrypted and swept; reuse clears the family's sealed values.
+  - The existing reuse-detection tests (`SessionLifecycleIntegrationTest`, 13) pass unchanged.
+  - Web: 2 new unit tests. E2E: the 3 reproductions now pass, plus a manual retry after repeated failures.
+
+**Bugs found and fixed during M8:**
+
+| Found by | Bug | Fix |
+|---|---|---|
+| E2E (repro) | Refresh token lost during navigation, a dropped connection or a concurrent refresh revoked the session | Retry window (above) |
+| E2E | After "We couldn't reach SyncSpace" → Try again, the app stayed on "Loading" forever: going from the error state to signed in counted as a user change and cleared the query cache, which stranded mounted queries | The provider ignores `error` status and resets queries (mounted ones refetch) instead of `clear()` |
+| E2E | Leaving a workspace landed on "Workspace not available": `/app` reopened the last-used workspace from the stale cached list | The left workspace is removed from the cached list before going home |
+| E2E | The two-tab sessions spec still clicked a "Sign out" button; since M7 it is a menu item | Selector updated |
+| Unit | `RequireAuth` offline test timed out after the client's new automatic retries | Waits for the retries (behaviour unchanged) |
+
+**Limitations:**
+- E2E runs Chromium only, with one worker.
+- The 30-day workspace purge, invitation expiry *by the sweeper* and the 30 s window are verified in backend integration tests; e2e ages rows instead of waiting.
+- Avatar upload is covered by M7 browser checks and backend tests, not by a Playwright spec.
+- Responsive checks cover layout and navigation, not visual regression.
+- Hash-only `/invite` link changes (`#token=A` → `#token=B` without a reload) keep the first token. A new link opened from an email is a fresh load, so this does not affect users.
 
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
@@ -369,4 +417,4 @@ Phase 1 implementation notes:
 3. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 3 M8: integration and Playwright scenarios for workspaces.
+- Phase 3 M9: CI confirmation on GitHub, docs, final QA and the Phase 3 completion gate (awaiting the go-ahead).
