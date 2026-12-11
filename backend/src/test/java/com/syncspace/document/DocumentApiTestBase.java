@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /** Helpers for document API tests: every call goes through the real HTTP API as a signed-in user. */
-abstract class DocumentApiTestBase extends WorkspaceIntegrationTestBase {
+public abstract class DocumentApiTestBase extends WorkspaceIntegrationTestBase {
 
     protected static String docs(UUID ws) {
         return "/api/v1/workspaces/" + ws + "/documents";

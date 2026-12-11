@@ -11,14 +11,14 @@ import org.springframework.data.redis.listener.ChannelTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 
 /** Subscribes to the real Redis revocation channel and keeps what arrives, as a subscriber would see it. */
-final class RevocationCapture implements AutoCloseable {
+public final class RevocationCapture implements AutoCloseable {
 
     private final RedisMessageListenerContainer container = new RedisMessageListenerContainer();
     private final List<Map<String, Object>> events = new CopyOnWriteArrayList<>();
     private final ObjectMapper mapper = new ObjectMapper();
 
     @SuppressWarnings("unchecked")
-    RevocationCapture(RedisConnectionFactory factory) {
+    public RevocationCapture(RedisConnectionFactory factory) {
         container.setConnectionFactory(factory);
         container.addMessageListener((message, pattern) -> {
             try {
@@ -38,12 +38,12 @@ final class RevocationCapture implements AutoCloseable {
         }
     }
 
-    List<Map<String, Object>> events() {
+    public List<Map<String, Object>> events() {
         return events;
     }
 
     /** Waits briefly for publication (pub/sub is asynchronous) and returns everything received so far. */
-    List<Map<String, Object>> awaitAtLeast(int n) {
+    public List<Map<String, Object>> awaitAtLeast(int n) {
         try {
             for (int i = 0; i < 100 && events.size() < n; i++) Thread.sleep(20);
         } catch (InterruptedException e) {
@@ -52,7 +52,7 @@ final class RevocationCapture implements AutoCloseable {
         return List.copyOf(events);
     }
 
-    void clear() {
+    public void clear() {
         events.clear();
     }
 

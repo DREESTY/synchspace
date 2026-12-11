@@ -1,8 +1,13 @@
 import { z } from 'zod';
 
+/** The development value of the shared service secret; production refuses it. */
+export const DEV_SERVICE_TOKEN = 'dev-only-collab-service-token-change-me';
+
+const int = (def: number) => z.coerce.number().int().positive().default(def);
+
 const Env = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  COLLAB_PORT: z.coerce.number().int().positive().default(1234),
+  COLLAB_PORT: z.coerce.number().int().nonnegative().default(1234),
   COLLAB_HOST: z.string().default('0.0.0.0'),
   // Restricted role: only the collab tables (see docs/DATABASE.md "Database roles").
   COLLAB_DATABASE_URL: z
@@ -10,7 +15,27 @@ const Env = z.object({
     .url()
     .default('postgres://syncspace_collab:syncspace_collab_dev@localhost:5433/syncspace'),
   REDIS_URL: z.string().url().default('redis://localhost:6379'),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+
+  // The backend: JWKS for local token checks, and the private authorization channel.
+  BACKEND_URL: z.string().url().default('http://localhost:8080'),
+  COLLAB_SERVICE_TOKEN: z.string().min(1).default(DEV_SERVICE_TOKEN),
+  JWT_ISSUER: z.string().min(1).default('https://syncspace.local'),
+  JWT_AUDIENCE: z.string().min(1).default('syncspace'),
+  COLLAB_AUTHORIZE_TIMEOUT_MS: int(5_000),
+  // Open connections are re-checked with the backend this often even without a revocation
+  // event: the backstop if Redis loses an event. 0 disables.
+  COLLAB_RECHECK_INTERVAL_MS: z.coerce.number().int().nonnegative().default(60_000),
+
+  // Persistence (docs/ARCHITECTURE.md §4).
+  COLLAB_PERSIST_DEBOUNCE_MS: int(500),
+  COLLAB_PERSIST_MAX_DEBOUNCE_MS: int(2_000),
+  COLLAB_COMPACT_AFTER_UPDATES: int(500),
+  COLLAB_COMPACT_AFTER_BYTES: int(1_048_576),
+
+  // Limits.
+  COLLAB_MAX_UPDATE_BYTES: int(1_048_576),
+  COLLAB_MAX_DOCUMENT_BYTES: int(5_242_880),
 });
 
 export type Config = z.infer<typeof Env>;
@@ -20,5 +45,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!parsed.success) {
     throw new Error(`Invalid collab configuration:\n${z.prettifyError(parsed.error)}`);
   }
-  return parsed.data;
+  const config = parsed.data;
+  if (config.NODE_ENV === 'production') {
+    const token = config.COLLAB_SERVICE_TOKEN;
+    if (token.includes('dev-only') || token.length < 32) {
+      throw new Error(
+        'Invalid collab configuration: COLLAB_SERVICE_TOKEN must be set to a secret of at least 32 characters in production',
+      );
+    }
+  }
+  return config;
 }

@@ -320,6 +320,26 @@ Order follows dependency and value: schema → API → permissions → collabora
 9. **E2E:** none (no UI); covered by collab integration tests.
 10. **Definition of done:** both suites green in CI; ARCHITECTURE §4 updated to match what was built; the collab service is part of Compose and of the Playwright `webServer` list.
 
+**M4 as built (2026-12-11):** as planned (ARCHITECTURE §4a), with these refinements:
+- **Authorize contract.** The request carries `{workspaceId, documentId, accessToken, purpose}`. Because the backend resolves the page *within* the workspace named in the room, a token for workspace A cannot open a page of workspace B.
+  - The answer adds `readOnly` and `tokenExpiresAt`.
+  - `purpose` separates first opens (CONNECT; refusals audited) from re-checks (RECHECK; not audited).
+- **Revocation events.** `SESSION` (logout, a session revoked, refresh-token reuse) and `USER` (password change or reset) are new. Session and token-version changes are now pushed, not only noticed at the next check.
+- **Authorization races** (owner requirement):
+  - Messages wait for an in-flight check, and a closed session refuses everything after it.
+  - An answer that an event may have overtaken is discarded and asked again.
+  - Event and connect checks fail closed; only the periodic sweep fails open.
+
+  Mutation-tested: either guard removed, the race tests fail.
+- **Acknowledgement.** The `persisted` message carries a Yjs *snapshot* (state vector plus delete set), not only the state vector: deletions do not advance the state vector, so it would report a deletion saved before it is.
+- **Failed stores.** They are kept in memory and retried with backoff, without waiting for another edit. A load failure refuses the client instead of serving an empty document.
+- **Re-invited members** (owner decision on the M3 question): a former member invited back with the same account owns their earlier pages again. Their old grants are not restored; access follows only current membership and grants. This is tested in `CollabAuthorizeIntegrationTest`.
+- **Deviations.**
+  - The collab integration suite runs in the e2e CI job, after the backend has applied the schema with Flyway, rather than in a separate `services: postgres` container that would need the schema duplicated.
+  - Compose still holds infrastructure only (Postgres, Redis, Mailpit, MinIO). The backend, web and collab run as processes, as before; their containers come in Phase 11.
+  - The Playwright `webServer` list now starts collab, and `e2e/tests/collab.spec.ts` exercises it against the real backend.
+  - Idle documents are unloaded by Hocuspocus once their last connection closes and the final store has run.
+
 ### M5 — Document tree, trash and sharing UI
 
 1. **Objective:** users can organise and share documents.

@@ -26,6 +26,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * {"scope":"GRANT","workspaceId":"…","documentId":"…","userId":"…"}   one member's grant
  * {"scope":"MEMBER","workspaceId":"…","userId":"…"}             left, removed, role changed
  * {"scope":"WORKSPACE","workspaceId":"…"}                        archived, deleted, purged
+ * {"scope":"SESSION","userId":"…","sessionId":"…"}             logout, session revoked, refresh reuse
+ * {"scope":"USER","userId":"…"}                                 password changed or reset (token version)
  * </pre>
  * REST requests need none of this: every request re-reads membership and grants.
  */
@@ -60,6 +62,20 @@ public class RevocationPublisher {
 
     public void workspace(UUID workspaceId) {
         publish(event("WORKSPACE", workspaceId));
+    }
+
+    /** One session ended: its access tokens stop working at once (SessionJwtAuthenticationConverter). */
+    public void session(UUID userId, UUID sessionId) {
+        Event e = new Event();
+        e.put("scope", "SESSION");
+        publish(e.with("userId", userId.toString()).with("sessionId", sessionId.toString()));
+    }
+
+    /** Every access token of the user stopped working (token version bumped). */
+    public void user(UUID userId) {
+        Event e = new Event();
+        e.put("scope", "USER");
+        publish(e.with("userId", userId.toString()));
     }
 
     private static Event event(String scope, UUID workspaceId) {

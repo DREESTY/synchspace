@@ -5,6 +5,7 @@ import com.syncspace.activity.AuditService.AuditEvent;
 import com.syncspace.auth.domain.RefreshToken;
 import com.syncspace.auth.repository.RefreshTokenRepository;
 import com.syncspace.common.error.ApiException;
+import com.syncspace.common.revocation.RevocationPublisher;
 import com.syncspace.common.security.RateLimiter;
 import com.syncspace.common.security.SecretBox;
 import com.syncspace.common.security.SecureTokens;
@@ -57,10 +58,11 @@ public class RefreshService {
     private final SecretBox box;
     private final SecurityProperties props;
     private final Clock clock;
+    private final RevocationPublisher revocations;
 
     public RefreshService(RefreshTokenRepository tokens, UserSessionRepository sessions, UserRepository users,
             SessionIssuer issuer, RateLimiter limiter, AuditService audit, TransactionTemplate tx, SecretBox box,
-            SecurityProperties props, Clock clock) {
+            SecurityProperties props, Clock clock, RevocationPublisher revocations) {
         this.tokens = tokens;
         this.sessions = sessions;
         this.users = users;
@@ -71,6 +73,7 @@ public class RefreshService {
         this.box = box;
         this.props = props;
         this.clock = clock;
+        this.revocations = revocations;
     }
 
     /**
@@ -95,7 +98,10 @@ public class RefreshService {
                 tokens.clearSealedInFamily(token.getFamilyId());
                 int revoked = tokens.revokeFamily(token.getFamilyId(), now);
                 Optional<UserSession> session = sessions.findById(token.getSessionId());
-                session.ifPresent(se -> se.revoke(now, "REFRESH_TOKEN_REUSE"));
+                session.ifPresent(se -> {
+                    se.revoke(now, "REFRESH_TOKEN_REUSE");
+                    revocations.session(se.getUserId(), se.getId());
+                });
                 audit.record(new AuditEvent(AuthEvents.REFRESH_REUSE_DETECTED,
                         session.map(UserSession::getUserId).orElse(null), "SESSION", token.getSessionId(),
                         ctx.ipHash(), null,
@@ -162,6 +168,7 @@ public class RefreshService {
             sessions.findById(t.getSessionId()).ifPresent(se -> {
                 if (se.isActive()) {
                     se.revoke(now, "LOGOUT");
+                    revocations.session(se.getUserId(), se.getId());
                     audit.record(AuditEvent.of(AuthEvents.LOGOUT, se.getUserId(), ctx.ipHash())
                             .on("SESSION", se.getId()));
                 }

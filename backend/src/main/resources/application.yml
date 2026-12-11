@@ -105,6 +105,10 @@ syncspace:
       max-pending-per-workspace: 200
       resend-cooldown: PT1M
       max-sends: 5
+  collab:
+    # Shared secret of the collab server's private channel (/internal/**, header
+    # X-Collab-Service-Token). Never sent to browsers; the prod profile refuses the dev value.
+    service-token: ${COLLAB_SERVICE_TOKEN:dev-only-collab-service-token-change-me}
   security:
     # Where emailed links point (the Next.js app).
     app-base-url: ${APP_BASE_URL:http://localhost:3000}

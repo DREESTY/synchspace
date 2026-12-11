@@ -1,0 +1,49 @@
+/**
+ * Process counters for `/metrics` (JSON). Ids and counts only: never names, titles or content.
+ */
+export class Metrics {
+  connectionsOpened = 0;
+  connectionsRefused: Record<string, number> = {};
+  connectionsClosed: Record<string, number> = {};
+  revocationEvents = 0;
+  rechecks = 0;
+  persisted = 0;
+  persistFailures = 0;
+  compactions = 0;
+  compactionFailures = 0;
+  private persistMsTotal = 0;
+  lastPersistMs = 0;
+
+  refused(reason: string): void {
+    this.connectionsRefused[reason] = (this.connectionsRefused[reason] ?? 0) + 1;
+  }
+
+  closed(reason: string): void {
+    this.connectionsClosed[reason] = (this.connectionsClosed[reason] ?? 0) + 1;
+  }
+
+  persistedIn(ms: number): void {
+    this.persisted++;
+    this.persistMsTotal += ms;
+    this.lastPersistMs = ms;
+  }
+
+  snapshot(live: { connections: number; documents: number }): Record<string, unknown> {
+    return {
+      ...live,
+      connectionsOpened: this.connectionsOpened,
+      connectionsRefused: { ...this.connectionsRefused },
+      connectionsClosed: { ...this.connectionsClosed },
+      revocationEvents: this.revocationEvents,
+      rechecks: this.rechecks,
+      persisted: this.persisted,
+      persistFailures: this.persistFailures,
+      persistMsAvg: this.persisted
+        ? Math.round((this.persistMsTotal / this.persisted) * 10) / 10
+        : 0,
+      persistMsLast: Math.round(this.lastPersistMs * 10) / 10,
+      compactions: this.compactions,
+      compactionFailures: this.compactionFailures,
+    };
+  }
+}

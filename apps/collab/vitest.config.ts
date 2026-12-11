@@ -10,5 +10,11 @@ export default defineConfig({
       ),
     },
   },
-  test: { include: ['test/**/*.test.ts'] },
+  // Integration tests need Postgres and Redis: vitest.integration.config.ts.
+  test: {
+    include: ['test/**/*.test.ts'],
+    exclude: ['test/integration/**', '**/node_modules/**'],
+    // RSA key generation in the JWT tests is slow under the whole repo's parallel test load.
+    testTimeout: 30_000,
+  },
 });

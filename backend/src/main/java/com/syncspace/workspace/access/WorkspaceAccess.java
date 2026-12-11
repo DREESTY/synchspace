@@ -93,6 +93,20 @@ public class WorkspaceAccess {
         return memberships.findRole(workspaceId, userId);
     }
 
+    /**
+     * The member's context in an active workspace, for callers that carry no security context (the
+     * collab server's authorize call): the same rules as {@link #require}, but empty instead of
+     * throwing. Archived, deleted, purged or unknown workspaces and non-members are all empty.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<AccessContext> activeFor(UUID workspaceId, UUID userId) {
+        if (workspaceId == null || userId == null) return Optional.empty();
+        Optional<Workspace> w = workspaces.findById(workspaceId)
+                .filter(x -> x.getPurgedAt() == null && x.getStatus() == WorkspaceStatus.ACTIVE);
+        if (w.isEmpty()) return Optional.empty();
+        return memberships.findRole(workspaceId, userId).map(role -> new AccessContext(w.get(), role, userId));
+    }
+
     private AccessContext resolve(UUID workspaceId, AuthenticatedUser user, boolean lock, boolean ownerAnyStatus) {
         if (workspaceId == null) throw WorkspaceErrors.notFound();
         Workspace w = (lock ? workspaces.lockById(workspaceId) : workspaces.findById(workspaceId))

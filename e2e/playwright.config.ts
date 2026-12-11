@@ -4,6 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
  * End-to-end tests against the real stack: backend jar + `next start`, with Postgres, Redis,
  * Mailpit and MinIO from infra/docker-compose.yml (start it first). Build first:
  *   backend: ./mvnw -DskipTests package   web: pnpm --filter "@syncspace/web..." build
+ *   collab: pnpm --filter @syncspace/collab build
  * On failure: a trace, screenshot and the docker service logs per test in test-results/, and
  * the backend's log in logs/backend.log (when Playwright started the backend).
  */
@@ -46,6 +47,15 @@ export default defineConfig({
       stderr: 'pipe',
       // Cookies over http://localhost: browsers treat localhost as a secure context.
       env: { SPRING_PROFILES_ACTIVE: 'default', LOGGING_FILE_NAME: 'logs/backend.log' },
+    },
+    {
+      // Collaboration server (build: pnpm --filter @syncspace/collab build). Its JWT checks use the
+      // backend's JWKS and its access checks the backend's private channel (dev service token).
+      command: 'pnpm --dir ../apps/collab start',
+      url: 'http://localhost:1234/health',
+      reuseExistingServer: !CI,
+      timeout: 60_000,
+      env: { BACKEND_URL: 'http://localhost:8080', LOG_LEVEL: 'warn' },
     },
     {
       command: 'pnpm --dir ../apps/web start',

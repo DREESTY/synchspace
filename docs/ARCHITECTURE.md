@@ -338,6 +338,94 @@ sequenceDiagram
 - **Room security:** `onAuthenticate` rejects without a valid JWT + `authorize` result ≠ NONE. VIEW/COMMENT ⇒ `connection.readOnly = true` (server drops their document updates). Permission changes publish `perm-changed` on Redis → affected connections are re-checked/closed.
 - **Document deletion:** soft delete closes rooms; hard purge job after 30 days deletes snapshots/updates/revision blobs.
 
+### 4a. Collaboration server as built (Phase 4 M4)
+
+`apps/collab`: Hocuspocus 4 on Node, one instance (the Redis fan-out between instances comes with scaling, Phase 11). Extensions, in order: **AccessControl** (priority 1000), then **Persistence** (500).
+
+**Rooms.** One room per page, named `ws:{workspaceId}:doc:{documentId}` with canonical lowercase UUIDs. Any other name is refused as `not-found` before anything else is asked.
+
+**Connecting.**
+1. The client sends its access token (the same short-lived RS256 JWT as the API).
+2. The server verifies it locally against the backend's JWKS: RS256 only, `kid` required, issuer, audience, `exp`/`nbf` (30 s leeway), UUID `sub` and `sid`. The JWKS is cached and refetched for an unknown `kid` at most every 10 s.
+   - A bad token is refused without reaching the backend.
+   - If the JWKS cannot be fetched, the server answers `unavailable` (never `unauthenticated` for its own outage).
+3. The server asks the backend over its private channel, `POST /internal/collab/authorize` (§ API "Collaboration server"). The backend:
+   - decodes the token again;
+   - checks the session is live and the token version current, exactly like the API;
+   - checks workspace membership and status;
+   - looks up the page, refusing a trashed one;
+   - applies `DocumentAccessPolicy`.
+
+   It answers `{access, readOnly, tokenExpiresAt}`, or 401 or 404. A refusal is identical for "no such page" and "not yours" (decision C: a workspace admin gets 404 for someone else's private page, and the refusal is audited as `document.action_denied {action: collab.open}`).
+4. VIEW and COMMENT connections are opened read-only: Hocuspocus drops their document updates and answers SyncStatus false. Awareness still flows.
+5. The document is loaded only after authorization succeeds, so a refused client never receives any content, not even an empty state.
+
+The channel is guarded by a separate Spring Security chain (`/internal/**`):
+- It accepts only the shared service token in `X-Collab-Service-Token`, compared on digests.
+- It never accepts user JWTs and has no anonymous access.
+- It is not in the OpenAPI document and is not proxied by the web app (`next.config.ts` rewrites `/api/*` only).
+- Production refuses a missing, development or short (< 32 characters) service token, in both the backend and collab.
+
+**Close reasons.** The server sends a CLOSE message whose reason is one of these strings, then closes the socket with the matching code:
+
+| Reason | Code |
+|---|---|
+| `unauthenticated` | 4401 |
+| `token-expired` | 4401 |
+| `access-revoked` | 4403 |
+| `not-found` | 4404 |
+| `document-deleted` | 4404 |
+| `too-large` | 4413 |
+| `unavailable` | 4503 |
+
+The provider must not reconnect silently after `access-revoked`, `not-found` or `document-deleted`. After `unauthenticated` or `token-expired` it refreshes the token and reconnects.
+
+**Staying authorized.** An open connection is re-checked:
+- on every Redis event on `collab:revocations` that can affect it:
+  - `DOCUMENT`, `GRANT`, `MEMBER`, `WORKSPACE` (M3);
+  - `SESSION {userId, sessionId}` (logout, session revoked, refresh-token reuse);
+  - `USER {userId}` (password changed or reset);
+  - an event it cannot parse re-checks every connection;
+- after the Redis subscription reconnects (events may have been lost) — every connection;
+- every `COLLAB_RECHECK_INTERVAL_MS` (60 s) — every connection, as the backstop when Redis is down;
+- when the client sends a refreshed token (the same user is required; otherwise `unauthenticated`).
+
+A downgrade to VIEW or COMMENT switches the open connection to read-only. An upgrade switches it back. Either way the client is told with a stateless `{"type":"access","access","readOnly"}`. Losing read access closes the connection with `access-revoked`.
+
+Shortly before the token expires (60 s), the server asks the client for a new one. At `exp` it closes the connection with `token-expired`.
+
+**The authorization race.** A user must not write after their access is revoked. Four rules enforce this:
+1. **Messages wait for checks.** Every incoming message waits (`beforeHandleMessage`) for any check of its connection that is in flight. The check starts the moment a revocation event arrives. So an update sent after the event is applied only if the backend still allows it, and a refusal closes the connection and discards everything queued behind it. Closing is not enough on its own, because Hocuspocus would still process messages already queued. A closed session therefore refuses every further message.
+2. **Answers that predate an event are discarded.** If an event arrives while a check is in flight, that answer may predate the revocation. It is discarded and the backend is asked again, also for the CONNECT check. So no connection is admitted on a stale "yes".
+3. **Fail-closed on events and at connect.** An event-driven re-check or a CONNECT check that cannot reach the backend closes the connection (`unavailable`). Only the periodic sweep fails open, so a backend blip does not disconnect everyone; the next sweep or event retries.
+4. **Residual window.** The time between the backend's COMMIT and the Redis delivery of the event (milliseconds) remains. Updates applied in that window were applied by someone who had access when they were applied. If Redis is down, the window is up to one sweep interval.
+
+Mutation-tested: removing rule 1 lets the racing writes through, and removing rule 2 admits the stale connection. The tests fail in both cases (`test/integration/revocation.test.ts`).
+
+**Persistence.** The `Persistence` extension uses its own `DocumentStore` (role `syncspace_collab`, which can touch only `document_snapshots`, `document_updates` and read `documents(id, workspace_id, deleted_at)`).
+
+- **Load.** In one `REPEATABLE READ` read-only transaction: the snapshot, then updates with `seq > last_seq`, in order. If the load fails, the client is refused with `unavailable`. It never gets an empty document that it could then "merge" over the stored one.
+- **Store.**
+  - Every update a client sends is queued in memory as it is applied.
+  - Hocuspocus's debounced store (500 ms, at most 2 s) cuts the queue into a batch and records a Yjs snapshot of the document at that moment. It merges the batch into one update and appends it in its own transaction, holding a **shared** advisory lock (`0x53534443`, `hashtext(docId)`).
+  - Stores of one document run one after another.
+- **Acknowledgement.** Only after COMMIT is a stateless `{"type":"persisted","snapshot","stateVector"}` broadcast to the room. The client marks an update saved when `Y.snapshotContainsUpdate(snapshot, update)` is true. The snapshot is used instead of the state vector alone, because a deletion does not advance the state vector.
+- **A failed store sends no acknowledgement.** The batch goes back to the front of the queue, and the store is retried with backoff (1 s, doubling, at most 30 s) until the database is back, even if nobody edits again.
+- **If the instance stops before that,** the updates it held are lost from the server. The client still holds them as unacknowledged and sends them again on reconnect (Yjs sync), so an acknowledged update is never lost and an unacknowledged one is never reported saved. Both cases are tested with injected database failures.
+- **A purged page.** An append for a purged page fails on the foreign key. The room is then closed with `document-deleted` and nothing is retried.
+- **Compaction.** It runs after a store once the log has more than 500 rows or 1 MB since the snapshot, and on load. In one transaction under the **exclusive** advisory lock:
+  1. read the snapshot and log;
+  2. merge them through a `Y.Doc`, which garbage-collects deleted content;
+  3. upsert the snapshot;
+  4. delete the merged rows.
+
+  A crash rolls the whole thing back. Appends wait for it rather than interleave, so a row inserted during compaction is never deleted unmerged. This is tested with concurrent appends from separate connections.
+- **Limits.** A single update over `COLLAB_MAX_UPDATE_BYTES` (1 MB), or growth past `COLLAB_MAX_DOCUMENT_BYTES` (5 MB), closes the connection with `too-large` before the update is applied.
+
+**Redis down.** Editing and acknowledgements continue, since they need only Postgres. Revocations then take effect at the next periodic re-check. The subscriber reconnects by itself and re-checks every connection when it does.
+
+**Not yet (later milestones).** Presence identity is not stamped by the server (M7). There is one instance with no cross-instance fan-out (Phase 11). Revision snapshots come in Phase 5.
+
 ---
 
 ## 5. Offline-first synchronization

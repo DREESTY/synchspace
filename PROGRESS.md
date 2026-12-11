@@ -405,6 +405,7 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 | M1 Schema + domain: V8 (`documents`, `document_permissions`, `document_snapshots`, `document_updates`, role grants), entities, repositories, `DocumentAccessPolicy`, fractional positions, tree rules | ✅ | `mvnw verify` 299/299 (35 new) (2026-12-11) |
 | M2 Document metadata API and tree: `DocumentService`/`DocumentController` (create with idempotent client ids, children, detail + path, rename/icon, move/reorder, trash/restore/permanent delete, trash list, recent), V9 `document_visits`, purge job, workspace purge cascade, web `lib/documents` | ✅ | `mvnw verify` 338/338 (39 new); JS 159/159 (9 new), lint/format/typecheck clean (2026-12-11); V8 + V9 applied to the local dev database |
 | M3 Sharing: member grants (VIEW/COMMENT/EDIT), visibility, ownership transfer, admin list of private pages, departure cleanup, `RevocationPublisher` (Redis, after commit), web client | ✅ | `mvnw verify` 361/361 (23 new); JS 162/162 (3 new), lint/format/typecheck clean (2026-12-11); no migration |
+| M4 Collaboration server: JWT (JWKS) auth, backend authorize channel (service token), Postgres Yjs persistence with commit acknowledgement, retry and compaction, Redis revocation subscriber (SESSION/USER events new), race guards, size limits, metrics | ✅ | `mvnw verify` 372/372 (11 new); collab integration 36/36 (real Postgres + Redis, injected DB failures) and unit 14/14; JS 173/173 (shared 10, collab 14, web 149; 1 new web test); Playwright e2e 35/35 (3 new, real backend + collab); lint/format/typecheck clean (2026-12-11); no migration |
 
 ### M1 — schema, domain model, access policy
 - **Policy** (`DocumentAccessPolicyTest`, 11 tests): every role × visibility × ownership × grant × trash combination (64 live + 64 trashed + non-members) against a hand-written table. A dedicated test asserts that workspace OWNER/ADMIN get NONE on someone else's private document, live or trashed, while still being able to list, transfer and delete it. Grants never lower access and never give MANAGE.
@@ -488,6 +489,69 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 - **Security finding fixed:** the M1 policy let workspace OWNER/ADMIN transfer someone else's private page to themselves (a read by another route). It is now refused, with policy tests.
 - **API types:** a new DTO named `PersonRef` collided with the existing invitation `PersonRef` schema and replaced it in the OpenAPI output. Caught in the generated-types diff and renamed to `DocumentPersonRef`; the existing schema is unchanged.
 
+### M4 — collaboration server
+- **Backend authorize channel** (`CollabAuthorizeIntegrationTest`, 11 tests):
+  - only the service token opens `/internal/**`, and the path is absent from OpenAPI;
+  - malformed requests are refused;
+  - the 64-combination role × visibility × ownership × grant matrix answers as `DocumentAccessPolicy` says;
+  - OWNER/ADMIN get 404 on someone else's private page (CONNECT refusals audited, RECHECK not);
+  - tampered, expired, wrong-issuer, wrong-audience and foreign-key tokens are 401;
+  - a revoked session, a disabled user or a stale token version is refused at once;
+  - logout, session revocation and password change publish `SESSION`/`USER` events;
+  - trashed, unknown and other-workspace pages are 404; archived and deleted workspaces are refused;
+  - grants and membership changes apply on the next check;
+  - a re-invited member owns their pages again but gets no old grants back.
+- **Collab integration** (`pnpm --filter @syncspace/collab test:integration`, real Postgres and Redis, real backend replaced by a contract-faithful fake with real RS256 keys):
+  - **Persistence** (10):
+    - restart round trip;
+    - the acknowledgement only after COMMIT (commit held);
+    - a database outage: no acknowledgement, retried with backoff, stored and acknowledged on recovery without another edit;
+    - the server stopped while the database is down: the client resends its unacknowledged updates and nothing is lost;
+    - a load failure refuses the client instead of serving an empty document;
+    - compaction, including garbage collection of deletions;
+    - a compaction crash rolls back fully;
+    - appends racing compactions from separate connections lose nothing;
+    - a purge closes the room with `document-deleted`;
+    - Redis down: editing and acknowledgements continue.
+  - **Collaboration** (5):
+    - 5 concurrent writers at one position converge, on the server and in storage;
+    - offline edits merge on reconnect;
+    - VIEW and COMMENT updates are dropped server-side;
+    - the update and document size limits apply.
+  - **Authentication** (11):
+    - EDIT/MANAGE open read-write, VIEW/COMMENT read-only;
+    - 9 kinds of bad token are refused locally, without any backend call;
+    - JWKS rotation and key removal;
+    - unknown-`kid` refetches are rate-limited;
+    - only canonical room names are accepted, and the right page under another workspace's room is refused;
+    - an admin refused on a private page receives no content at all;
+    - a revoked session is refused;
+    - the backend or JWKS being down gives `unavailable`;
+    - token expiry closes with `token-expired`;
+    - a refreshed token keeps the connection;
+    - switching to another user's token closes it.
+  - **Revocation** (10):
+    - a grant revocation closes the connection in under 1 s;
+    - **the race:** writes sent after the event, while the backend is still deciding, are never applied, relayed or stored;
+    - downgrade to read-only and upgrade back without reconnecting;
+    - SESSION/WORKSPACE/USER events are scoped correctly;
+    - trash and purge events close the room;
+    - **an event during the connect check** discards the stale "yes" and refuses;
+    - the periodic re-check closes revoked connections while Redis is down;
+    - a killed subscription re-checks everything on reconnect;
+    - fail-closed on events and fail-open on the sweep when the backend is down;
+    - an unknown event re-checks all connections.
+  - **Mutation check:** without the message gate, the race test sees `AFTER-1 AFTER-2` applied. Without the stale-answer rule, the connect-race test admits the user. Both guards were restored afterwards.
+- **Collab unit** (14): JWT verification (algorithms, `crit`, leeway, claim shapes), the JWKS cache, room names, revocation event parsing and scoping, production refusal of the development service token, and health.
+- **End to end** (`e2e/tests/collab.spec.ts`, real backend, collab and web): see the evidence above. The private page is refused for a member without a grant and for the workspace OWNER/ADMIN. COMMENT is read-only, raising it to EDIT applies live, and revocation closes the connection. Removing a member closes their connection; forged tokens are refused; logout closes and blocks the session. `/internal` is not reachable through the web origin, and the backend refuses it without the service token.
+- **Security notes:**
+  - the service token is never sent to browsers;
+  - no document content appears in logs (only names, sizes and counts);
+  - *residual*: updates applied between the backend's COMMIT of a revocation and the Redis delivery of its event (milliseconds; up to one sweep interval if Redis is down);
+  - presence (awareness) identity is not stamped by the server yet (M7);
+  - updates not yet acknowledged when an instance stops while the database is down are kept only by the clients, which resend them.
+- **Re-invite rule** (owner decision, 2026-12-11): a former member invited back with the same account owns their earlier pages again, but no old grants are restored.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -513,4 +577,4 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 M4 (collaboration foundation: authentication, persistence, revocation subscriber), after the owner approves M3.
+- Phase 4 M5 (document tree, trash and sharing UI), after the owner approves M4.

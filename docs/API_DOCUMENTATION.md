@@ -153,9 +153,9 @@ Same rules as above: a page you can't read is 404 `DOCUMENT_NOT_FOUND`. Sharing 
 
 Audit: `document.access_granted {userId, access}`, `document.access_changed {userId, from, access}`, `document.access_revoked {userId, from}`, `document.visibility_changed {from, to, grantsRemoved}`, `document.owner_transferred {from, to, visibility, previousOwnerAccess?}`; refusals as `document.action_denied`. `member.left` and `member.removed` now also carry `documentGrantsRemoved` and `privateDocumentsKept`.
 
-Revocation: changes that can reduce someone's access publish an event on Redis `collab:revocations` after commit (ARCHITECTURE.md §3), for the collab server (M4).
+Revocation: changes that can reduce someone's access publish an event on Redis `collab:revocations` after commit (ARCHITECTURE.md §3); the collab server re-checks affected connections at once (see Internal API below).
 
-Later milestones: templates (M8); share links moved to Phase 7. Document content is not served by this API: it goes through the collaboration server (M4).
+Later milestones: templates (M8); share links moved to Phase 7. Document content is not served by this API: it goes through the collaboration server (see Collaboration WebSocket protocol).
 
 ## Revisions
 | GET | /documents/{id}/revisions |
@@ -189,20 +189,59 @@ Later milestones: templates (M8); share links moved to Phase 7. Document content
 | POST | /attachments/{id}/confirm · GET /attachments/{id}/download-url · DELETE /attachments/{id} |
 | GET | /workspaces/{ws}/activity · /workspaces/{ws}/audit-logs (OWNER/ADMIN) |
 
-## Internal API (collab ⇄ backend) — not exposed publicly
-Authenticated with `X-Service-Token` (separate secret, constant-time compare) and network-restricted.
-| POST | /internal/collab/authorize {userId, sessionId, documentId} → {permission, workspaceId} |
-| POST | /internal/collab/documents/{id}/indexed {plaintext, title?, lastEditorId, contributors} |
-| POST | /internal/collab/documents/{id}/revisions {kind, revisionId} (metadata after collab wrote blob) |
+## Internal API (collab ⇄ backend) — implemented in Phase 4 M4, not exposed publicly
 
-Backend → collab (internal HTTP on the collab server):
-| POST | /internal/documents/{id}/snapshot-revision {kind, createdBy, description} |
-| POST | /internal/documents/{id}/restore {revisionId, actorId} |
+Its own security chain on `/internal/**`, separate from the public API:
+- **Authentication:** only the shared service token in `X-Collab-Service-Token`, compared on SHA-256 digests in constant time. A missing or wrong token gets 401 `UNAUTHENTICATED`. User JWTs are never accepted here, and there is no anonymous access.
+- **Token configuration:** `COLLAB_SERVICE_TOKEN` (`syncspace.collab.service-token`). Production refuses a missing, development or short (< 32 characters) value.
+- **Visibility:** not in the OpenAPI document, and not proxied by the web app (only `/api/*` is).
 
-## Collaboration WebSocket protocol
-- URL `wss://collab.<host>/` ; Hocuspocus document name = `doc:{documentId}`.
-- Auth: Hocuspocus auth message with the access token (token function re-reads latest token on reconnect).
-- Stateless messages server → client (JSON, typed in `packages/shared`):
-  - `{type:"persisted", stateVector: base64}`
-  - `{type:"comments-changed"}` · `{type:"permission-changed", permission}` · `{type:"revision-created", revisionId}` · `{type:"restored", revisionId}`
-- Close codes: 4401 unauthenticated, 4403 forbidden/revoked, 4404 not found/deleted.
+| Method | Path | Body → response |
+|---|---|---|
+| POST | /internal/collab/authorize | `{workspaceId, documentId, accessToken, purpose: CONNECT\|RECHECK}` → 200 `{userId, sessionId, workspaceId, documentId, access: VIEW\|COMMENT\|EDIT\|MANAGE, readOnly, tokenExpiresAt}`, `Cache-Control: no-store` |
+
+What the backend checks:
+- The access token is checked exactly as by the API: signature, issuer, audience, expiry, live session, current token version. A failure is 401 `INVALID_ACCESS_TOKEN`.
+- Then: an ACTIVE workspace the user is a member of; the page in that workspace and not trashed; `DocumentAccessPolicy` access of at least VIEW. Anything else is 404 `DOCUMENT_NOT_FOUND`, the same for "missing" and "not yours". So a workspace admin gets 404 for someone else's private page (decision C).
+- A CONNECT refusal by policy is audited as `document.action_denied {action: "collab.open", documentId}`. RECHECK refusals are not audited (they follow a change that was itself audited).
+- `readOnly` is true below EDIT. A malformed body is 400.
+
+Revocation events on Redis `collab:revocations` (JSON, published after commit):
+
+| Scope | Payload | When |
+|---|---|---|
+| `DOCUMENT` | `{workspaceId, documentIds[]}` | trashed, purged |
+| `GRANT` | `{workspaceId, documentId, userId}` | grant changed or removed |
+| `MEMBER` | `{workspaceId, userId}` | role changed, removed, left |
+| `WORKSPACE` | `{workspaceId}` | archived, deleted |
+| `SESSION` | `{userId, sessionId}` | new in M4: logout, a session revoked, refresh-token reuse |
+| `USER` | `{userId}` | new in M4: password changed or reset |
+
+Later (Phase 5 and later): indexing and revision endpoints between collab and backend.
+
+## Collaboration WebSocket protocol (implemented in Phase 4 M4)
+
+- **Connection:** URL `ws://localhost:1234/` in development (`COLLAB_PORT`). Hocuspocus protocol (`@hocuspocus/provider` 4), document name `ws:{workspaceId}:doc:{documentId}` (lowercase UUIDs).
+- **Auth:** the Hocuspocus auth message carries the access token. The token function must return the latest token on every reconnect and when the server asks for one (about 60 s before `exp`). A refreshed token must be for the same user.
+- **Readiness:** the server sends the document only after authorization; wait for the provider's `synced`.
+- **Access levels:** VIEW and COMMENT are read-only. Their document updates are dropped, and SyncStatus answers `false`.
+
+Stateless messages, server → client (JSON):
+- `{type:"persisted", snapshot: base64, stateVector: base64}` — sent after the database COMMIT. Every update `u` with `Y.snapshotContainsUpdate(decodeSnapshot(snapshot), u)` is durable. Show "Saved" only when all local updates are covered; the state vector alone misses deletions.
+- `{type:"access", access, readOnly}` — your access changed while connected. The connection is now read-only, or writable again.
+
+Closing: the server sends a CLOSE message with one of these reason strings, then closes the socket with the matching code:
+
+| Reason | Code | Client should |
+|---|---|---|
+| `unauthenticated` | 4401 | refresh the token and reconnect |
+| `token-expired` | 4401 | refresh the token and reconnect |
+| `access-revoked` | 4403 | stop; do not reconnect |
+| `not-found` | 4404 | stop; the page is missing or not yours |
+| `document-deleted` | 4404 | stop |
+| `too-large` | 4413 | the update or the document is over the limit (1 MB / 5 MB) |
+| `unavailable` | 4503 | the backend or database is unreachable; retry with backoff |
+
+A refusal at connect arrives as an auth PermissionDenied message with the same reason string.
+
+Health: `GET /health` (Postgres and Redis probes) and `GET /metrics` (counters: connections, refusals by reason, stores, failures, compactions, revocation events).
