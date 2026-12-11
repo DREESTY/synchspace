@@ -26,6 +26,11 @@ const Env = z.object({
   // Open connections are re-checked with the backend this often even without a revocation
   // event: the backstop if Redis loses an event. 0 disables.
   COLLAB_RECHECK_INTERVAL_MS: z.coerce.number().int().nonnegative().default(60_000),
+  // A write is applied only if the user's access is known good as of this long ago (ARCHITECTURE
+  // §4a). Must exceed the backend's heartbeat interval (1 s).
+  COLLAB_WRITE_LEASE_MS: z.coerce.number().int().positive().default(3_000),
+  // While the revocation channel is not trusted, re-check every connection this often; 0 disables.
+  COLLAB_DEGRADED_RECHECK_INTERVAL_MS: z.coerce.number().int().nonnegative().default(10_000),
 
   // Persistence (docs/ARCHITECTURE.md §4).
   COLLAB_PERSIST_DEBOUNCE_MS: int(500),

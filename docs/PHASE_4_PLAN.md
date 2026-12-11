@@ -339,6 +339,12 @@ Order follows dependency and value: schema → API → permissions → collabora
   - Compose still holds infrastructure only (Postgres, Redis, Mailpit, MinIO). The backend, web and collab run as processes, as before; their containers come in Phase 11.
   - The Playwright `webServer` list now starts collab, and `e2e/tests/collab.spec.ts` exercises it against the real backend.
   - Idle documents are unloaded by Hocuspocus once their last connection closes and the final store has run.
+- **Security review: Redis outage** (owner request, before approval). Without it, a revoked editor could keep writing, and be acknowledged, for up to 60 s while Redis was down. A half-open connection, or a single failed publish, went unnoticed entirely. Now:
+  - the backend heartbeat carries a failure count;
+  - a write lease (3 s) makes writes fail closed whenever delivery can't be trusted;
+  - readers are re-checked every 10 s (fail-open).
+
+  Trade-off documented in ARCHITECTURE §4a: in that state, writers need the backend. Tested with a cut/blackhole proxy and mutation-checked.
 
 ### M5 — Document tree, trash and sharing UI
 

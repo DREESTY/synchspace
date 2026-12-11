@@ -181,7 +181,8 @@ describe('revocation', () => {
     await waitFor(() => user.syncStatus.filter((x) => !x).length > refusals, 2_000, 'refusal');
     expect(serverText(s, f)).toBe('edit ');
     owner.type('more', 5);
-    await waitFor(() => user.text().endsWith('more'), 2_000, 'still receives');
+    // Merged with its own refused local text, in an order that depends on client ids.
+    await waitFor(() => user.text().includes('more'), 2_000, 'still receives');
 
     // And back: an upgrade is applied the same way.
     backend.setAccess(userOf(user), f.documentId, 'EDIT');

@@ -38,6 +38,7 @@ export async function startCollab(
     COLLAB_PERSIST_DEBOUNCE_MS: '50',
     COLLAB_PERSIST_MAX_DEBOUNCE_MS: '200',
     COLLAB_RECHECK_INTERVAL_MS: '0',
+    COLLAB_DEGRADED_RECHECK_INTERVAL_MS: '0',
     LOG_LEVEL: process.env.COLLAB_TEST_LOG_LEVEL ?? 'silent',
     ...env,
   });

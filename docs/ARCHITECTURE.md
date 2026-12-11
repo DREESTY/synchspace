@@ -398,9 +398,34 @@ Shortly before the token expires (60 s), the server asks the client for a new on
 1. **Messages wait for checks.** Every incoming message waits (`beforeHandleMessage`) for any check of its connection that is in flight. The check starts the moment a revocation event arrives. So an update sent after the event is applied only if the backend still allows it, and a refusal closes the connection and discards everything queued behind it. Closing is not enough on its own, because Hocuspocus would still process messages already queued. A closed session therefore refuses every further message.
 2. **Answers that predate an event are discarded.** If an event arrives while a check is in flight, that answer may predate the revocation. It is discarded and the backend is asked again, also for the CONNECT check. So no connection is admitted on a stale "yes".
 3. **Fail-closed on events and at connect.** An event-driven re-check or a CONNECT check that cannot reach the backend closes the connection (`unavailable`). Only the periodic sweep fails open, so a backend blip does not disconnect everyone; the next sweep or event retries.
-4. **Residual window.** The time between the backend's COMMIT and the Redis delivery of the event (milliseconds) remains. Updates applied in that window were applied by someone who had access when they were applied. If Redis is down, the window is up to one sweep interval.
+4. **Residual window.** The time between the backend's COMMIT and the Redis delivery of the event (milliseconds) remains. When the channel cannot be trusted, the write lease below bounds it.
 
 Mutation-tested: removing rule 1 lets the racing writes through, and removing rule 2 admits the stale connection. The tests fail in both cases (`test/integration/revocation.test.ts`).
+
+**When revocation delivery can't be trusted (write lease).** Pub/sub keeps nothing, so a quiet channel and a broken one look the same. Redis may be down, or the connection half-open (still "ready", delivering nothing), or the backend may have failed to publish one event. Two parts handle this:
+
+- **Heartbeat.** The backend's `RevocationHeartbeat` publishes `{"scope":"HEARTBEAT","instance","failures"}` on the same channel every second, from its own thread. `failures` counts events the instance could not publish.
+  - A heartbeat proves every event published before it was delivered: one connection on each side, in order.
+  - The first heartbeat seen opens a gap. So does a new `instance`, a changed `failures` count, or more than one lease since the previous heartbeat. The subscriber's connection closing opens a gap at once.
+  - After a gap, earlier checks are no longer covered by heartbeats, and every connection is re-checked (fail-open).
+- **Write lease** (`COLLAB_WRITE_LEASE_MS`, 3 s; must exceed the heartbeat interval).
+  - A connection's access is *known good as of* the start of its last successful backend check. While the channel is trusted and no gap has opened since that check, it is known good as of the last heartbeat.
+  - A document write (sync step 2 or update) is applied only if that time is at most one lease ago. Otherwise the write waits for a backend check, which **fails closed**: revoked → `access-revoked`; backend unreachable → `unavailable` (the client keeps the edit unacknowledged and sends it again on reconnect).
+  - Read-only connections and non-write messages (sync step 1, awareness) never wait.
+- **Readers** are not disconnected for an untrusted channel. While it lasts, every connection is re-checked every `COLLAB_DEGRADED_RECHECK_INTERVAL_MS` (10 s, fail-open), instead of every 60 s.
+
+What it guarantees, and what it costs:
+
+| Situation | Writes by a revoked user | Writes by authorized users | Readers |
+|---|---|---|---|
+| Channel healthy | refused from the event's arrival (milliseconds) | no extra backend call | unaffected |
+| Redis down, half-open, or a lost publish | applied at most one lease (3 s) after the revocation; then refused, never stored or acknowledged | one backend check per lease per active writer (about 0.33 req/s each); writes in that period wait one backend round trip | re-checked every 10 s; a revoked reader may keep receiving updates until then |
+| Redis and the backend both down | refused | the write is refused and the connection closed (`unavailable`); nothing is lost (the client resends on reconnect) | stay connected (fail-open) |
+
+- **The trade-off:** while the channel is untrusted, availability for *writers* now depends on the backend being reachable. Before, writes continued without it. Readers keep the old fail-open behaviour.
+- **Persistence and acknowledgement are unchanged:** an update is acknowledged only after COMMIT, and only updates that passed the gate are ever applied.
+- **Tested** with a TCP proxy that cuts or blackholes the Redis connection on cue (`test/integration/redis-outage.test.ts`). Mutation-checked: without the lease gate, the half-open test sees the revoked write applied; without the failure-count rule, the lost-publish test never closes the revoked connections.
+- **Limitation (Phase 11, several backend instances):** heartbeats from one healthy instance would mask a second instance that lost Redis. That needs per-instance heartbeats with a known instance set, or a durable event log.
 
 **Persistence.** The `Persistence` extension uses its own `DocumentStore` (role `syncspace_collab`, which can touch only `document_snapshots`, `document_updates` and read `documents(id, workspace_id, deleted_at)`).
 
@@ -422,7 +447,7 @@ Mutation-tested: removing rule 1 lets the racing writes through, and removing ru
   A crash rolls the whole thing back. Appends wait for it rather than interleave, so a row inserted during compaction is never deleted unmerged. This is tested with concurrent appends from separate connections.
 - **Limits.** A single update over `COLLAB_MAX_UPDATE_BYTES` (1 MB), or growth past `COLLAB_MAX_DOCUMENT_BYTES` (5 MB), closes the connection with `too-large` before the update is applied.
 
-**Redis down.** Editing and acknowledgements continue, since they need only Postgres. Revocations then take effect at the next periodic re-check. The subscriber reconnects by itself and re-checks every connection when it does.
+**Redis down.** Editing and acknowledgements continue, since they need only Postgres, under the write lease above. The subscriber reconnects by itself and re-checks every connection when it does. Shutdown does not wait on a half-open Redis connection (QUIT is given 1 s).
 
 **Not yet (later milestones).** Presence identity is not stamped by the server (M7). There is one instance with no cross-instance fan-out (Phase 11). Revision snapshots come in Phase 5.
 

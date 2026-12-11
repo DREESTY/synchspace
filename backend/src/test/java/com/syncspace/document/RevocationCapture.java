@@ -22,7 +22,10 @@ public final class RevocationCapture implements AutoCloseable {
         container.setConnectionFactory(factory);
         container.addMessageListener((message, pattern) -> {
             try {
-                events.add(mapper.readValue(new String(message.getBody(), StandardCharsets.UTF_8), Map.class));
+                Map<String, Object> event =
+                        mapper.readValue(new String(message.getBody(), StandardCharsets.UTF_8), Map.class);
+                // Heartbeats (every second) are liveness, not events; RevocationHeartbeatTest covers them.
+                if (!"HEARTBEAT".equals(event.get("scope"))) events.add(event);
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }

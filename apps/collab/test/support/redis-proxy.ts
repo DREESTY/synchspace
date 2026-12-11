@@ -1,0 +1,87 @@
+import net from 'node:net';
+
+type Mode = 'open' | 'blackhole' | 'cut';
+
+/**
+ * A TCP proxy between the collab server and Redis, so a test decides exactly when the revocation
+ * channel breaks and how:
+ * - `blackhole()`: connections stay open but nothing passes either way (a half-open connection:
+ *   the client still believes it is subscribed, nothing tells it otherwise);
+ * - `cut()`: every connection is closed and new ones are refused (Redis down);
+ * - `restore()`: traffic flows again (connections that were blackholed are closed first, since
+ *   bytes were dropped mid-stream; the client reconnects and re-subscribes).
+ */
+export class RedisProxy {
+  private server: net.Server | undefined;
+  private mode: Mode = 'open';
+  private readonly pairs = new Set<[net.Socket, net.Socket]>();
+  port = 0;
+
+  constructor(
+    private readonly upstreamHost = '127.0.0.1',
+    private readonly upstreamPort = 6379,
+  ) {}
+
+  get url(): string {
+    return `redis://127.0.0.1:${this.port}`;
+  }
+
+  async start(): Promise<void> {
+    this.server = net.createServer((client) => this.accept(client));
+    await new Promise<void>((resolve) => this.server!.listen(0, '127.0.0.1', resolve));
+    this.port = (this.server.address() as net.AddressInfo).port;
+  }
+
+  private accept(client: net.Socket): void {
+    if (this.mode === 'cut') {
+      client.destroy();
+      return;
+    }
+    const upstream = net.connect(this.upstreamPort, this.upstreamHost);
+    const pair: [net.Socket, net.Socket] = [client, upstream];
+    this.pairs.add(pair);
+    const forward = (to: net.Socket) => (chunk: Buffer) => {
+      if (this.mode === 'open') to.write(chunk);
+    };
+    client.on('data', forward(upstream));
+    upstream.on('data', forward(client));
+    const close = () => {
+      this.pairs.delete(pair);
+      client.destroy();
+      upstream.destroy();
+    };
+    client.on('close', close);
+    upstream.on('close', close);
+    client.on('error', close);
+    upstream.on('error', close);
+  }
+
+  blackhole(): void {
+    this.mode = 'blackhole';
+  }
+
+  cut(): void {
+    this.mode = 'cut';
+    this.dropAll();
+  }
+
+  restore(): void {
+    if (this.mode === 'blackhole') this.dropAll();
+    this.mode = 'open';
+  }
+
+  private dropAll(): void {
+    for (const [a, b] of [...this.pairs]) {
+      a.destroy();
+      b.destroy();
+    }
+    this.pairs.clear();
+  }
+
+  async stop(): Promise<void> {
+    this.dropAll();
+    await new Promise<void>((resolve) =>
+      this.server ? this.server.close(() => resolve()) : resolve(),
+    );
+  }
+}

@@ -66,6 +66,8 @@ export function createCollabApp(config: Config, deps: CollabDeps = {}): CollabAp
     metrics,
     maxUpdateBytes: config.COLLAB_MAX_UPDATE_BYTES,
     recheckIntervalMs: config.COLLAB_RECHECK_INTERVAL_MS,
+    writeLeaseMs: config.COLLAB_WRITE_LEASE_MS,
+    degradedRecheckIntervalMs: config.COLLAB_DEGRADED_RECHECK_INTERVAL_MS,
     ...(deps.tokenRefreshLeadMs !== undefined
       ? { tokenRefreshLeadMs: deps.tokenRefreshLeadMs }
       : {}),
@@ -84,6 +86,7 @@ export function createCollabApp(config: Config, deps: CollabDeps = {}): CollabAp
     logger,
     onEvent: (event) => access.onRevocation(event),
     onResync: () => void access.recheckAll('fail-open'),
+    onLost: () => access.onChannelLost(),
   });
 
   const server = createCollabServer({

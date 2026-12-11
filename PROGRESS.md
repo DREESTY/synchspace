@@ -405,7 +405,7 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 | M1 Schema + domain: V8 (`documents`, `document_permissions`, `document_snapshots`, `document_updates`, role grants), entities, repositories, `DocumentAccessPolicy`, fractional positions, tree rules | ✅ | `mvnw verify` 299/299 (35 new) (2026-12-11) |
 | M2 Document metadata API and tree: `DocumentService`/`DocumentController` (create with idempotent client ids, children, detail + path, rename/icon, move/reorder, trash/restore/permanent delete, trash list, recent), V9 `document_visits`, purge job, workspace purge cascade, web `lib/documents` | ✅ | `mvnw verify` 338/338 (39 new); JS 159/159 (9 new), lint/format/typecheck clean (2026-12-11); V8 + V9 applied to the local dev database |
 | M3 Sharing: member grants (VIEW/COMMENT/EDIT), visibility, ownership transfer, admin list of private pages, departure cleanup, `RevocationPublisher` (Redis, after commit), web client | ✅ | `mvnw verify` 361/361 (23 new); JS 162/162 (3 new), lint/format/typecheck clean (2026-12-11); no migration |
-| M4 Collaboration server: JWT (JWKS) auth, backend authorize channel (service token), Postgres Yjs persistence with commit acknowledgement, retry and compaction, Redis revocation subscriber (SESSION/USER events new), race guards, size limits, metrics | ✅ | `mvnw verify` 372/372 (11 new); collab integration 36/36 (real Postgres + Redis, injected DB failures) and unit 14/14; JS 173/173 (shared 10, collab 14, web 149; 1 new web test); Playwright e2e 35/35 (3 new, real backend + collab); lint/format/typecheck clean (2026-12-11); no migration |
+| M4 Collaboration server: JWT (JWKS) auth, backend authorize channel (service token), Postgres Yjs persistence with commit acknowledgement, retry and compaction, Redis revocation subscriber (SESSION/USER events new), race guards, size limits, metrics | ✅ | `mvnw verify` 374/374 (13 new); collab integration 44/44 (real Postgres + Redis, injected DB and Redis failures) and unit 18/18; JS 177/177 (shared 10, collab 18, web 149; 1 new web test); Playwright e2e 35/35 (3 new, real backend + collab); lint/format/typecheck clean (2026-12-11); no migration |
 
 ### M1 — schema, domain model, access policy
 - **Policy** (`DocumentAccessPolicyTest`, 11 tests): every role × visibility × ownership × grant × trash combination (64 live + 64 trashed + non-members) against a hand-written table. A dedicated test asserts that workspace OWNER/ADMIN get NONE on someone else's private document, live or trashed, while still being able to list, transfer and delete it. Grants never lower access and never give MANAGE.
@@ -551,6 +551,27 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
   - presence (awareness) identity is not stamped by the server yet (M7);
   - updates not yet acknowledged when an instance stops while the database is down are kept only by the clients, which resend them.
 - **Re-invite rule** (owner decision, 2026-12-11): a former member invited back with the same account owns their earlier pages again, but no old grants are restored.
+- **Security review: revocation while Redis is down** (owner request before approval, 2026-12-12).
+  - **What was found.** A revoked editor could keep writing, and be acknowledged, for up to 60 s (the periodic re-check) while Redis was down. A half-open Redis connection, or a single event the backend failed to publish, was never noticed at all.
+  - **What was built.**
+    - The backend publishes a heartbeat every second with a count of failed publishes (`RevocationHeartbeat`).
+    - Collab trusts the channel only while heartbeats arrive with no gap. Writes are applied only within a 3 s *write lease* of known-good access; otherwise they wait for a fail-closed backend check.
+    - Readers are re-checked every 10 s (fail-open) while the channel is untrusted.
+    - Shutdown no longer hangs on a half-open Redis connection.
+  - **Trade-off** (ARCHITECTURE §4a): while the channel is untrusted, writers need the backend: one check per writer per 3 s, and `unavailable` if it is down, without losing the edit.
+  - **Tests.**
+    - `RevocationHeartbeatTest` (2): heartbeats on the real channel; a failed publish is counted.
+    - `redis-outage.test.ts` (8, a TCP proxy cuts or blackholes Redis on cue):
+      - no backend call per write while trusted;
+      - half-open Redis: the revoked write is refused, never stored, never acknowledged;
+      - Redis down: about one check per lease, readers untouched;
+      - Redis and backend down: fails closed and nothing is lost;
+      - a lost publish is caught by the failure count;
+      - a backend restart counts as a gap;
+      - everything is re-checked before trust returns;
+      - the degraded reader sweep.
+    - Unit (4): the write classifier and the heartbeat event.
+    - Mutation-checked: without the lease or the failure-count rule, the tests fail.
 
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.

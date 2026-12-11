@@ -13,6 +13,8 @@ export interface RevocationSubscriberOptions {
   onEvent: (event: RevocationEvent | null) => void;
   /** The subscription was (re)established after a gap: events may have been missed. */
   onResync: () => void;
+  /** The connection closed: events published from now on are lost until it is back. */
+  onLost?: () => void;
 }
 
 /**
@@ -44,6 +46,7 @@ export class RevocationSubscriber {
       }
       this.everReady = true;
     });
+    redis.on('close', () => this.opts.onLost?.());
     redis.on('message', (channel: string, message: string) => {
       if (channel !== REVOCATION_CHANNEL) return;
       const event = parseRevocationEvent(message);
@@ -70,10 +73,19 @@ export class RevocationSubscriber {
       redis.disconnect();
       return;
     }
+    // Nor may it wait on a half-open connection that looks ready: QUIT, then give up after 1 s.
+    let timer: NodeJS.Timeout | undefined;
     try {
-      await redis.quit();
+      await Promise.race([
+        redis.quit(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('quit timed out')), 1_000);
+        }),
+      ]);
     } catch {
       redis.disconnect();
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

@@ -7,6 +7,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -28,8 +29,15 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * {"scope":"WORKSPACE","workspaceId":"…"}                        archived, deleted, purged
  * {"scope":"SESSION","userId":"…","sessionId":"…"}             logout, session revoked, refresh reuse
  * {"scope":"USER","userId":"…"}                                 password changed or reset (token version)
+ * {"scope":"HEARTBEAT","instance":"…","failures":n}             every second (RevocationHeartbeat)
  * </pre>
  * REST requests need none of this: every request re-reads membership and grants.
+ *
+ * <p><b>Lost events are made visible, not hidden.</b> Pub/sub keeps nothing, so a subscriber
+ * cannot tell a quiet channel from a broken one. The heartbeat tells it: it carries this
+ * instance's id and the number of events it failed to publish. A subscriber that stops receiving
+ * heartbeats, or sees the failure count change, knows events may have been lost and stops trusting
+ * the channel until it has re-checked (ARCHITECTURE §4a, "write lease").
  */
 @Component
 public class RevocationPublisher {
@@ -39,6 +47,8 @@ public class RevocationPublisher {
 
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
+    private final String instance = UUID.randomUUID().toString();
+    private final AtomicLong failures = new AtomicLong();
 
     public RevocationPublisher(StringRedisTemplate redis, ObjectMapper mapper) {
         this.redis = redis;
@@ -78,6 +88,27 @@ public class RevocationPublisher {
         publish(e.with("userId", userId.toString()));
     }
 
+    /** Publishes a heartbeat now (RevocationHeartbeat calls this every second). */
+    public void heartbeat() {
+        Event e = new Event();
+        e.put("scope", "HEARTBEAT");
+        e.put("instance", instance);
+        e.put("failures", failures.get());
+        try {
+            redis.convertAndSend(CHANNEL, mapper.writeValueAsString(e));
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException(ex);
+        } catch (RuntimeException ex) {
+            // Subscribers notice the missing heartbeat; nothing else to do here.
+            log.debug("Could not publish revocation heartbeat: {}", ex.getMessage());
+        }
+    }
+
+    /** Events this instance could not publish since it started (carried by every heartbeat). */
+    public long failures() {
+        return failures.get();
+    }
+
     private static Event event(String scope, UUID workspaceId) {
         Event e = new Event();
         e.put("scope", scope);
@@ -109,7 +140,9 @@ public class RevocationPublisher {
         try {
             redis.convertAndSend(CHANNEL, json);
         } catch (RuntimeException e) {
-            // The change is committed either way; a lost event is logged, never retried here.
+            // The change is committed either way. The event is not retried here: the next heartbeat
+            // carries the new failure count, and subscribers re-check everything they hold.
+            failures.incrementAndGet();
             log.warn("Could not publish revocation event {}: {}", json, e.getMessage());
         }
     }

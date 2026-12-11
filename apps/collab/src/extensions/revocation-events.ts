@@ -13,6 +13,13 @@ export const RevocationEvent = z.discriminatedUnion('scope', [
   z.object({ scope: z.literal('WORKSPACE'), workspaceId: id }),
   z.object({ scope: z.literal('SESSION'), userId: id, sessionId: id }),
   z.object({ scope: z.literal('USER'), userId: id }),
+  // Liveness of the channel (backend RevocationHeartbeat, every second): not a revocation. A new
+  // `instance` or a changed `failures` count means events may have been lost.
+  z.object({
+    scope: z.literal('HEARTBEAT'),
+    instance: id,
+    failures: z.number().int().nonnegative(),
+  }),
 ]);
 export type RevocationEvent = z.infer<typeof RevocationEvent>;
 
@@ -38,6 +45,8 @@ export function affects(e: RevocationEvent, s: SessionKeys): boolean {
       return e.userId === s.userId && e.sessionId === s.sessionId;
     case 'USER':
       return e.userId === s.userId;
+    case 'HEARTBEAT':
+      return false;
   }
 }
 

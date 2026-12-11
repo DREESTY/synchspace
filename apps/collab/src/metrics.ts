@@ -6,6 +6,11 @@ export class Metrics {
   connectionsRefused: Record<string, number> = {};
   connectionsClosed: Record<string, number> = {};
   revocationEvents = 0;
+  heartbeats = 0;
+  /** The revocation channel was found untrustworthy (lost, stale, or a lost event reported). */
+  channelGaps = 0;
+  /** Writes that waited for a backend check because the write lease had run out. */
+  leaseChecks = 0;
   rechecks = 0;
   persisted = 0;
   persistFailures = 0;
@@ -35,6 +40,9 @@ export class Metrics {
       connectionsRefused: { ...this.connectionsRefused },
       connectionsClosed: { ...this.connectionsClosed },
       revocationEvents: this.revocationEvents,
+      heartbeats: this.heartbeats,
+      channelGaps: this.channelGaps,
+      leaseChecks: this.leaseChecks,
       rechecks: this.rechecks,
       persisted: this.persisted,
       persistFailures: this.persistFailures,

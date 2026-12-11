@@ -21,6 +21,7 @@ import type { Metrics } from '../metrics.js';
 import { parseRoomName } from '../rooms.js';
 import { CLOSE_CODES, type CloseReason, refusal } from './close-reasons.js';
 import { affects, type RevocationEvent } from './revocation-events.js';
+import { isDocumentWrite } from './wire.js';
 
 export interface AccessControlOptions {
   authorizer: Authorizer;
@@ -34,7 +35,16 @@ export interface AccessControlOptions {
   recheckIntervalMs: number;
   /** Ask the client for a fresh token this long before the current one expires. */
   tokenRefreshLeadMs?: number;
+  /**
+   * A document write is applied only if the user's access is known good as of at most this long
+   * ago; otherwise it waits for a backend check (fail-closed). Must exceed the heartbeat interval.
+   */
+  writeLeaseMs?: number;
+  /** While the revocation channel is not trusted, re-check every connection this often (0: off). */
+  degradedRecheckIntervalMs?: number;
 }
+
+type Heartbeat = Extract<RevocationEvent, { scope: 'HEARTBEAT' }>;
 
 /** One user's authorized connection to one document room, from authentication to disconnect. */
 export class RoomSession {
@@ -52,6 +62,8 @@ export class RoomSession {
   stale = false;
   /** A fail-closed check joined the one in flight. */
   strict = false;
+  /** When the last successful backend check *started*: its answer is good as of then. */
+  verifiedAt = 0;
   timers: NodeJS.Timeout[] = [];
 
   constructor(
@@ -94,6 +106,14 @@ function sessionOf(context: unknown): RoomSession | undefined {
  * - **Backstop:** every connection is re-checked periodically and after Redis reconnects, in case an
  *   event was lost. Those checks fail open if the backend is unreachable (a backend blip must not
  *   close every room); event-driven checks and connects fail closed.
+ * - **Write lease (when events can't be trusted).** A connection's access is *known good as of*
+ *   its last successful check, or as of the last heartbeat while the channel is trusted (any
+ *   revocation published before that heartbeat was delivered: one connection, in order). A
+ *   document write is applied only if that time is at most `writeLeaseMs` ago; otherwise the write
+ *   waits for a backend check, which fails closed. So with Redis down, half-open, or a publish
+ *   lost by the backend (the heartbeat's failure count changes), a revoked user's write is never
+ *   applied later than `writeLeaseMs` after the revocation, and never acknowledged. Readers are not
+ *   disconnected for it; they are re-checked every `degradedRecheckIntervalMs` (fail-open).
  */
 export class AccessControl implements Extension {
   readonly extensionName = 'syncspace-access-control';
@@ -101,6 +121,14 @@ export class AccessControl implements Extension {
 
   private readonly sessions = new Set<RoomSession>();
   private sweep: NodeJS.Timeout | undefined;
+  private ticker: NodeJS.Timeout | undefined;
+  /** Receive time of the last heartbeat that followed an unbroken run of them. */
+  private heartbeatAt = 0;
+  /** Heartbeat coverage counts only for checks that started at or after this (the last gap). */
+  private gapAt = 0;
+  private lastHeartbeat: Heartbeat | undefined;
+  private degradedSweepAt = 0;
+  private warnedDegraded = false;
 
   constructor(private readonly opts: AccessControlOptions) {}
 
@@ -109,11 +137,17 @@ export class AccessControl implements Extension {
       this.sweep = setInterval(() => this.periodic(), this.opts.recheckIntervalMs);
       this.sweep.unref();
     }
+    if ((this.opts.degradedRecheckIntervalMs ?? 0) > 0 && !this.ticker) {
+      this.ticker = setInterval(() => this.degradedTick(), 1_000);
+      this.ticker.unref();
+    }
   }
 
   stop(): void {
     clearInterval(this.sweep);
+    clearInterval(this.ticker);
     this.sweep = undefined;
+    this.ticker = undefined;
     for (const s of this.sessions) this.forget(s);
   }
 
@@ -183,6 +217,18 @@ export class AccessControl implements Extension {
       this.end(s, 'too-large');
       throw refusal('too-large');
     }
+    // Read-only connections' writes are dropped by Hocuspocus anyway: no backend call for them.
+    if (s.readOnly || !isDocumentWrite(data.update)) return;
+    for (let attempt = 0; !this.leaseValid(s); attempt++) {
+      if (attempt === 2) {
+        this.end(s, 'unavailable');
+        break;
+      }
+      this.opts.metrics.leaseChecks++;
+      await this.check(s, 'RECHECK', 'fail-closed');
+      if (s.closed) break;
+    }
+    if (s.closed) throw refusal(s.closed);
   }
 
   async onDisconnect(data: onDisconnectPayload): Promise<void> {
@@ -215,10 +261,54 @@ export class AccessControl implements Extension {
 
   /** A revocation event: re-check every connection it may affect (null: all of them). */
   onRevocation(event: RevocationEvent | null): void {
+    if (event?.scope === 'HEARTBEAT') return this.onHeartbeat(event);
     this.opts.metrics.revocationEvents++;
     for (const s of [...this.sessions]) {
       if (event === null || affects(event, s)) void this.check(s, 'RECHECK', 'fail-closed');
     }
+  }
+
+  /**
+   * A heartbeat proves every event published before it was delivered, unless something says
+   * otherwise: the first one seen, a different backend instance, a changed failure count (the
+   * backend could not publish an event), or a gap longer than the lease since the previous one.
+   * Then no earlier check is covered by heartbeats any more, and everything is re-checked.
+   */
+  onHeartbeat(e: Heartbeat): void {
+    this.opts.metrics.heartbeats++;
+    const now = Date.now();
+    const prev = this.lastHeartbeat;
+    const gap =
+      !prev ||
+      prev.instance !== e.instance ||
+      prev.failures !== e.failures ||
+      now - this.heartbeatAt > this.lease();
+    this.lastHeartbeat = e;
+    if (gap) {
+      this.gapAt = now;
+      this.opts.metrics.channelGaps++;
+      if (prev) {
+        this.opts.logger.warn(
+          { instanceChanged: prev.instance !== e.instance, failures: e.failures },
+          'revocation channel: events may have been lost, re-checking every room',
+        );
+      }
+      this.heartbeatAt = now;
+      void this.recheckAll('fail-open');
+      return;
+    }
+    this.heartbeatAt = now;
+  }
+
+  /** The subscription dropped: heartbeat coverage ends now, before any event can be lost. */
+  onChannelLost(): void {
+    this.gapAt = Date.now();
+    this.opts.metrics.channelGaps++;
+  }
+
+  /** Whether revocation events can currently be relied on (a recent heartbeat, no gap since). */
+  channelTrusted(now = Date.now()): boolean {
+    return this.heartbeatAt >= this.gapAt && now - this.heartbeatAt <= this.lease();
   }
 
   /** Events may have been missed (Redis reconnected): re-check everything. */
@@ -229,6 +319,40 @@ export class AccessControl implements Extension {
   }
 
   // ---- internals -----------------------------------------------------------------------------
+
+  private lease(): number {
+    return this.opts.writeLeaseMs ?? 3_000;
+  }
+
+  /** The time as of which this connection's access is known good. */
+  private knownGoodAt(s: RoomSession): number {
+    if (s.verifiedAt >= this.gapAt && this.heartbeatAt >= this.gapAt) {
+      return Math.max(s.verifiedAt, this.heartbeatAt);
+    }
+    return s.verifiedAt;
+  }
+
+  private leaseValid(s: RoomSession): boolean {
+    return Date.now() - this.knownGoodAt(s) <= this.lease();
+  }
+
+  private degradedTick(): void {
+    const now = Date.now();
+    if (this.channelTrusted(now)) {
+      this.warnedDegraded = false;
+      return;
+    }
+    if (!this.warnedDegraded) {
+      this.warnedDegraded = true;
+      this.opts.logger.warn(
+        'revocation channel not trusted (no recent heartbeat): writes need a fresh backend check',
+      );
+    }
+    if (now - this.degradedSweepAt >= (this.opts.degradedRecheckIntervalMs ?? 0)) {
+      this.degradedSweepAt = now;
+      void this.recheckAll('fail-open');
+    }
+  }
 
   private verifyOptions() {
     return { keys: this.opts.keys, issuer: this.opts.issuer, audience: this.opts.audience };
@@ -251,6 +375,7 @@ export class AccessControl implements Extension {
       let p = purpose;
       do {
         s.stale = false;
+        const started = Date.now();
         let result: AuthorizeResult;
         try {
           result = await this.opts.authorizer.authorize({
@@ -277,6 +402,7 @@ export class AccessControl implements Extension {
         }
         p = 'RECHECK';
         this.apply(s, result);
+        if (!s.closed) s.verifiedAt = started;
       } while (s.stale && !s.closed);
     };
     s.pending = run()

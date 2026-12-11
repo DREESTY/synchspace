@@ -216,6 +216,7 @@ Revocation events on Redis `collab:revocations` (JSON, published after commit):
 | `WORKSPACE` | `{workspaceId}` | archived, deleted |
 | `SESSION` | `{userId, sessionId}` | new in M4: logout, a session revoked, refresh-token reuse |
 | `USER` | `{userId}` | new in M4: password changed or reset |
+| `HEARTBEAT` | `{instance, failures}` | every second (`syncspace.collab.heartbeat-interval`, `COLLAB_HEARTBEAT_INTERVAL`); `failures` counts events this backend instance could not publish. Liveness, not a revocation (ARCHITECTURE §4a, write lease) |
 
 Later (Phase 5 and later): indexing and revision endpoints between collab and backend.
 
@@ -229,6 +230,8 @@ Later (Phase 5 and later): indexing and revision endpoints between collab and ba
 Stateless messages, server → client (JSON):
 - `{type:"persisted", snapshot: base64, stateVector: base64}` — sent after the database COMMIT. Every update `u` with `Y.snapshotContainsUpdate(decodeSnapshot(snapshot), u)` is durable. Show "Saved" only when all local updates are covered; the state vector alone misses deletions.
 - `{type:"access", access, readOnly}` — your access changed while connected. The connection is now read-only, or writable again.
+
+While the server cannot trust revocation delivery, a write may wait one backend round trip before it is applied (the write lease). If the backend is unreachable then, the connection closes with `unavailable`. The edit is not lost: it stays unacknowledged on the client and is sent again on reconnect.
 
 Closing: the server sends a CLOSE message with one of these reason strings, then closes the socket with the matching code:
 

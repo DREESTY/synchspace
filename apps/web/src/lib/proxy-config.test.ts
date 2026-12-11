@@ -11,7 +11,11 @@ describe('Next.js proxy', () => {
     const rewrites = await nextConfig.rewrites!();
     const list = Array.isArray(rewrites)
       ? rewrites
-      : [...rewrites.beforeFiles, ...rewrites.afterFiles, ...rewrites.fallback];
+      : [
+          ...(rewrites.beforeFiles ?? []),
+          ...(rewrites.afterFiles ?? []),
+          ...(rewrites.fallback ?? []),
+        ];
     expect(list.length).toBeGreaterThan(0);
     for (const r of list) {
       expect(r.source.startsWith('/api/')).toBe(true);
