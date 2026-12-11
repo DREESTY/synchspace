@@ -13,7 +13,15 @@ const VIEWPORTS = [
   { name: 'mobile', width: 375, height: 812, drawer: true },
 ] as const;
 
-const PAGES = ['', '/members', '/invitations', '/activity', '/settings', '/settings/danger'];
+const PAGES = [
+  '',
+  '/documents',
+  '/members',
+  '/invitations',
+  '/activity',
+  '/settings',
+  '/settings/danger',
+];
 
 async function noHorizontalOverflow(page: Page) {
   const overflow = await page.evaluate(

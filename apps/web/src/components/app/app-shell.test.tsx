@@ -10,11 +10,14 @@ import { WorkspaceSwitcher } from './workspace-switcher';
 
 const meInvitations = (url: URL) =>
   url.pathname === '/api/v1/me/invitations' ? json(200, { items: [] }) : undefined;
+// The sidebar's page tree (top level): empty here.
+const noPages = (url: URL) =>
+  url.pathname.endsWith('/documents') ? json(200, { items: [] }) : undefined;
 
 function shell(role: Role) {
   nav.pathname = '/w/acme/members';
   nav.routeParams = { slug: 'acme' };
-  mockApi(routes(workspaceRoutes(workspace(role)), meInvitations));
+  mockApi(routes(workspaceRoutes(workspace(role)), meInvitations, noPages));
   return renderApp(
     <AppShell>
       <p>page body</p>
@@ -46,7 +49,10 @@ describe('AppShell navigation', () => {
       'aria-current',
       'page',
     );
-    expect(within(sidebar).getByRole('link', { name: /Documents/ })).toHaveTextContent(/soon/i);
+    // Pages are live now (M5): no "Soon" badge, and the page tree sits under the sections.
+    expect(within(sidebar).getByRole('link', { name: 'Pages' })).not.toHaveTextContent(/soon/i);
+    expect(await within(sidebar).findByText('No pages yet')).toBeInTheDocument();
+    expect(within(sidebar).getByRole('button', { name: 'New page' })).toBeInTheDocument();
   });
 
   it('viewers do not get invitation or audit sections', async () => {

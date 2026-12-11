@@ -373,6 +373,13 @@ Order follows dependency and value: schema → API → permissions → collabora
    - responsive tree in the mobile drawer.
 10. **Definition of done:** all suites green; screenshots of the tree and share dialog in PROGRESS.
 
+**M5 as built (2026-12-12):** as planned, with these notes:
+- The sidebar section is called **Pages** (matching the UI copy); the route stays `/w/[slug]/documents`. A page lives at `/w/[slug]/d/[docId]`.
+- Reordering without a mouse: **Move up/down** in the page's menu, next to **Move to…**.
+- No backend change was needed. One web bug found and fixed: back-to-back moves sent a stale version (see PROGRESS).
+- Phones show only the current breadcrumb (existing shell behaviour); the full path shows from `sm` up.
+- Screenshots in `docs/screenshots/`.
+
 ### M6 — Collaborative editor
 
 1. **Objective:** write and format documents; content persists through the collab server.

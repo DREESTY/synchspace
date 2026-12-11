@@ -406,6 +406,7 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 | M2 Document metadata API and tree: `DocumentService`/`DocumentController` (create with idempotent client ids, children, detail + path, rename/icon, move/reorder, trash/restore/permanent delete, trash list, recent), V9 `document_visits`, purge job, workspace purge cascade, web `lib/documents` | ✅ | `mvnw verify` 338/338 (39 new); JS 159/159 (9 new), lint/format/typecheck clean (2026-12-11); V8 + V9 applied to the local dev database |
 | M3 Sharing: member grants (VIEW/COMMENT/EDIT), visibility, ownership transfer, admin list of private pages, departure cleanup, `RevocationPublisher` (Redis, after commit), web client | ✅ | `mvnw verify` 361/361 (23 new); JS 162/162 (3 new), lint/format/typecheck clean (2026-12-11); no migration |
 | M4 Collaboration server: JWT (JWKS) auth, backend authorize channel (service token), Postgres Yjs persistence with commit acknowledgement, retry and compaction, Redis revocation subscriber (SESSION/USER events new), race guards, size limits, metrics | ✅ | `mvnw verify` 374/374 (13 new); collab integration 44/44 (real Postgres + Redis, injected DB and Redis failures) and unit 18/18; JS 177/177 (shared 10, collab 18, web 149; 1 new web test); Playwright e2e 35/35 (3 new, real backend + collab); lint/format/typecheck clean (2026-12-11); no migration |
+| M5 Document tree, trash and sharing UI: lazy sidebar tree (ARIA tree, keyboard, drag and drop + "Move to…"/Move up/down, optimistic moves with rollback), Pages index, page view with path breadcrumbs, trash, share dialog, admin private-pages list | ✅ | `mvnw verify` 374/374 (no backend change); JS 202/202 (shared 10, collab 18, web 174; 25 new web tests); collab integration 44/44; Playwright e2e 41/41 (6 new documents scenarios, real backend + collab); format/lint/typecheck exit 0, builds OK (2026-12-12); no migration |
 
 ### M1 — schema, domain model, access policy
 - **Policy** (`DocumentAccessPolicyTest`, 11 tests): every role × visibility × ownership × grant × trash combination (64 live + 64 trashed + non-members) against a hand-written table. A dedicated test asserts that workspace OWNER/ADMIN get NONE on someone else's private document, live or trashed, while still being able to list, transfer and delete it. Grants never lower access and never give MANAGE.
@@ -573,6 +574,25 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
     - Unit (4): the write classifier and the heartbeat event.
     - Mutation-checked: without the lease or the failure-count rule, the tests fail.
 
+### M5 — document tree, trash and sharing UI
+- **Sidebar tree** (`components/documents/page-tree.tsx`): one TanStack Query per parent, loaded only when a page is opened; follows the WAI-ARIA tree pattern (`tree`/`treeitem`/`group`, `aria-expanded`, `aria-level`, one tab stop, arrows, Home/End, Enter opens). The way to the open page expands by itself and the page is marked.
+- **Moving.** Drag and drop (onto a page: inside it; its top or bottom edge: before or after it), or the menu: **Move to…** (a destination picker), **Move up/down**. A move shows at once and is undone if the server refuses it, with the API's message.
+- **Actions follow the API's rules** (`lib/documents/tree.ts` mirrors `DocumentAccessPolicy`): viewers can't create; edit actions need EDIT; trash needs the owner or a workspace OWNER/ADMIN; sharing controls only with full access. The API still decides; a refusal is shown as returned.
+- **Pages** (`/w/[slug]/documents`, was a placeholder): recently opened and all top-level pages, New page.
+- **A page** (`/w/[slug]/d/[docId]`): title, visibility, your access, sub-pages, actions; records the visit. Missing and not-yours pages look the same. The editor arrives in M6; nothing here reads content.
+- **Breadcrumbs** show the page's path (ancestors you can see), then its title.
+- **Trash** (`/documents/trash`): restore, delete for good after confirming, days left.
+- **Share dialog**: visibility, people with access (change, remove, effective access a role limits), add a current member (viewers capped at comment), transfer ownership (non-viewers; the owner may keep access).
+- **Private pages** (`/documents/private`, OWNER/ADMIN): title, owner, "left the workspace" and a filter for it, transfer (never to yourself), trash. No link to open: the API would refuse it.
+- **Found and fixed:** a second move started before the first move's refetch landed sent the old version and was refused as a conflict with the user's own first move. The move's result now updates the cached version at once (test, mutation-checked). Also fixed in `applyMove`: undo restored a snapshot taken after the move when the new parent was in the same list.
+- **Tests.** Component (Vitest, real providers, mocked API): tree lazy load, keyboard, optimistic move and rollback, back-to-back moves, role-aware actions, current page; share dialog by access; trash; private list; index; page view; tree model; breadcrumbs. E2E `documents.spec.ts` (6, real stack): nested structure, move, reorder and drag survive a reload; trash cascade and restore; private page hidden then shared VIEW; viewer cannot create; admin sees the title, cannot open it, transfers a departed member's page; the tree in the mobile drawer. `responsive.spec.ts` now covers the Pages index.
+- **Test stability:** the first full run failed one new web test under parallel load (a 1 s Testing Library wait ran out while the dialog loaded); the same cause explains the Phase 3 `members`/`invite-dialog` one-off failures. `src/test/setup.ts` now sets `asyncUtilTimeout` to 5 s; a wrong result still fails. Web suite then green 3/3 runs, and again in the full JS run.
+- **Screenshots:** `docs/screenshots/phase-4-m5-page-tree.png`, `docs/screenshots/phase-4-m5-share-dialog.png` (test data, real stack).
+
+![Page tree](docs/screenshots/phase-4-m5-page-tree.png)
+
+![Share dialog](docs/screenshots/phase-4-m5-share-dialog.png)
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -598,4 +618,4 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 M5 (document tree, trash and sharing UI), after the owner approves M4.
+- Phase 4 M6 (collaborative editor), after the owner approves M5.

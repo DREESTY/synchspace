@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { PageTree } from '@/components/documents/page-tree';
 import type { WorkspaceDetail } from '@/lib/api/types';
 import { cn } from '@/lib/cn';
 import { can } from '@/lib/workspaces/model';
@@ -34,7 +35,7 @@ export function workspaceNav(ws: WorkspaceDetail): NavItem[] {
   const base = `/w/${ws.slug}`;
   return [
     { href: base, label: 'Overview', icon: LayoutDashboard },
-    { href: `${base}/documents`, label: 'Documents', icon: FileText, badge: 'Soon' },
+    { href: `${base}/documents`, label: 'Pages', icon: FileText, prefix: true },
     { href: `${base}/members`, label: 'Members', icon: Users },
     ...(can(ws, 'MANAGE_INVITATIONS')
       ? [{ href: `${base}/invitations`, label: 'Invitations', icon: Mail }]
@@ -102,6 +103,7 @@ export function SidebarContent({
             ))}
           </div>
         )}
+        {workspace && <PageTree ws={workspace} />}
         <div className="space-y-0.5">
           <p className="px-2 pb-1 text-xs font-medium text-muted-foreground">Account</p>
           {ACCOUNT_NAV.map((item) => (

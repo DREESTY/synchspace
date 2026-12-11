@@ -4,6 +4,7 @@ import * as D from '@radix-ui/react-dialog';
 import { Menu as MenuIcon, X } from 'lucide-react';
 import { useParams, usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
+import { useDocument } from '@/lib/documents/hooks';
 import { useWorkspace } from '@/lib/workspaces/hooks';
 import { Breadcrumbs, crumbsFor } from './breadcrumbs';
 import { Notifications } from './notifications';
@@ -29,6 +30,9 @@ function ShellFrame({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const ws = useWorkspace(slug ?? '');
   const workspace = slug && ws.data ? ws.data : undefined;
+  const docId = /^\/w\/[^/]+\/d\/([^/]+)/.exec(pathname)?.[1];
+  // Shared with the page itself (same query), so this costs no extra request.
+  const doc = useDocument(workspace?.id, docId);
   const [drawer, setDrawer] = useState(false);
   useEffect(() => setDrawer(false), [pathname]);
 
@@ -75,7 +79,13 @@ function ShellFrame({ children }: { children: ReactNode }) {
           <MenuIcon className="size-5" aria-hidden="true" />
         </button>
         <div className="min-w-0 flex-1">
-          <Breadcrumbs items={crumbsFor(pathname, workspace?.name)} />
+          <Breadcrumbs
+            items={crumbsFor(
+              pathname,
+              workspace?.name,
+              doc.data ? { path: doc.data.path, title: doc.data.title } : undefined,
+            )}
+          />
         </div>
         <Notifications />
         <ThemeToggle />
