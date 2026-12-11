@@ -274,6 +274,16 @@ Order follows dependency and value: schema → API → permissions → collabora
 9. **E2E:** none (UI in M5).
 10. **Definition of done:** ARCHITECTURE §3 rewritten to match the implementation; `mvnw verify` green.
 
+**M3 as built (2026-12-11):** as planned, with these refinements:
+- **Admin self-transfer blocked (security finding).** The M1 policy let a workspace OWNER/ADMIN transfer someone else's PRIVATE page to themselves, which would have given them read access and broken decision C. `canTransferOwnership` now refuses it; admins can still transfer to another member or delete.
+- **Going PRIVATE keeps only the owner's grants.** Grants last set by someone else, such as an admin while the page was open, are removed, so "private" means the owner and the people the owner chose (`grantsRemoved` in the audit).
+- **Paths.** The admin list lives at `GET /documents/private` under the workspace, not a separate `/admin` path.
+- **Error codes.** `CANNOT_GRANT_SELF`, `CANNOT_GRANT_OWNER`, `INVALID_GRANT`, `GRANT_EXCEEDS_ROLE`, `GRANT_LIMIT_REACHED` (200 per page), `ALREADY_OWNER` and `NEW_OWNER_CANNOT_EDIT` sit alongside `NOT_A_MEMBER`.
+- **Transfer.** It takes an optional `previousOwnerAccess`, so an owner can hand a page on and stay on it.
+- **Departures.** `member.left` / `member.removed` record `documentGrantsRemoved` and `privateDocumentsKept`. Pages are never deleted on departure; someone invited back owns their pages again.
+- **Revocation.** `RevocationPublisher` (planned for M4) was built now for grant, document, member and workspace events. The collab subscriber, and session and token-version events, remain in M4.
+- **Locking.** Sharing changes take the document row lock; refusals are audited as `document.action_denied` (no separate `document.access_denied`).
+
 ### M4 — Collaboration foundation: authentication, persistence, revocation
 
 1. **Objective:** durable, authorised Yjs rooms. Single instance; multi-instance is Phase 5.

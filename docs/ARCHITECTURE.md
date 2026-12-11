@@ -188,13 +188,40 @@ explicit grant (VIEW/COMMENT/EDIT)         → raises the base level, never lowe
 workspace VIEWER                           → capped at COMMENT, whatever the ownership or grant
 ```
 
-**Private documents and workspace admins (decision C, approved 2026-12-11).** A workspace OWNER or ADMIN can **never** read a private document's content by virtue of their role: not through the API, not through the collab server, not through templates, duplicates or attachments. Each of those paths has a test that asserts the refusal. Admins can see that a private document exists (title, owner and dates in an admin list), **transfer** its ownership and **delete** it; both are audited. If the owner explicitly shares the document with an admin, that grant applies like any other. When a member leaves or is removed, their grants disappear with the membership (enforced by a foreign key), and private documents they own stay for an admin to transfer or delete.
+**Private documents and workspace admins (decision C, approved 2026-12-11; enforced since Phase 4 M2–M3).** A workspace OWNER or ADMIN can **never** read a private document's content by virtue of their role. That holds through the API now and through the collab server, templates, duplicates and attachments as those arrive; each path has a test that asserts the refusal. On every read and sharing endpoint, someone else's private page answers 404 with the same body as a page that doesn't exist. What admins can do with private pages:
+- see that they exist, in `GET /documents/private` (title, owner and dates, never content), including pages left behind by former members (`ownerIsMember: false`);
+- **transfer** them to another member who can edit; never to themselves, which would be reading by another route (M3 finding);
+- **trash and delete** them.
 
-**Trash, transfer and grants.**
-- Trash, restore and purge are allowed for whoever has MANAGE (ignoring the trash state), plus OWNER/ADMIN for PRIVATE documents.
-- Ownership can be transferred by the owner, or by a workspace OWNER/ADMIN, to a current member who isn't a VIEWER.
-- Grants can be given only to members, and a workspace VIEWER can be granted at most COMMENT.
-- To restrict a document, make it PRIVATE. Grants only add access.
+All three are audited and return no content. If the owner explicitly shares a page with an admin, that grant applies like any other.
+
+**Sharing (implemented in Phase 4 M3, `DocumentSharingService`).**
+- **Who may share.** Sharing means granting, changing or revoking member access and changing visibility. It is exactly MANAGE (`DocumentAccessPolicy.canShare`): the owner, unless capped as a VIEWER, and workspace OWNER/ADMIN on WORKSPACE pages only. A grantee never re-shares (a grant stops at EDIT), and nobody grants themselves.
+- **Who may be granted.**
+  - Only current members of the page's workspace. The service checks it, and the database enforces it with an FK from the grant to the membership, ON DELETE CASCADE.
+  - Never the page's owner.
+  - A workspace VIEWER at most COMMENT. That cap also applies to pages they own, to grants given while they were an editor, and immediately on demotion.
+- **Restricting.** Grants only add access. To restrict a page, make it PRIVATE. Making a page PRIVATE keeps only the grants its owner gave; grants last set by someone else, such as an admin while the page was open, are removed. Since only managers share, "private" then means the owner plus the people the owner chose.
+- **Ownership transfer.**
+  - The owner, or a workspace OWNER/ADMIN, can hand a page to a current member who isn't a VIEWER, with the page's version. The admin limit above applies to private pages.
+  - The new owner's grant is dropped, since it's superseded by MANAGE.
+  - The previous owner keeps nothing unless `previousOwnerAccess` is given.
+- **Concurrency.** Every sharing change locks the document row (`SELECT … FOR UPDATE`), so changes to one page run one at a time. Tests show that without this lock, a page going private while an admin shares it could keep the admin's grant.
+- **Departures.** When a member leaves or is removed, their grants go with the membership (FK cascade, counted in `member.left` / `member.removed`). Pages they own are kept as they are: private ones stay unreadable and are listed for admins; WORKSPACE ones stay in the tree. If the same person is later invited back, they own their pages again.
+- **Trash.** Trash, restore and purge are allowed for whoever has MANAGE (ignoring the trash state), plus OWNER/ADMIN for PRIVATE documents.
+
+**Revocation.**
+- **REST.** Requests need nothing extra: membership and grants are re-read on every request, so a revocation applies to the very next request, even one with the same access token (tested).
+- **Long-lived connections.** The collab rooms in M4 learn about changes from `RevocationPublisher`. It publishes on Redis `collab:revocations`, after commit only (tested with a rolled-back transaction). Events are re-check hints, not decisions:
+
+  | Scope | Published when |
+  |---|---|
+  | `GRANT` | a grant is given, changed or revoked |
+  | `DOCUMENT` | visibility changes, ownership is transferred, a page is trashed or purged |
+  | `MEMBER` | a member leaves, is removed or changes role, including both sides of a workspace ownership transfer |
+  | `WORKSPACE` | a workspace is archived or deleted |
+
+  Session and token-version events arrive with M4.
 
 **One tree (decision B).** Pages nest inside pages, and a page with children is the folder; there is no separate folders table. Each document is authorized on its own: having access to a parent gives nothing on a child.
 

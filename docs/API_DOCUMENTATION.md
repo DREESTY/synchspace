@@ -103,7 +103,7 @@ Actions recorded so far:
 - **Workspace:** `workspace.created` / `updated` / `settings_changed` / `avatar_changed` / `avatar_removed` / `archived` / `restored` / `deleted` / `purged` / `ownership_transferred`.
 - **Members:** `member.joined` / `left` / `removed` / `role_changed`.
 - **Invitations:** `invitation.created` / `resent` / `revoked` / `accepted` / `rejected` / `expired`.
-- **Pages** (Phase 4): `document.created` / `updated` / `moved` / `trashed` / `restored` / `purged`, and `document.action_denied`; see Documents below. Categories filter by prefix, so `category=document` works.
+- **Pages** (Phase 4): `document.created` / `updated` / `moved` / `trashed` / `restored` / `purged`, `document.access_granted` / `access_changed` / `access_revoked` / `visibility_changed` / `owner_transferred`, and `document.action_denied`; see Documents below. Categories filter by prefix, so `category=document` works.
 - **Refused attempts:** `workspace.permission_denied` (a member lacking a permission), `member.role_change_denied` (with the reason), `member.remove_denied`, `workspace.delete_denied` and `workspace.ownership_transfer_denied` (wrong password). Refused attempts are capped at 60 per user per hour.
 
 ### Request limits
@@ -139,7 +139,23 @@ Trashed pages are purged automatically after 30 days (`document.purged` with `re
 
 Audit (no titles are ever recorded): `document.created {visibility, parentId?}`, `document.updated {fields}`, `document.moved {fromParentId, toParentId}` (reordering among the same siblings is not audited), `document.trashed {count}`, `document.restored {count, toTopLevel}`, `document.purged {count, reason?}`, `document.action_denied {action, documentId?}`.
 
-Later milestones: `GET/PUT/DELETE /documents/{docId}/permissions[/{userId}]` (M3), templates (M8); share links moved to Phase 7. Document content is not served by this API: it goes through the collaboration server (M4).
+### Sharing (implemented in Phase 4 M3)
+Same rules as above: a page you can't read is 404 `DOCUMENT_NOT_FOUND`. Sharing needs MANAGE: the owner (not when capped as a VIEWER), and workspace OWNER/ADMIN on WORKSPACE pages; otherwise 403 `DOCUMENT_FORBIDDEN`, audited.
+
+| Method | Path | Access | Notes |
+|---|---|---|---|
+| GET | /documents/{docId}/access | VIEW | `AccessView`: `{documentId, visibility, owner{id, fullName, username}, ownerIsMember, yourAccess, canShare, canTransfer, grants?, version}`. `grants[]` (`{userId, fullName, username, role, access, effectiveAccess, grantedBy, grantedAt, updatedAt}`) only when `canShare` |
+| PUT | /documents/{docId}/access/{userId} | MANAGE | `{access: VIEW\|COMMENT\|EDIT}` → `AccessView`. Gives or changes a member's access; repeating the same level changes nothing. 400 `INVALID_GRANT`, `CANNOT_GRANT_SELF`, `CANNOT_GRANT_OWNER`, `NOT_A_MEMBER` (also another workspace's members), `GRANT_EXCEEDS_ROLE` (VIEWER above COMMENT); 409 `GRANT_LIMIT_REACHED` (200 per page); 429 (600/h) |
+| DELETE | /documents/{docId}/access/{userId} | MANAGE | → `AccessView`. Idempotent |
+| PATCH | /documents/{docId}/visibility | MANAGE | `{visibility, version}` → `AccessView`. Going PRIVATE removes grants last set by anyone but the owner. 409 `VERSION_CONFLICT` |
+| POST | /documents/{docId}/transfer-owner | owner, or workspace OWNER/ADMIN | `{newOwnerId, version, previousOwnerAccess?}` → `{documentId, ownerId, version}` (never content). The new owner must be a member who isn't a VIEWER (400 `NOT_A_MEMBER`, `NEW_OWNER_CANNOT_EDIT`, `ALREADY_OWNER`). An admin can't take someone else's PRIVATE page for themselves (403). 409 `VERSION_CONFLICT`, `DOCUMENT_IN_TRASH` |
+| GET | /documents/private?formerMembersOnly=&cursor=&limit= | workspace OWNER/ADMIN | Private pages (live): `{items: [{id, title, iconEmoji, owner, ownerIsMember, createdAt, updatedAt, version}], nextCursor}`, newest change first. Metadata only, never content (decision C). `formerMembersOnly=true`: pages whose owner left or was removed |
+
+Audit: `document.access_granted {userId, access}`, `document.access_changed {userId, from, access}`, `document.access_revoked {userId, from}`, `document.visibility_changed {from, to, grantsRemoved}`, `document.owner_transferred {from, to, visibility, previousOwnerAccess?}`; refusals as `document.action_denied`. `member.left` and `member.removed` now also carry `documentGrantsRemoved` and `privateDocumentsKept`.
+
+Revocation: changes that can reduce someone's access publish an event on Redis `collab:revocations` after commit (ARCHITECTURE.md §3), for the collab server (M4).
+
+Later milestones: templates (M8); share links moved to Phase 7. Document content is not served by this API: it goes through the collaboration server (M4).
 
 ## Revisions
 | GET | /documents/{id}/revisions |

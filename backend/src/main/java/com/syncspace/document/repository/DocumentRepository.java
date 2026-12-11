@@ -4,7 +4,9 @@ import com.syncspace.document.domain.Document;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 
 /** Every lookup is scoped by workspace: a document id alone never resolves (IDOR by construction). */
@@ -12,6 +14,14 @@ public interface DocumentRepository extends JpaRepository<Document, UUID> {
 
     @Query("select d from Document d where d.workspaceId = :workspaceId and d.id = :id")
     Optional<Document> findInWorkspace(UUID workspaceId, UUID id);
+
+    /**
+     * The same, holding the row lock until the transaction ends: sharing changes (grants,
+     * visibility, owner) on one document run one at a time and see each other's results.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select d from Document d where d.workspaceId = :workspaceId and d.id = :id")
+    Optional<Document> lockInWorkspace(UUID workspaceId, UUID id);
 
     /**
      * Ancestors of a document, nearest first (excluding the document). Bounded by {@code maxDepth}

@@ -1,6 +1,11 @@
 import { api } from '../api/client';
 import type {
   CreateDocumentInput,
+  DocumentAccessView,
+  DocumentVisibility,
+  GrantableAccess,
+  PrivateDocumentPage,
+  TransferResult,
   DocumentDetail,
   DocumentPage,
   MoveDocumentInput,
@@ -42,4 +47,35 @@ export const documentApi = {
     api<TrashPage>(`${docs(ws)}/trash${qs({ cursor: f.cursor, limit: f.limit })}`),
   recent: (ws: string) => api<RecentList>(`${docs(ws)}/recent`),
   recordVisit: (ws: string, id: string) => api<void>(`${doc(ws, id)}/visits`, { method: 'POST' }),
+
+  // ---- sharing (M3)
+  /** Visibility, owner and your access; `grants` only if you may share. */
+  access: (ws: string, id: string) => api<DocumentAccessView>(`${doc(ws, id)}/access`),
+  grant: (ws: string, id: string, userId: string, access: GrantableAccess) =>
+    api<DocumentAccessView>(`${doc(ws, id)}/access/${encodeURIComponent(userId)}`, {
+      method: 'PUT',
+      body: { access },
+    }),
+  revoke: (ws: string, id: string, userId: string) =>
+    api<DocumentAccessView>(`${doc(ws, id)}/access/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    }),
+  setVisibility: (ws: string, id: string, visibility: DocumentVisibility, version: number) =>
+    api<DocumentAccessView>(`${doc(ws, id)}/visibility`, {
+      method: 'PATCH',
+      body: { visibility, version },
+    }),
+  transferOwner: (
+    ws: string,
+    id: string,
+    body: { newOwnerId: string; version: number; previousOwnerAccess?: GrantableAccess },
+  ) => api<TransferResult>(`${doc(ws, id)}/transfer-owner`, { body }),
+  /** Workspace OWNER/ADMIN only: private pages' metadata, never content. */
+  privateDocuments: (
+    ws: string,
+    f: { formerMembersOnly?: boolean; cursor?: string; limit?: number } = {},
+  ) =>
+    api<PrivateDocumentPage>(
+      `${docs(ws)}/private${qs({ formerMembersOnly: f.formerMembersOnly ? 'true' : undefined, cursor: f.cursor, limit: f.limit })}`,
+    ),
 };

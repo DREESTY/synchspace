@@ -1,6 +1,7 @@
 package com.syncspace.workspace.service;
 
 import com.syncspace.activity.AuditService;
+import com.syncspace.common.revocation.RevocationPublisher;
 import com.syncspace.activity.AuditService.AuditEvent;
 import com.syncspace.auth.service.RequestContext;
 import com.syncspace.common.error.ApiException;
@@ -64,15 +65,17 @@ public class MembershipService {
     private final AuditService audit;
     private final JdbcTemplate jdbc;
     private final java.time.Clock clock;
+    private final RevocationPublisher revocations;
 
     public MembershipService(WorkspaceAccess access, WorkspaceMembershipRepository memberships, UserDirectory users,
-            AuditService audit, JdbcTemplate jdbc, java.time.Clock clock) {
+            AuditService audit, JdbcTemplate jdbc, java.time.Clock clock, RevocationPublisher revocations) {
         this.access = access;
         this.memberships = memberships;
         this.users = users;
         this.audit = audit;
         this.jdbc = jdbc;
         this.clock = clock;
+        this.revocations = revocations;
     }
 
     @Transactional(readOnly = true)
@@ -157,11 +160,13 @@ public class MembershipService {
                     "Transfer ownership to another member before leaving this workspace.");
         }
         WorkspaceMembership m = memberships.lock(workspaceId, a.userId()).orElseThrow(WorkspaceErrors::notFound);
-        memberships.delete(m);
+        DepartureCounts left = DepartureCounts.of(jdbc, workspaceId, a.userId());
+        memberships.delete(m); // the member's document grants go with it (FK cascade)
         memberships.flush();
+        revocations.member(workspaceId, a.userId());
         users.lastWorkspaceId(a.userId()).filter(workspaceId::equals).ifPresent(x -> users.setLastWorkspace(a.userId(), null));
         audit.record(AuditEvent.inWorkspace("member.left", workspaceId, a.userId(), ctx.ipHash())
-                .on("USER", a.userId()).with(Map.of("role", m.getRole().name())));
+                .on("USER", a.userId()).with(left.withRole(m.getRole())));
     }
 
     Map<WorkspaceRole, Long> roleCounts(UUID workspaceId) {

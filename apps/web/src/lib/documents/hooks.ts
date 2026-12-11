@@ -7,7 +7,12 @@ import {
   useQueryClient,
   type QueryClient,
 } from '@tanstack/react-query';
-import type { DocumentDetail, DocumentVisibility } from '../api/types';
+import type {
+  DocumentAccessView,
+  DocumentDetail,
+  DocumentVisibility,
+  GrantableAccess,
+} from '../api/types';
 import { documentApi } from './api';
 
 export const docKeys = {
@@ -18,6 +23,8 @@ export const docKeys = {
   detail: (ws: string, id: string) => ['documents', ws, 'detail', id] as const,
   trash: (ws: string) => ['documents', ws, 'trash'] as const,
   recent: (ws: string) => ['documents', ws, 'recent'] as const,
+  access: (ws: string, id: string) => ['documents', ws, 'access', id] as const,
+  privateList: (ws: string) => ['documents', ws, 'private'] as const,
 };
 
 /**
@@ -157,5 +164,76 @@ export function useRecordVisit(ws: string) {
   return useMutation({
     mutationFn: (id: string) => documentApi.recordVisit(ws, id),
     onSuccess: () => void qc.invalidateQueries({ queryKey: docKeys.recent(ws) }),
+  });
+}
+
+// ---- sharing (M3) ------------------------------------------------------------------------------
+
+export function useDocumentAccess(ws: string | undefined, id: string | undefined) {
+  return useQuery({
+    queryKey: docKeys.access(ws ?? '', id ?? ''),
+    queryFn: () => documentApi.access(ws!, id!),
+    enabled: !!ws && !!id,
+  });
+}
+
+/**
+ * Sharing changes can take a page away from people (or from you, e.g. an admin making a page
+ * private), so every one of them refreshes all of the workspace's document queries.
+ */
+function useSharingAction<V>(ws: string, run: (v: V) => Promise<DocumentAccessView | unknown>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: run,
+    onSettled: () => void qc.invalidateQueries({ queryKey: docKeys.all(ws) }),
+  });
+}
+
+export const useGrantAccess = (ws: string) =>
+  useSharingAction(ws, (v: { id: string; userId: string; access: GrantableAccess }) =>
+    documentApi.grant(ws, v.id, v.userId, v.access),
+  );
+
+export const useRevokeAccess = (ws: string) =>
+  useSharingAction(ws, (v: { id: string; userId: string }) =>
+    documentApi.revoke(ws, v.id, v.userId),
+  );
+
+export const useSetVisibility = (ws: string) =>
+  useSharingAction(ws, (v: { id: string; visibility: DocumentVisibility; version: number }) =>
+    documentApi.setVisibility(ws, v.id, v.visibility, v.version),
+  );
+
+export const useTransferOwner = (ws: string) =>
+  useSharingAction(
+    ws,
+    (v: {
+      id: string;
+      newOwnerId: string;
+      version: number;
+      previousOwnerAccess?: GrantableAccess;
+    }) =>
+      documentApi.transferOwner(ws, v.id, {
+        newOwnerId: v.newOwnerId,
+        version: v.version,
+        ...(v.previousOwnerAccess ? { previousOwnerAccess: v.previousOwnerAccess } : {}),
+      }),
+  );
+
+export function usePrivateDocuments(
+  ws: string | undefined,
+  formerMembersOnly = false,
+  enabled = true,
+) {
+  return useInfiniteQuery({
+    queryKey: [...docKeys.privateList(ws ?? ''), formerMembersOnly],
+    queryFn: ({ pageParam }) =>
+      documentApi.privateDocuments(ws!, {
+        formerMembersOnly,
+        ...(pageParam ? { cursor: pageParam } : {}),
+      }),
+    initialPageParam: '',
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    enabled: !!ws && enabled,
   });
 }

@@ -5,6 +5,7 @@ import com.syncspace.activity.AuditService.AuditEvent;
 import com.syncspace.auth.service.RequestContext;
 import com.syncspace.common.error.ApiException;
 import com.syncspace.common.id.Ids;
+import com.syncspace.common.revocation.RevocationPublisher;
 import com.syncspace.common.security.RateLimiter;
 import com.syncspace.document.access.DocumentAccessPolicy;
 import com.syncspace.document.access.DocumentAccessPolicy.DocumentFacts;
@@ -98,11 +99,13 @@ public class DocumentService {
     private final RateLimiter limiter;
     private final Clock clock;
     private final Duration trashRetention;
+    private final RevocationPublisher revocations;
 
     public DocumentService(WorkspaceAccess access, DocumentRepository documents, DocumentPermissionRepository grants,
             NamedParameterJdbcTemplate sql, EntityManager em, AuditService audit, DeniedActionRecorder denials,
             RateLimiter limiter, Clock clock,
-            @Value("${syncspace.documents.trash-retention:P30D}") Duration trashRetention) {
+            @Value("${syncspace.documents.trash-retention:P30D}") Duration trashRetention,
+            RevocationPublisher revocations) {
         this.access = access;
         this.documents = documents;
         this.grants = grants;
@@ -113,6 +116,7 @@ public class DocumentService {
         this.limiter = limiter;
         this.clock = clock;
         this.trashRetention = trashRetention;
+        this.revocations = revocations;
     }
 
     // ------------------------------------------------------------------------------- create
@@ -324,6 +328,7 @@ public class DocumentService {
                 new MapSqlParameterSource().addValue("now", Timestamp.from(now)).addValue("me", a.userId())
                         .addValue("purge", Timestamp.from(now.plus(trashRetention))).addValue("root", documentId)
                         .addValue("ws", workspaceId).addValue("ids", ids));
+        revocations.documents(workspaceId, ids);
         audit.record(AuditEvent.inWorkspace("document.trashed", workspaceId, a.userId(), ctx.ipHash())
                 .on("DOCUMENT", documentId).with(Map.of("count", n)));
     }
@@ -389,6 +394,7 @@ public class DocumentService {
         int n = sql.update("delete from documents where workspace_id = :ws and id in (:ids) and deleted_at is not null",
                 new MapSqlParameterSource().addValue("ws", workspaceId).addValue("ids", ids));
         if (n != ids.size()) throw DocumentErrors.inTrash(); // a live page below it: never expected, roll back
+        revocations.documents(workspaceId, ids);
         audit.record(AuditEvent.inWorkspace("document.purged", workspaceId, a.userId(), ctx.ipHash())
                 .on("DOCUMENT", documentId).with(Map.of("count", n)));
     }

@@ -156,6 +156,7 @@ syncspace:
       workspace-invite-user: { limit: 30, window: PT1H }
       workspace-transfer-user: { limit: 5, window: PT1H }
       document-create-user: { limit: 600, window: PT1H }
+      document-share-user: { limit: 600, window: PT1H }
       audit-denied-user: { limit: 60, window: PT1H }
       workspace-invite-workspace: { limit: 100, window: P1D }
       invitation-token-ip: { limit: 30, window: PT15M }

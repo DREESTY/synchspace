@@ -233,6 +233,42 @@ class DocumentAccessPolicyTest {
         }
     }
 
+    /** M3 finding: transferring someone else's private page to yourself would be reading it by another route. */
+    @Test
+    void adminsCannotTransferSomeoneElsesPrivatePageToThemselves() {
+        for (WorkspaceRole admin : List.of(OWNER, ADMIN)) {
+            assertThat(DocumentAccessPolicy.canTransferOwnership(admin, ME, doc(false, PRIVATE, false), admin, ME))
+                    .as(admin + " to self, private").isFalse();
+            assertThat(DocumentAccessPolicy.canTransferOwnership(admin, ME, doc(false, WORKSPACE, false), admin, ME))
+                    .as(admin + " to self, workspace page: they manage it already").isTrue();
+            assertThat(DocumentAccessPolicy.canTransferOwnership(admin, ME, doc(false, PRIVATE, false), EDITOR,
+                    UUID.randomUUID())).as(admin + " to another member").isTrue();
+        }
+    }
+
+    /** Sharing (grants and visibility) is exactly MANAGE, for every combination. */
+    @Test
+    void onlyManagersShare() {
+        for (WorkspaceRole r : WorkspaceRole.values()) {
+            for (DocumentVisibility v : DocumentVisibility.values()) {
+                for (boolean mine : new boolean[] {true, false}) {
+                    for (DocumentAccess g : new DocumentAccess[] {null, VIEW, COMMENT, EDIT}) {
+                        boolean expected = EXPECTED.get(key(r, v, mine, g)) == MANAGE;
+                        assertThat(DocumentAccessPolicy.canShare(r, ME, doc(mine, v, false), g))
+                                .as(key(r, v, mine, g)).isEqualTo(expected);
+                        assertThat(DocumentAccessPolicy.canShare(r, ME, doc(mine, v, true), g)).isFalse();
+                    }
+                    assertThat(DocumentAccessPolicy.canShare(null, ME, doc(mine, v, false), EDIT)).isFalse();
+                }
+            }
+        }
+        // Concretely: grantees never share; admins never share a private page; a VIEWER-capped owner can't.
+        assertThat(DocumentAccessPolicy.canShare(EDITOR, ME, doc(false, PRIVATE, false), EDIT)).isFalse();
+        assertThat(DocumentAccessPolicy.canShare(ADMIN, ME, doc(false, PRIVATE, false), EDIT)).isFalse();
+        assertThat(DocumentAccessPolicy.canShare(VIEWER, ME, doc(true, PRIVATE, false), null)).isFalse();
+        assertThat(DocumentAccessPolicy.canShare(EDITOR, ME, doc(true, PRIVATE, false), null)).isTrue();
+    }
+
     @Test
     void privateDocumentListIsForWorkspaceAdminsOnly() {
         for (WorkspaceRole r : ROLES) {

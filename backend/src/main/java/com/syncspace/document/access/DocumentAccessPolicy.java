@@ -74,14 +74,32 @@ public final class DocumentAccessPolicy {
     /**
      * May this user hand the document to a new owner? The owner, and workspace OWNER/ADMIN for any
      * document (never by reading it). The new owner must be a current member who can edit:
-     * not a VIEWER.
+     * not a VIEWER. An admin may not hand someone else's PRIVATE document to <b>themselves</b>:
+     * that would be reading it by another route (decision C). They can give it to another member
+     * or delete it, both audited.
      */
     public static boolean canTransferOwnership(WorkspaceRole role, UUID userId, DocumentFacts doc,
             WorkspaceRole newOwnerRole, UUID newOwnerId) {
         if (role == null || newOwnerRole == null || newOwnerRole == VIEWER) return false;
-        if (newOwnerId.equals(doc.ownerId())) return false;
-        boolean isOwner = userId.equals(doc.ownerId()) && role != VIEWER;
-        return isOwner || isWorkspaceAdmin(role);
+        if (newOwnerId.equals(doc.ownerId()) || !mayTransferOwnership(role, userId, doc)) return false;
+        boolean isOwner = userId.equals(doc.ownerId());
+        return isOwner || doc.visibility() != DocumentVisibility.PRIVATE || !newOwnerId.equals(userId);
+    }
+
+    /** May this user transfer the document at all (to some eligible member)? The owner, unless capped as a VIEWER, and workspace OWNER/ADMIN. */
+    public static boolean mayTransferOwnership(WorkspaceRole role, UUID userId, DocumentFacts doc) {
+        if (role == null) return false;
+        return (userId.equals(doc.ownerId()) && role != VIEWER) || isWorkspaceAdmin(role);
+    }
+
+    /**
+     * May this user share the document, change or revoke grants, and change its visibility? Only
+     * whoever manages it: its owner (not when capped as a VIEWER), and workspace OWNER/ADMIN on
+     * WORKSPACE documents. Never a grantee, whose grant stops at EDIT; never an admin on a PRIVATE
+     * document.
+     */
+    public static boolean canShare(WorkspaceRole role, UUID userId, DocumentFacts doc, DocumentAccess grant) {
+        return access(role, userId, doc, grant).canManage();
     }
 
     /**

@@ -2,6 +2,7 @@ package com.syncspace.document.service;
 
 import com.syncspace.activity.AuditService;
 import com.syncspace.activity.AuditService.AuditEvent;
+import com.syncspace.common.revocation.RevocationPublisher;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -31,12 +32,15 @@ public class DocumentMaintenance {
     private final AuditService audit;
     private final Clock clock;
     private final TransactionTemplate tx;
+    private final RevocationPublisher revocations;
 
-    public DocumentMaintenance(JdbcTemplate jdbc, AuditService audit, Clock clock, PlatformTransactionManager txm) {
+    public DocumentMaintenance(JdbcTemplate jdbc, AuditService audit, Clock clock, PlatformTransactionManager txm,
+            RevocationPublisher revocations) {
         this.jdbc = jdbc;
         this.audit = audit;
         this.clock = clock;
         this.tx = new TransactionTemplate(txm);
+        this.revocations = revocations;
     }
 
     @Scheduled(fixedDelayString = "${syncspace.documents.purge-interval:PT1H}", initialDelayString = "PT2M")
@@ -58,8 +62,11 @@ public class DocumentMaintenance {
             UUID root = (UUID) b.get("trash_root_id");
             try {
                 Integer n = tx.execute(s -> {
-                    int deleted = jdbc.update("delete from documents where workspace_id = ? and trash_root_id = ?"
-                            + " and deleted_at is not null and purge_after <= ?", ws, root, Timestamp.from(now));
+                    List<UUID> ids = jdbc.queryForList("delete from documents where workspace_id = ? and trash_root_id = ?"
+                            + " and deleted_at is not null and purge_after <= ? returning id", UUID.class, ws, root,
+                            Timestamp.from(now));
+                    int deleted = ids.size();
+                    revocations.documents(ws, ids);
                     if (deleted > 0) {
                         audit.record(AuditEvent.inWorkspace("document.purged", ws, null, null).on("DOCUMENT", root)
                                 .with(Map.of("count", deleted, "reason", "retention")));

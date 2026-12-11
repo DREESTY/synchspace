@@ -113,3 +113,21 @@ export type RecentList = { items: RecentItem[] };
 export type CreateDocumentInput = Schemas['CreateDocumentRequest'];
 export type UpdateDocumentInput = Schemas['UpdateDocumentRequest'];
 export type MoveDocumentInput = Schemas['MoveDocumentRequest'];
+
+export type DocumentPersonRef = Strict<Schemas['DocumentPersonRef'], 'fullName' | 'username'>;
+export type GrantableAccess = Exclude<DocumentAccess, 'NONE' | 'MANAGE'>;
+export type DocumentGrant = Omit<
+  Strict<Schemas['GrantView'], 'fullName' | 'username'>,
+  'access'
+> & { access: GrantableAccess };
+/** `grants` is present only for those who may share the page. */
+export type DocumentAccessView = Omit<
+  Strict<Schemas['AccessView'], 'grants'>,
+  'owner' | 'grants'
+> & { owner: DocumentPersonRef; grants?: DocumentGrant[] };
+export type TransferResult = Strict<Schemas['TransferResult']>;
+export type PrivateDocumentItem = Omit<
+  Strict<Schemas['PrivateDocumentItem'], 'iconEmoji'>,
+  'owner'
+> & { owner: DocumentPersonRef };
+export type PrivateDocumentPage = { items: PrivateDocumentItem[]; nextCursor?: string };

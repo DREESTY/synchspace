@@ -55,6 +55,33 @@ describe('documentApi', () => {
     expect(body(calls[5]!)).toEqual({ parentId: 'p', afterId: 'a', version: 4 });
   });
 
+  it('calls the sharing endpoints', async () => {
+    await documentApi.access(WS, 'd');
+    await documentApi.grant(WS, 'd', 'u', 'COMMENT');
+    await documentApi.revoke(WS, 'd', 'u');
+    await documentApi.setVisibility(WS, 'd', 'PRIVATE', 7);
+    await documentApi.transferOwner(WS, 'd', {
+      newOwnerId: 'u',
+      version: 8,
+      previousOwnerAccess: 'EDIT',
+    });
+    await documentApi.privateDocuments(WS);
+    await documentApi.privateDocuments(WS, { formerMembersOnly: true, cursor: 'c' });
+    const base = '/api/v1/workspaces/ws-1/documents';
+    expect(calls.map((c) => `${c.init.method} ${c.url}`)).toEqual([
+      `GET ${base}/d/access`,
+      `PUT ${base}/d/access/u`,
+      `DELETE ${base}/d/access/u`,
+      `PATCH ${base}/d/visibility`,
+      `POST ${base}/d/transfer-owner`,
+      `GET ${base}/private`,
+      `GET ${base}/private?formerMembersOnly=true&cursor=c`,
+    ]);
+    expect(body(calls[1]!)).toEqual({ access: 'COMMENT' });
+    expect(body(calls[3]!)).toEqual({ visibility: 'PRIVATE', version: 7 });
+    expect(body(calls[4]!)).toEqual({ newOwnerId: 'u', version: 8, previousOwnerAccess: 'EDIT' });
+  });
+
   it('encodes ids into the path', async () => {
     await documentApi.get('a/b', '../x');
     expect(calls[0]!.url).toBe('/api/v1/workspaces/a%2Fb/documents/..%2Fx');

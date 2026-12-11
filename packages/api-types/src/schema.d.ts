@@ -4,6 +4,24 @@
  */
 
 export interface paths {
+    "/api/v1/workspaces/{id}/documents/{docId}/access/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Give a member VIEW, COMMENT or EDIT, or change it (MANAGE); idempotent */
+        put: operations["grant"];
+        post?: never;
+        /** Remove a member's grant (MANAGE); idempotent */
+        delete: operations["revoke"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces": {
         parameters: {
             query?: never;
@@ -171,6 +189,23 @@ export interface paths {
         put?: never;
         /** Move a page and its sub-pages to the trash */
         post: operations["moveToTrash"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/transfer-owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Hand the page to another member who can edit (its owner, or workspace OWNER/ADMIN) */
+        post: operations["transfer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -558,6 +593,23 @@ export interface paths {
         patch: operations["update_1"];
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/documents/{docId}/visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** PRIVATE or WORKSPACE (MANAGE); going private drops grants the owner didn't give */
+        patch: operations["visibility"];
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -583,6 +635,23 @@ export interface paths {
         };
         /** Members, searchable and filterable by role; keyset-paginated */
         get: operations["list_2"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Visibility, owner and your access; the member grants if you may share the page */
+        get: operations["access"];
         put?: never;
         post?: never;
         delete?: never;
@@ -617,6 +686,23 @@ export interface paths {
         };
         /** Pages you opened lately and can still read (up to 50) */
         get: operations["recent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/private": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Private pages, for workspace OWNER/ADMIN to transfer or delete: metadata only, never content */
+        get: operations["privateDocuments"];
         put?: never;
         post?: never;
         delete?: never;
@@ -734,7 +820,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete: operations["revoke"];
+        delete: operations["revoke_1"];
         options?: never;
         head?: never;
         patch?: never;
@@ -766,7 +852,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete: operations["revoke_1"];
+        delete: operations["revoke_2"];
         options?: never;
         head?: never;
         patch?: never;
@@ -776,6 +862,69 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        GrantRequest: {
+            /**
+             * @description VIEW, COMMENT or EDIT
+             * @enum {string}
+             */
+            access: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+        };
+        /** @description Who can reach a page. `grants` is present only for those who may share it */
+        AccessView: {
+            /** Format: uuid */
+            documentId?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            owner?: components["schemas"]["DocumentPersonRef"];
+            /** @description False once the owner has left or been removed from the workspace */
+            ownerIsMember?: boolean;
+            /** @enum {string} */
+            yourAccess?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** @description You may share, change grants, change visibility */
+            canShare?: boolean;
+            /** @description You may hand the page to another member */
+            canTransfer?: boolean;
+            grants?: components["schemas"]["GrantView"][];
+            /**
+             * Format: int64
+             * @description The page's version, for visibility and transfer requests
+             */
+            version?: number;
+        };
+        DocumentPersonRef: {
+            /** Format: uuid */
+            id?: string;
+            fullName?: string;
+            username?: string;
+        };
+        /** @description One member's explicit access to a page */
+        GrantView: {
+            /** Format: uuid */
+            userId?: string;
+            fullName?: string;
+            username?: string;
+            /**
+             * @description Their workspace role
+             * @enum {string}
+             */
+            role?: "OWNER" | "ADMIN" | "EDITOR" | "VIEWER";
+            /**
+             * @description The level granted
+             * @enum {string}
+             */
+            access?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /**
+             * @description What they can actually do: the grant, the role's own access and the VIEWER cap together
+             * @enum {string}
+             */
+            effectiveAccess?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** Format: uuid */
+            grantedBy?: string;
+            /** Format: date-time */
+            grantedAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+        };
         CreateWorkspaceRequest: {
             name: string;
             slug?: string;
@@ -940,6 +1089,26 @@ export interface components {
             id?: string;
             title?: string;
             iconEmoji?: string;
+        };
+        TransferRequest: {
+            /** Format: uuid */
+            newOwnerId: string;
+            /** Format: int64 */
+            version: number;
+            /**
+             * @description Optional: keep the previous owner on the page with this grant (VIEW, COMMENT or EDIT)
+             * @enum {string}
+             */
+            previousOwnerAccess?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+        };
+        /** @description The outcome of a transfer: identifiers only, never content */
+        TransferResult: {
+            /** Format: uuid */
+            documentId?: string;
+            /** Format: uuid */
+            ownerId?: string;
+            /** Format: int64 */
+            version?: number;
         };
         MoveDocumentRequest: {
             /**
@@ -1121,6 +1290,12 @@ export interface components {
              */
             version: number;
         };
+        VisibilityRequest: {
+            /** @enum {string} */
+            visibility: "PRIVATE" | "WORKSPACE";
+            /** Format: int64 */
+            version: number;
+        };
         UpdateMeRequest: {
             fullName?: string;
             username?: string;
@@ -1267,6 +1442,25 @@ export interface components {
         RecentList: {
             items?: components["schemas"]["RecentItem"][];
         };
+        /** @description A private page as workspace OWNER/ADMIN see it: metadata only, never content */
+        PrivateDocumentItem: {
+            /** Format: uuid */
+            id?: string;
+            title?: string;
+            iconEmoji?: string;
+            owner?: components["schemas"]["DocumentPersonRef"];
+            ownerIsMember?: boolean;
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: int64 */
+            version?: number;
+        };
+        PrivateDocumentPage: {
+            items?: components["schemas"]["PrivateDocumentItem"][];
+            nextCursor?: string;
+        };
         ActorRef: {
             /** Format: uuid */
             id?: string;
@@ -1347,6 +1541,58 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GrantRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AccessView"];
+                };
+            };
+        };
+    };
+    revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AccessView"];
+                };
+            };
+        };
+    };
     list: {
         parameters: {
             query?: {
@@ -1649,6 +1895,33 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    transfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["TransferResult"];
+                };
             };
         };
     };
@@ -2327,6 +2600,33 @@ export interface operations {
             };
         };
     };
+    visibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VisibilityRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AccessView"];
+                };
+            };
+        };
+    };
     me: {
         parameters: {
             query?: never;
@@ -2399,6 +2699,29 @@ export interface operations {
             };
         };
     };
+    access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AccessView"];
+                };
+            };
+        };
+    };
     trash: {
         parameters: {
             query?: {
@@ -2442,6 +2765,32 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["RecentList"];
+                };
+            };
+        };
+    };
+    privateDocuments: {
+        parameters: {
+            query?: {
+                formerMembersOnly?: boolean;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["PrivateDocumentPage"];
                 };
             };
         };
@@ -2607,7 +2956,7 @@ export interface operations {
             };
         };
     };
-    revoke: {
+    revoke_1: {
         parameters: {
             query?: never;
             header?: never;
@@ -2650,7 +2999,7 @@ export interface operations {
             };
         };
     };
-    revoke_1: {
+    revoke_2: {
         parameters: {
             query?: never;
             header?: never;

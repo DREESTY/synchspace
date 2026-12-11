@@ -1,6 +1,7 @@
 package com.syncspace.workspace.service;
 
 import com.syncspace.activity.AuditService;
+import com.syncspace.common.revocation.RevocationPublisher;
 import com.syncspace.activity.AuditService.AuditEvent;
 import com.syncspace.auth.service.RequestContext;
 import com.syncspace.common.error.ApiException;
@@ -33,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -68,11 +70,14 @@ public class MemberManagementService {
     private final OutboxService outbox;
     private final DeniedActionRecorder denials;
     private final Clock clock;
+    private final JdbcTemplate jdbc;
+    private final RevocationPublisher revocations;
 
     public MemberManagementService(WorkspaceAccess access, WorkspaceRepository workspaces,
             WorkspaceMembershipRepository memberships, MembershipService directory, WorkspaceViews views,
             UserDirectory users, UserRepository userRepo, PasswordHasher hasher, RateLimiter limiter,
-            AuditService audit, OutboxService outbox, DeniedActionRecorder denials, Clock clock) {
+            AuditService audit, OutboxService outbox, DeniedActionRecorder denials, Clock clock, JdbcTemplate jdbc,
+            RevocationPublisher revocations) {
         this.access = access;
         this.workspaces = workspaces;
         this.memberships = memberships;
@@ -86,6 +91,8 @@ public class MemberManagementService {
         this.outbox = outbox;
         this.denials = denials;
         this.clock = clock;
+        this.jdbc = jdbc;
+        this.revocations = revocations;
     }
 
     // ---------------------------------------------------------------- role change
@@ -106,6 +113,7 @@ public class MemberManagementService {
         WorkspaceRole from = target.getRole();
         target.changeRole(req.role(), clock.instant());
         memberships.saveAndFlush(target);
+        revocations.member(workspaceId, userId);
         audit.record(AuditEvent.inWorkspace("member.role_changed", workspaceId, a.userId(), ctx.ipHash())
                 .on("USER", userId).with(Map.of("from", from.name(), "to", req.role().name())));
         notify(EMAIL_ROLE_CHANGED, a.workspace(), userId, a.userId(), Map.of("role", req.role().name()));
@@ -130,11 +138,13 @@ public class MemberManagementService {
             }
             throw WorkspaceErrors.forbidden("ADMIN_IS_OWNER_ONLY", "Only the owner can remove admins.");
         }
-        memberships.delete(target);
+        DepartureCounts left = DepartureCounts.of(jdbc, workspaceId, userId);
+        memberships.delete(target); // the member's document grants go with it (FK cascade)
         memberships.flush();
+        revocations.member(workspaceId, userId);
         users.lastWorkspaceId(userId).filter(workspaceId::equals).ifPresent(x -> users.setLastWorkspace(userId, null));
         audit.record(AuditEvent.inWorkspace("member.removed", workspaceId, a.userId(), ctx.ipHash())
-                .on("USER", userId).with(Map.of("role", target.getRole().name())));
+                .on("USER", userId).with(left.withRole(target.getRole())));
         notify(EMAIL_REMOVED, a.workspace(), userId, a.userId(), Map.of());
     }
 
@@ -182,6 +192,8 @@ public class MemberManagementService {
         w.transferOwnershipTo(req.newOwnerId(), now);
         workspaces.saveAndFlush(w);
 
+        revocations.member(workspaceId, a.userId()); // OWNER → ADMIN
+        revocations.member(workspaceId, req.newOwnerId());
         audit.record(AuditEvent.inWorkspace("workspace.ownership_transferred", workspaceId, a.userId(), ctx.ipHash())
                 .on("USER", req.newOwnerId()).with(Map.of("from", a.userId().toString(), "to", req.newOwnerId().toString(),
                         "newOwnerPreviousRole", targetPrevious.name(),

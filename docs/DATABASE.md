@@ -96,6 +96,8 @@ One nested page tree per workspace: a page with children is the folder, so there
 
 **Tree lock.** Create, move, trash, restore and purge take `pg_advisory_xact_lock(0x53534454, hash(workspace_id))` before reading the tree, so structural changes in one workspace run one at a time (tested: without the lock, crossed moves form a cycle).
 
+**Sharing (M3, no schema change).** `document_permissions` holds only real grants (absence means none). Two FKs keep it honest: to the document, and to the membership `(workspace_id, user_id)`, both ON DELETE CASCADE. A grant therefore can't exist for a non-member, and it can't outlive the membership: a grant written while the member is being removed either fails the FK check or is deleted by the cascade (tested under concurrency). Sharing changes lock the document row (`SELECT … FOR UPDATE`). `granted_by` records who last set a grant; making a page PRIVATE deletes the grants whose `granted_by` isn't the owner.
+
 **Trash and purge.** Trashing a page takes its subtree along; every row records the page that was trashed (`trash_root_id`), so restore brings back exactly that batch. Purge hard-deletes rows (audit entries keep their ids; there is no FK to documents). A parent can't be deleted out from under a live child (`documents_parent_fk`, no cascade), so a trashed subtree is purged in one statement. `DocumentMaintenance` (hourly, ShedLock) purges each due batch in its own transaction; a workspace purge deletes its documents first, in one statement, before the memberships they reference. Each document's Yjs state goes with it through ON DELETE CASCADE, which PostgreSQL runs with the table owner's rights: the app role purges documents without any privilege on the Yjs tables.
 
 ### Content (later phases)

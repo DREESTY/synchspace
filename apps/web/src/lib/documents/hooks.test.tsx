@@ -4,7 +4,13 @@ import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { json, mockFetch } from '@/test/fetch-mock';
 import { setAccessToken } from '../auth/token-store';
-import { docKeys, newDocumentId, useCreateDocument, useTrashDocument } from './hooks';
+import {
+  docKeys,
+  newDocumentId,
+  useCreateDocument,
+  useRevokeAccess,
+  useTrashDocument,
+} from './hooks';
 
 const WS = 'ws-1';
 
@@ -44,5 +50,17 @@ describe('document hooks', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(client.getQueryData(docKeys.detail(WS, 'd'))).toBeUndefined();
     expect(client.getQueryState(docKeys.children(WS, null))?.isInvalidated).toBe(true);
+  });
+
+  it('refreshes every document query after a sharing change, even a failed one', async () => {
+    mockFetch(() => json(404, { status: 404, code: 'DOCUMENT_NOT_FOUND', detail: 'x' }));
+    const client = new QueryClient();
+    client.setQueryData(docKeys.detail(WS, 'd'), { id: 'd' });
+    client.setQueryData(docKeys.access(WS, 'd'), { documentId: 'd' });
+    const { result } = renderHook(() => useRevokeAccess(WS), { wrapper: wrapper(client) });
+    result.current.mutate({ id: 'd', userId: 'u' });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(client.getQueryState(docKeys.detail(WS, 'd'))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(docKeys.access(WS, 'd'))?.isInvalidated).toBe(true);
   });
 });

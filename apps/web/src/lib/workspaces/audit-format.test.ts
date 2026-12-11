@@ -45,6 +45,14 @@ describe('describeAudit', () => {
       'deleted a page after 30 days in the trash',
     );
   });
+  it('describes sharing events', () => {
+    expect(describeAudit(ev('document.access_changed', { from: 'VIEW', access: 'EDIT' }))).toBe(
+      "changed someone's access to a page from view to edit",
+    );
+    expect(describeAudit(ev('document.visibility_changed', { to: 'PRIVATE' }))).toBe(
+      'made a page private',
+    );
+  });
   it('falls back to the raw action for unknown events', () => {
     expect(describeAudit(ev('something.new'))).toBe('something.new');
   });

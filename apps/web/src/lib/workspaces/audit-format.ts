@@ -42,6 +42,11 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   'document.restored': 'Page restored',
   'document.purged': 'Page deleted',
   'document.action_denied': 'Page action refused',
+  'document.access_granted': 'Page shared',
+  'document.access_changed': 'Page access changed',
+  'document.access_revoked': 'Page access removed',
+  'document.visibility_changed': 'Page visibility changed',
+  'document.owner_transferred': 'Page owner changed',
 };
 
 export function isDenied(action: string): boolean {
@@ -142,11 +147,25 @@ export function describeAudit(e: AuditEvent): string {
       return m.reason === 'retention'
         ? countPages('deleted', m.count, 'after 30 days in the trash')
         : countPages('permanently deleted', m.count, '');
+    case 'document.access_granted':
+      return `shared a page${m.access ? ` (${accessLabel(m.access)})` : ''}`;
+    case 'document.access_changed':
+      return `changed someone's access to a page${m.from && m.access ? ` from ${accessLabel(m.from)} to ${accessLabel(m.access)}` : ''}`;
+    case 'document.access_revoked':
+      return "removed someone's access to a page";
+    case 'document.visibility_changed':
+      return m.to === 'PRIVATE' ? 'made a page private' : 'shared a page with the workspace';
+    case 'document.owner_transferred':
+      return 'handed a page to a new owner';
     case 'document.action_denied':
       return `was refused: ${String(m.action ?? 'a page action')}`;
     default:
       return e.action;
   }
+}
+
+function accessLabel(a: unknown): string {
+  return String(a).toLowerCase();
 }
 
 function countPages(verb: string, count: unknown, rest: string): string {

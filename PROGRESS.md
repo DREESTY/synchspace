@@ -404,6 +404,7 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 |---|---|---|
 | M1 Schema + domain: V8 (`documents`, `document_permissions`, `document_snapshots`, `document_updates`, role grants), entities, repositories, `DocumentAccessPolicy`, fractional positions, tree rules | ✅ | `mvnw verify` 299/299 (35 new) (2026-12-11) |
 | M2 Document metadata API and tree: `DocumentService`/`DocumentController` (create with idempotent client ids, children, detail + path, rename/icon, move/reorder, trash/restore/permanent delete, trash list, recent), V9 `document_visits`, purge job, workspace purge cascade, web `lib/documents` | ✅ | `mvnw verify` 338/338 (39 new); JS 159/159 (9 new), lint/format/typecheck clean (2026-12-11); V8 + V9 applied to the local dev database |
+| M3 Sharing: member grants (VIEW/COMMENT/EDIT), visibility, ownership transfer, admin list of private pages, departure cleanup, `RevocationPublisher` (Redis, after commit), web client | ✅ | `mvnw verify` 361/361 (23 new); JS 162/162 (3 new), lint/format/typecheck clean (2026-12-11); no migration |
 
 ### M1 — schema, domain model, access policy
 - **Policy** (`DocumentAccessPolicyTest`, 11 tests): every role × visibility × ownership × grant × trash combination (64 live + 64 trashed + non-members) against a hand-written table. A dedicated test asserts that workspace OWNER/ADMIN get NONE on someone else's private document, live or trashed, while still being able to list, transfer and delete it. Grants never lower access and never give MANAGE.
@@ -456,6 +457,37 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 - **Web** (`lib/documents`): typed API client, TanStack hooks, error messages (missing and hidden pages share one message), dependency-free UUIDv7 ids. The create id is a mutation variable, so a retry re-sends the same id (tested). Document audit labels are added, with no titles.
 - **Local dev database**: the backend started against Compose and applied V8 and V9 to the existing Phase 3 data; `api-types` was regenerated from it.
 
+### M3 — sharing with members
+- **Matrix through HTTP** (`DocumentSharingIntegrationTest`): every workspace role × visibility × ownership × grant level (64 combinations) answers as `DocumentAccessPolicy` says, on reading, the access summary, the grant list and renaming.
+- **Grants:**
+  - an owner shares a private page; access is raised, then revoked, and the very next request (same token) gets 404;
+  - grantees can't re-share or see the grant list;
+  - grants are idempotent;
+  - refused: self, the owner, non-members (also members of another workspace), NONE/MANAGE, and above COMMENT for viewers.
+- **Viewer cap:** a demoted editor drops to COMMENT on their own pages and on grants they hold, immediately; they can no longer share, change visibility or transfer.
+- **Admins:**
+  - they share WORKSPACE pages but get 404 on every sharing path of a private page;
+  - the private list shows title, owner and dates only, and is for OWNER/ADMIN only.
+- **Visibility:** going private keeps only the owner's grants; then 404 for the others. Version conflicts and no-ops are covered.
+- **Transfer:**
+  - the owner can hand a page on and stay on it via `previousOwnerAccess`;
+  - the response carries identifiers only;
+  - refusals: viewer, non-member, already owner, stale version, trashed page;
+  - an admin taking someone else's private page for themselves gets 403 (audited).
+- **Departures:** on removal or leave, grants go (also in the database), private pages are kept and listed with `ownerIsMember=false`, and the audit counts both. An admin then transfers or deletes those pages without reading them.
+- **IDOR:** another workspace's page or member never resolves; non-members get the workspace 404 on all sharing endpoints.
+- **Revocation and concurrency** (`DocumentRevocationIntegrationTest`):
+  - events are received on the real Redis channel for grant, visibility, transfer, trash, purge, role change, removal, leave and archive;
+  - nothing is published for refused requests or a rolled-back transaction;
+  - concurrent grants to one member leave one row;
+  - a grant racing the member's removal never outlives the membership;
+  - going private while an admin shares never keeps the admin's grant;
+  - grant ∥ revoke ends consistently;
+  - two admins transferring at once: one wins, one gets 409.
+  - With the document row lock disabled, 2 of these fail (including an admin grant surviving on a private page).
+- **Security finding fixed:** the M1 policy let workspace OWNER/ADMIN transfer someone else's private page to themselves (a read by another route). It is now refused, with policy tests.
+- **API types:** a new DTO named `PersonRef` collided with the existing invitation `PersonRef` schema and replaced it in the OpenAPI output. Caught in the generated-types diff and renamed to `DocumentPersonRef`; the existing schema is unchanged.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -481,4 +513,4 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 M3 (document permissions and sharing with members), after the owner approves M2.
+- Phase 4 M4 (collaboration foundation: authentication, persistence, revocation subscriber), after the owner approves M3.
