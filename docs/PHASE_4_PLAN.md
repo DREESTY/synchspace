@@ -425,15 +425,20 @@ Order follows dependency and value: schema → API → permissions → collabora
   - `@tiptap/extension-text-style`, `@tiptap/extension-highlight`, `@tiptap/extension-text-align` (text colour, highlight, alignment);
   - `@tiptap/extension-collaboration-caret` (live cursors and selections);
   - `@tiptap/extension-list` and `@tiptap/extensions` (TipTap 3 ships the task list and the placeholder there, not in the packages named in Decision E);
-  - `@tiptap/y-tiptap` (the required peer of the collaboration extensions), `y-protocols` (deduplicated to one version).
+  - `@tiptap/y-tiptap` (the required peer of the collaboration extensions), `y-protocols` (deduplicated to one version);
+  - `@tiptap/extension-code-block` as a direct dependency of `packages/shared` (added by the security review for `SafeCodeBlock`; already installed through StarterKit, same version).
 
-  Underline and link are part of StarterKit 3; the link extension is replaced by `SafeLink`.
+  Underline and link are part of StarterKit 3; the link extension is replaced by `SafeLink`, and StarterKit's code block by `SafeCodeBlock`.
+- **Safe code block** (security review): content from other clients arrives through Yjs without being parsed, and the code block's `language` attribute became `class="language-…"` unchecked, so a modified client could add any app CSS class to other people's view. `SafeCodeBlock` accepts only a short identifier (`/^[a-z0-9][a-z0-9+#._-]{0,31}$/i`) when parsing and when rendering. A shared test renders every node and mark attribute in the schema with hostile values and allows only known-safe `style`, `class` and `href` values, and no event handlers or `src`.
 - **Richer formatting than item 2 listed:** underline, text and highlight colours, text alignment, H1–H3, a contextual toolbar on selection and a `/` menu. Colours are a fixed palette stored by name (`data-text-color`, `data-color`), never as CSS, so stored content can't carry styles.
 - **Presence is stamped by the server** (planned for later): the collab server rewrites awareness (verified user id, validated colour and cursor, nothing else) and stops one connection from overwriting another's entries. Names and avatars come from the member list.
+- **Presence validation and limits** (security review): a cursor is kept only if it is `null` or exactly `{anchor, head}` of well-formed Yjs relative positions, at most 1 KB (`isCaretCursor` in `packages/shared/src/presence.ts`). Receiving editors decode cursors without guarding, so a malformed one, publishable by any member including readers, broke their editor: remote changes stopped appearing and their next edit overwrote others' work. The web session also nulls any invalid peer cursor before the editor sees it. One connection may introduce at most 4 awareness client ids per page (`MAX_CLIENTS_PER_CONNECTION`).
 - **COMMENT is read-only** until comments exist (Phase 6), with its own notice.
 - **No CSP exists in the app yet**, so item 7's "CSP updated with `connect-src`" has nothing to update. A site-wide CSP is Phase 10's (PROGRESS, Phase 2 notes); the collab origin must be in its `connect-src`.
 - **The page title** is edited in place on the page for EDIT and OWNER (REST, with the page's version); readers see plain text.
-- **Unsaved changes** are guarded on sign-out (confirmation) and on closing the tab (`beforeunload`), since there is no local persistence yet.
+- **Unsaved changes** are guarded on sign-out (confirmation) and on closing the tab (`beforeunload`), since there is no local persistence yet. Both count only changes that can still be saved.
+- **Pending changes survive in-app navigation** (security review): leaving a page fires no `beforeunload`, and destroying its session would drop unconfirmed changes silently. The editor calls `CollabSession.release()` on unmount: with nothing pending the session is destroyed at once; otherwise it stays connected in the background (its presence cleared) until the server confirms the changes or they become unsaveable, and the sign-out and leave-page guards still count it. Background sessions live only in the tab's memory.
+- **Honest save status** (security review): changes that will never be saved (refused as too large, or made just before a downgrade to view only) show "Not saved" with the reason and "won't be" (status `cannot-save`), never "still retrying"; the lost-access page states how many changes were not saved.
 - **Hung handshakes:** a connection that hasn't authenticated and synced within 15 s is dropped and retried (found by the restart e2e test).
 - **Restart test:** the e2e test runs its own collab server on port 1235 (same backend, Postgres and Redis), routes the page's socket to it, and stops and starts it mid-session.
 
@@ -479,9 +484,9 @@ Order follows dependency and value: schema → API → permissions → collabora
 9. **E2E:** paste an image → visible after reload and to a second user; viewer can view but not upload; spoofed file rejected with a clear message; trash the document → the attachment URL stops resolving.
 10. **Definition of done:** suites green; storage usage shown; DATABASE and API docs updated.
 
-### M8 — Templates and duplication
+### M8 — Templates, duplication and server-side schema validation
 
-1. **Objective:** start documents from structure, not a blank page.
+1. **Objective:** start documents from structure, not a blank page; and make the collab server, not the clients, the guarantee that stored and relayed content fits the shared editor schema (added to M8's scope 2026-12-12, after the M6 security review).
 2. **Features:** built-in templates (Meeting notes, Project brief, Decision record, Weekly plan) defined as ProseMirror JSON in `packages/shared`; "Save as template" (workspace templates, `is_template`); "New from template"; "Duplicate" (title "Copy of …").
 3. **Backend:**
    - create with `templateId` or `duplicateOf` records the `content_source` on the new document;
@@ -491,12 +496,25 @@ Order follows dependency and value: schema → API → permissions → collabora
    - a built-in template's JSON is converted to Yjs with `y-prosemirror` and the shared schema;
    - a workspace template or duplicate has its source snapshot and updates merged into a new state;
    - this happens **once, server-side, under the document's advisory lock**, so two first openers cannot both initialise it.
+
+   **Server-side schema validation** (owner-approved 2026-12-12). Today the server checks size and access but not content, so a modified client can write anything into the Yjs document; honest editors then drop what they don't know, and the web editor re-checks attributes only when rendering. In M8:
+   - the collaboration server validates every incoming document update against the shared editor schema (`documentExtensions()` from `@syncspace/shared/editor`, the same list the web editor uses) **before** it is applied to the room's document, persisted or broadcast;
+   - unknown or unsupported node types and marks are rejected safely: the update is not applied, nothing is stored or relayed, and the server stays up;
+   - invalid attributes (outside the schema's allowed values: link `href` failing `safeHref`, colours outside the palettes, alignment, heading level, code block language, list `start`, task `checked`) and malformed content (text in the wrong places, elements under the wrong parent, other Yjs types in the page fragment) cannot be persisted or broadcast to other collaborators;
+   - validation must not break legitimate concurrent Yjs updates: it checks what an update introduces (element names, marks, attributes, where elements are placed) rather than requiring every intermediate merged state to satisfy ProseMirror's content expressions, which concurrent valid edits can temporarily violate and which the editor already normalises;
+   - an invalid update never receives a successful persistence acknowledgement (`persisted` must not cover it); the connection is closed with a dedicated reason (proposed `invalid-content`), which the web client treats as terminal and reports as "Not saved", never as still retrying;
+   - rejections are counted in metrics and logged without document content.
 5. **Database:** `ALTER TABLE documents ADD content_source_type, content_source_id` (new migration).
 6. **API contracts:** `GET /templates` (built-in + workspace); `POST /documents` with `templateId` or `duplicateOf`; `POST /documents/{docId}/template` (save as template) and `DELETE` (unmark).
-7. **Security:** duplicating needs VIEW on the source and create rights in the target parent; a private document's template is visible only to those with access; built-in template JSON validated against the schema at build time.
-8. **Unit and integration tests:** shared template validation; collab first-load initialisation (idempotent under concurrency, source with attachments keeps references, a private source refused); backend access matrix.
-9. **E2E:** create from a built-in template → the structure appears for two users; save as template → it appears in the picker for another member; duplicate preserves formatting and images.
-10. **Definition of done:** suites green; docs updated.
+7. **Security:** duplicating needs VIEW on the source and create rights in the target parent; a private document's template is visible only to those with access; built-in template JSON validated against the schema at build time; every client update validated against the schema on the server (item 4).
+8. **Unit and integration tests:** shared template validation; collab first-load initialisation (idempotent under concurrency, source with attachments keeps references, a private source refused); backend access matrix. For schema validation, with raw Yjs clients that bypass the web editor's client-side checks:
+   - malicious updates: unknown node types (`script`, `iframe`, `img` before M7's image node), unknown marks, `javascript:` and other unsafe link targets, CSS or class injection through any attribute, oversized or non-string attribute values, extra Yjs types in the page fragment;
+   - malformed updates: text directly under the fragment, nodes under the wrong parent, truncated or corrupt update bytes;
+   - for each: the update is not applied, not persisted (database checked) and not relayed (a second client checked), and no `persisted` acknowledgement covers it;
+   - legitimate concurrent edits from two or more clients (including concurrent edits in the same list and same paragraph, and offline edits merged on reconnect) are all accepted, stored once and converge;
+   - unit tests for the validator against every node, mark and attribute in the schema, so a new extension without validation rules fails the suite.
+9. **E2E:** create from a built-in template → the structure appears for two users; save as template → it appears in the picker for another member; duplicate preserves formatting and images; a raw client's invalid update leaves the page unchanged for a browser user and the raw client is told it was not saved.
+10. **Definition of done:** suites green; schema validation active for every write path (client updates, templates, duplicates); docs updated (API_DOCUMENTATION close reasons, ARCHITECTURE collab section).
 
 ### M9 — Integration, end-to-end, CI and phase QA
 
