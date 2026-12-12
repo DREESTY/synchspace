@@ -1,0 +1,74 @@
+import * as Y from 'yjs';
+
+/**
+ * Which of this tab's own changes the server has committed.
+ *
+ * Every local Yjs update is kept until a `persisted` acknowledgement's snapshot contains it
+ * (`Y.snapshotContainsUpdate`). The snapshot is used rather than the state vector because deleting
+ * text doesn't advance the state vector (ARCHITECTURE §4a, "Acknowledgement"). Updates applied by
+ * the provider (other people's changes, the server's state) are not ours to save and aren't kept.
+ *
+ * After a reconnect the provider re-sends whatever the server lacks (Yjs sync); the server stores
+ * it and acknowledges, and the same check clears it. Nothing is ever cleared without that check.
+ */
+export class AckTracker {
+  private pending: Uint8Array[] = [];
+  private oldestPendingAt: number | undefined;
+
+  constructor(
+    private readonly doc: Y.Doc,
+    /** The origin the provider applies remote updates with (the provider itself). */
+    private readonly remoteOrigin: unknown,
+    private readonly onChange: () => void,
+    private readonly now: () => number = Date.now,
+  ) {
+    doc.on('update', this.onUpdate);
+  }
+
+  private readonly onUpdate = (update: Uint8Array, origin: unknown) => {
+    if (origin === this.remoteOrigin) return;
+    if (this.pending.length === 0) this.oldestPendingAt = this.now();
+    this.pending.push(update);
+    // Keep memory flat during long offline sessions: one merged update says the same thing.
+    if (this.pending.length > 64) this.pending = [Y.mergeUpdates(this.pending)];
+    this.onChange();
+  };
+
+  /** Applies a `persisted` acknowledgement (base64 snapshot). Returns how many updates it cleared. */
+  acknowledge(snapshotBase64: string): number {
+    let snapshot: Y.Snapshot;
+    try {
+      snapshot = Y.decodeSnapshot(base64ToBytes(snapshotBase64));
+    } catch {
+      return 0; // a malformed acknowledgement acknowledges nothing
+    }
+    const before = this.pending.length;
+    this.pending = this.pending.filter((u) => !Y.snapshotContainsUpdate(snapshot, u));
+    const cleared = before - this.pending.length;
+    if (this.pending.length === 0) this.oldestPendingAt = undefined;
+    else if (cleared > 0) this.oldestPendingAt = this.now();
+    if (cleared > 0) this.onChange();
+    return cleared;
+  }
+
+  /** Local changes not yet acknowledged as committed. */
+  get count(): number {
+    return this.pending.length;
+  }
+
+  /** How long the oldest unacknowledged change has waited (0 when none). */
+  waitingMs(): number {
+    return this.oldestPendingAt === undefined ? 0 : this.now() - this.oldestPendingAt;
+  }
+
+  destroy(): void {
+    this.doc.off('update', this.onUpdate);
+  }
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}

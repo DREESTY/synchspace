@@ -146,3 +146,271 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---- Editor (Phase 4 M6) ----------------------------------------------------------------------
+   Page content typography and the palette behind stored colour names (see
+   packages/shared/src/editor/colors.ts): content stores "red", the theme decides the shade. */
+:root {
+  --ed-text-gray: #6b7280;
+  --ed-text-red: #dc2626;
+  --ed-text-orange: #ea580c;
+  --ed-text-yellow: #a16207;
+  --ed-text-green: #16a34a;
+  --ed-text-blue: #2563eb;
+  --ed-text-purple: #9333ea;
+  --ed-text-pink: #db2777;
+  --ed-hl-yellow: #fef08a;
+  --ed-hl-green: #bbf7d0;
+  --ed-hl-blue: #bfdbfe;
+  --ed-hl-purple: #e9d5ff;
+  --ed-hl-pink: #fbcfe8;
+  --ed-hl-red: #fecaca;
+  --ed-hl-gray: #e5e7eb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) {
+    --ed-text-gray: #9ca3af;
+    --ed-text-red: #f87171;
+    --ed-text-orange: #fb923c;
+    --ed-text-yellow: #facc15;
+    --ed-text-green: #4ade80;
+    --ed-text-blue: #60a5fa;
+    --ed-text-purple: #c084fc;
+    --ed-text-pink: #f472b6;
+    --ed-hl-yellow: #854d0e;
+    --ed-hl-green: #166534;
+    --ed-hl-blue: #1e40af;
+    --ed-hl-purple: #6b21a8;
+    --ed-hl-pink: #9d174d;
+    --ed-hl-red: #991b1b;
+    --ed-hl-gray: #374151;
+  }
+}
+:root.dark {
+  --ed-text-gray: #9ca3af;
+  --ed-text-red: #f87171;
+  --ed-text-orange: #fb923c;
+  --ed-text-yellow: #facc15;
+  --ed-text-green: #4ade80;
+  --ed-text-blue: #60a5fa;
+  --ed-text-purple: #c084fc;
+  --ed-text-pink: #f472b6;
+  --ed-hl-yellow: #854d0e;
+  --ed-hl-green: #166534;
+  --ed-hl-blue: #1e40af;
+  --ed-hl-purple: #6b21a8;
+  --ed-hl-pink: #9d174d;
+  --ed-hl-red: #991b1b;
+  --ed-hl-gray: #374151;
+}
+[data-text-color='gray'] {
+  color: var(--ed-text-gray);
+}
+[data-text-color='red'] {
+  color: var(--ed-text-red);
+}
+[data-text-color='orange'] {
+  color: var(--ed-text-orange);
+}
+[data-text-color='yellow'] {
+  color: var(--ed-text-yellow);
+}
+[data-text-color='green'] {
+  color: var(--ed-text-green);
+}
+[data-text-color='blue'] {
+  color: var(--ed-text-blue);
+}
+[data-text-color='purple'] {
+  color: var(--ed-text-purple);
+}
+[data-text-color='pink'] {
+  color: var(--ed-text-pink);
+}
+mark,
+[data-highlight] {
+  background-color: var(--ed-hl-yellow);
+  color: inherit;
+  border-radius: 0.2em;
+  padding: 0 0.1em;
+}
+mark[data-color='yellow'],
+[data-highlight='yellow'] {
+  background-color: var(--ed-hl-yellow);
+}
+mark[data-color='green'],
+[data-highlight='green'] {
+  background-color: var(--ed-hl-green);
+}
+mark[data-color='blue'],
+[data-highlight='blue'] {
+  background-color: var(--ed-hl-blue);
+}
+mark[data-color='purple'],
+[data-highlight='purple'] {
+  background-color: var(--ed-hl-purple);
+}
+mark[data-color='pink'],
+[data-highlight='pink'] {
+  background-color: var(--ed-hl-pink);
+}
+mark[data-color='red'],
+[data-highlight='red'] {
+  background-color: var(--ed-hl-red);
+}
+mark[data-color='gray'],
+[data-highlight='gray'] {
+  background-color: var(--ed-hl-gray);
+}
+
+.ss-prose {
+  min-height: 12rem;
+  outline: none;
+  font-size: 1rem;
+  line-height: 1.7;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+  padding-bottom: 4rem;
+}
+.ss-prose:focus-visible {
+  outline: none;
+}
+.ss-prose > * + * {
+  margin-top: 0.75em;
+}
+.ss-prose h1 {
+  font-size: 1.875rem;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-top: 1.6em;
+}
+.ss-prose h2 {
+  font-size: 1.5rem;
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  margin-top: 1.4em;
+}
+.ss-prose h3 {
+  font-size: 1.2rem;
+  line-height: 1.4;
+  font-weight: 600;
+  margin-top: 1.2em;
+}
+.ss-prose > :first-child {
+  margin-top: 0;
+}
+.ss-prose a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.ss-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.875em;
+  background: var(--muted);
+  border-radius: 0.3em;
+  padding: 0.1em 0.35em;
+}
+.ss-prose pre {
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  line-height: 1.55;
+}
+.ss-prose pre code {
+  background: none;
+  padding: 0;
+  font-size: 0.875rem;
+}
+.ss-prose blockquote {
+  border-left: 3px solid var(--border);
+  padding-left: 1rem;
+  color: var(--muted-foreground);
+}
+.ss-prose ul:not([data-type='taskList']) {
+  list-style: disc;
+  padding-left: 1.5rem;
+}
+.ss-prose ol {
+  list-style: decimal;
+  padding-left: 1.5rem;
+}
+.ss-prose li > p {
+  margin: 0;
+}
+.ss-prose li + li {
+  margin-top: 0.25em;
+}
+.ss-prose hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1.5rem 0;
+}
+.ss-prose ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0.25rem;
+}
+.ss-prose ul[data-type='taskList'] li {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+}
+.ss-prose ul[data-type='taskList'] li > label {
+  margin-top: 0.3em;
+  flex-shrink: 0;
+  user-select: none;
+}
+.ss-prose ul[data-type='taskList'] li > label input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.ss-prose ul[data-type='taskList'] li > div {
+  flex: 1;
+  min-width: 0;
+}
+.ss-prose ul[data-type='taskList'] li[data-checked='true'] > div {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+.ss-prose p.is-editor-empty:first-child::before,
+.ss-prose .is-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: color-mix(in oklch, var(--muted-foreground) 70%, transparent);
+}
+.ss-prose ::selection {
+  background: color-mix(in oklch, var(--primary) 22%, transparent);
+}
+
+/* Collaborators' carets (Collaboration Caret extension) */
+.collaboration-carets__caret {
+  position: relative;
+  margin-left: -1px;
+  margin-right: -1px;
+  border-left: 1px solid;
+  border-right: 1px solid;
+  word-break: normal;
+  pointer-events: none;
+}
+.collaboration-carets__label {
+  position: absolute;
+  top: -1.4em;
+  left: -1px;
+  border-radius: 4px 4px 4px 0;
+  padding: 0.05rem 0.35rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #fff;
+  white-space: nowrap;
+  user-select: none;
+}

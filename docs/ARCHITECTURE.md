@@ -449,7 +449,9 @@ What it guarantees, and what it costs:
 
 **Redis down.** Editing and acknowledgements continue, since they need only Postgres, under the write lease above. The subscriber reconnects by itself and re-checks every connection when it does. Shutdown does not wait on a half-open Redis connection (QUIT is given 1 s).
 
-**Not yet (later milestones).** Presence identity is not stamped by the server (M7). There is one instance with no cross-instance fan-out (Phase 11). Revision snapshots come in Phase 5.
+**Presence (M6).** Awareness is rewritten by the server (`extensions/presence.ts`) before it is relayed: `user.id` is stamped with the connection's verified user, the colour must be `#rrggbb`, the cursor must be exactly `{anchor, head}` and small, and anything else is dropped. A connection can neither overwrite nor remove another open connection's awareness entries. Clients show names from the member list, never from awareness, so one member cannot appear as another.
+
+**Not yet (later milestones).** There is one instance with no cross-instance fan-out (Phase 11). Revision snapshots come in Phase 5.
 
 ---
 
@@ -483,6 +485,21 @@ Decisions:
 - **Server-dependent (disabled with explanation offline):** invitations, members/roles, sharing, account changes, search, notifications, comments, file uploads, version restore, tasks writes.
 - Statuses: `Online · Connecting · Reconnecting · Offline · Saving locally · Sync pending · Synchronizing · Synced · Sync failed`.
 - Reconnect: exponential backoff with full jitter (base 1s, cap 30s), immediate retry on `online` event.
+
+**As built in Phase 4 M6 (online subset; local persistence comes with the offline phase).** No y-indexeddb or service worker yet: unacknowledged changes live in the open tab only, which is why the client warns on sign-out and on closing the tab while any are pending. The web client (`apps/web/src/lib/collab`) shows:
+
+| Status | Shown when |
+|---|---|
+| Connecting | first connection, page not loaded yet |
+| Saving | connected; some local changes not yet covered by a `persisted` acknowledgement |
+| Saved | connected; every local change covered by a `persisted` snapshot (`Y.snapshotContainsUpdate`) |
+| Offline | the browser reports no network (changes are kept and sent on reconnect) |
+| Reconnecting | the connection dropped; retrying with backoff (1 s to 30 s, jitter), at once on `online` |
+| Not saved | changes waiting over 15 s while connected, or refused as too large |
+| Lost access / deleted | the server closed the room (`access-revoked`, `not-found`, `document-deleted`); no reconnect, content hidden |
+| Signed out | the session could not be refreshed; changes stay in the tab until sign-in |
+
+Tokens are refreshed through `refreshSession()` before the provider sends one that expires within 90 s, and after an `unauthenticated` / `token-expired` refusal (counted once per socket; three in a row mean signed out). A connection whose handshake (authenticated and synced) hasn't finished within 15 s is dropped and retried: the provider would otherwise wait forever on a socket that opened but never answers.
 
 ---
 

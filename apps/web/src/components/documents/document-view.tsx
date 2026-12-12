@@ -1,9 +1,11 @@
 'use client';
 
 import { FilePlus, SearchX, Share2 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -11,17 +13,29 @@ import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useCurrentWorkspace } from '@/components/workspace/workspace-gate';
 import { ApiError } from '@/lib/api/errors';
 import { documentErrorMessage } from '@/lib/documents/errors';
-import { useChildren, useDocument, useRecordVisit } from '@/lib/documents/hooks';
+import { docKeys, useChildren, useDocument, useRecordVisit } from '@/lib/documents/hooks';
 import { canEdit } from '@/lib/documents/tree';
 import { formatDateTime } from '@/lib/workspaces/model';
 import { DocIcon, PrivateMark, untitled } from './doc-icon';
 import { pageHref, useCreatePage } from './page-dialogs';
 import { PageMenu } from './page-menu';
+import { PageTitle } from './page-title';
 import { ACCESS_LABEL, ShareDialog } from './share-dialog';
 
+// The editor (TipTap, Yjs, the provider) loads only on pages, keeping other routes light.
+const DocumentEditor = dynamic(() => import('@/components/editor/document-editor'), {
+  ssr: false,
+  loading: () => (
+    <div className="space-y-3 py-2" aria-hidden="true">
+      <Skeleton className="h-4 w-11/12" />
+      <Skeleton className="h-4 w-9/12" />
+    </div>
+  ),
+});
+
 /**
- * One page: its title, place and access, its sub-pages and the actions on it. The collaborative
- * editor for its content arrives in M6; nothing here reads or shows content.
+ * One page: its title (REST), its body (the collaborative editor, through the collab server only),
+ * its place and access, sub-pages and the actions on it.
  */
 export function DocumentView({ documentId }: { documentId: string }) {
   const ws = useCurrentWorkspace();
@@ -31,6 +45,11 @@ export function DocumentView({ documentId }: { documentId: string }) {
   const visit = useRecordVisit(ws.id);
   const create = useCreatePage(ws);
   const [sharing, setSharing] = useState(false);
+  const qc = useQueryClient();
+  // The server closed the page for us: what the tree and this page show is out of date too.
+  const onLostAccess = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: docKeys.all(ws.id) });
+  }, [qc, ws.id]);
 
   const loaded = doc.data?.id;
   useEffect(() => {
@@ -75,12 +94,16 @@ export function DocumentView({ documentId }: { documentId: string }) {
   const kids = children.data?.pages.flatMap((p) => p.items) ?? [];
 
   return (
-    <article>
+    <article className="mx-auto w-full max-w-3xl">
       <header className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0">
-          <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight sm:text-2xl">
-            <DocIcon emoji={d.iconEmoji} className="text-2xl" />
-            <span className="truncate">{title}</span>
+        <div className="min-w-0 flex-1">
+          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight sm:text-3xl">
+            <DocIcon emoji={d.iconEmoji} className="text-2xl sm:text-3xl" />
+            {canEdit(d.access) ? (
+              <PageTitle ws={ws} page={d} />
+            ) : (
+              <span className="truncate">{title}</span>
+            )}
           </h1>
           <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <Badge tone={d.visibility === 'PRIVATE' ? 'warning' : 'neutral'}>
@@ -109,11 +132,9 @@ export function DocumentView({ documentId }: { documentId: string }) {
         </div>
       </header>
 
-      <div className="rounded-lg border border-dashed border-border px-4 py-10 text-center text-sm text-muted-foreground">
-        Collaborative editing for this page arrives in the next release.
-      </div>
+      <DocumentEditor ws={ws} documentId={d.id} access={d.access} onLostAccess={onLostAccess} />
 
-      <section className="mt-8" aria-labelledby="subpages">
+      <section className="mt-12 border-t border-border pt-6" aria-labelledby="subpages">
         <div className="mb-3 flex items-center justify-between">
           <h2 id="subpages" className="text-sm font-medium text-muted-foreground">
             Sub-pages

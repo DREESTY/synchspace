@@ -6,6 +6,7 @@ import { type Authorizer, HttpAuthorizer } from './auth/authorizer.js';
 import { JwksCache } from './auth/jwks.js';
 import type { Config } from './config.js';
 import { AccessControl } from './extensions/access-control.js';
+import { Presence } from './extensions/presence.js';
 import { RevocationSubscriber } from './extensions/revocation-subscriber.js';
 import { createLogger } from './logger.js';
 import { Metrics } from './metrics.js';
@@ -93,7 +94,7 @@ export function createCollabApp(config: Config, deps: CollabDeps = {}): CollabAp
     port: config.COLLAB_PORT,
     host: config.COLLAB_HOST,
     logger,
-    extensions: [access, persistence],
+    extensions: [access, new Presence(), persistence],
     debounce: config.COLLAB_PERSIST_DEBOUNCE_MS,
     maxDebounce: config.COLLAB_PERSIST_MAX_DEBOUNCE_MS,
     metrics: () =>

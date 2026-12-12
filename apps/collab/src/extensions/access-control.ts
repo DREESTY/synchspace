@@ -79,7 +79,7 @@ export class RoomSession {
 
 type Mode = 'fail-closed' | 'fail-open';
 
-function sessionOf(context: unknown): RoomSession | undefined {
+export function sessionOf(context: unknown): RoomSession | undefined {
   const s = (context as { session?: unknown } | null | undefined)?.session;
   return s instanceof RoomSession ? s : undefined;
 }

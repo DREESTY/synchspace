@@ -5,6 +5,7 @@ import * as Y from 'yjs';
 
 // Hocuspocus wire format: varString documentName, varUint messageType, payload.
 const SYNC = 0;
+const AWARENESS = 1;
 const AUTH = 2;
 const QUERY_AWARENESS = 3;
 const SYNC_REPLY = 4;
@@ -33,6 +34,8 @@ export class TestClient {
   /** Sync status answers: true = applied, false = refused (read-only). */
   readonly syncStatus: boolean[] = [];
   tokenRequests = 0;
+  /** Presence (awareness) states the server relayed, by Yjs client id; null = removed. */
+  readonly presence = new Map<number, Record<string, unknown> | null>();
   /** The server's initial state arrived (sync step 2): the document is loaded. */
   synced = false;
   /** Answer token requests with this (undefined: ignore them). */
@@ -118,9 +121,52 @@ export class TestClient {
     return this.doc.getText('content').toString();
   }
 
+  /** Adds a paragraph at the start of the editor's document fragment (as the web editor stores it). */
+  typeParagraph(text: string, field = 'default'): void {
+    const p = new Y.XmlElement('paragraph');
+    p.insert(0, [new Y.XmlText(text)]);
+    this.doc.getXmlFragment(field).insert(0, [p]);
+  }
+
+  /** The editor document's plain text, one line per top-level block. */
+  paragraphs(field = 'default'): string[] {
+    return this.doc
+      .getXmlFragment(field)
+      .toArray()
+      .map((n) => (n instanceof Y.XmlElement ? textOf(n) : n.toString()));
+  }
+
   /** Sends an arbitrary Yjs update as this client (as if typed), bypassing the local doc. */
   sendUpdate(update: Uint8Array): void {
     this.sendSync((enc) => syncProtocol.writeUpdate(enc, update));
+  }
+
+  /**
+   * Publishes presence entries as raw awareness: `clientId` defaults to this document's own, so a
+   * test can also claim someone else's id. `state: null` removes the entry.
+   */
+  sendPresence(
+    entries: Array<{ clientId?: number; clock: number; state: Record<string, unknown> | null }>,
+  ): void {
+    const update = encoding.createEncoder();
+    encoding.writeVarUint(update, entries.length);
+    for (const e of entries) {
+      encoding.writeVarUint(update, e.clientId ?? this.doc.clientID);
+      encoding.writeVarUint(update, e.clock);
+      encoding.writeVarString(update, JSON.stringify(e.state));
+    }
+    this.sendRaw((enc) => {
+      encoding.writeVarUint(enc, AWARENESS);
+      encoding.writeVarUint8Array(enc, encoding.toUint8Array(update));
+    });
+  }
+
+  async waitPresence(
+    check: (p: Map<number, Record<string, unknown> | null>) => boolean,
+    what = 'presence',
+    timeoutMs = 5_000,
+  ): Promise<void> {
+    await waitFor(() => check(this.presence), timeoutMs, `${what} at ${this.name}`);
   }
 
   /** Sends the client's current token (or another) in a token-sync message. */
@@ -239,8 +285,22 @@ export class TestClient {
       case SYNC_STATUS:
         this.syncStatus.push(decoding.readVarUint(dec) === 1);
         break;
+      case AWARENESS: {
+        const update = decoding.createDecoder(decoding.readVarUint8Array(dec));
+        const n = decoding.readVarUint(update);
+        for (let i = 0; i < n; i++) {
+          const clientId = decoding.readVarUint(update);
+          decoding.readVarUint(update); // clock
+          const state = JSON.parse(decoding.readVarString(update)) as Record<
+            string,
+            unknown
+          > | null;
+          this.presence.set(clientId, state);
+        }
+        break;
+      }
       default:
-        break; // awareness and others: not needed here
+        break;
     }
   }
 }
@@ -258,3 +318,11 @@ export async function waitFor(
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function textOf(el: Y.XmlElement | Y.XmlText): string {
+  if (el instanceof Y.XmlText) return el.toString().replace(/<[^>]+>/g, '');
+  return el
+    .toArray()
+    .map((c) => textOf(c as Y.XmlElement | Y.XmlText))
+    .join('');
+}

@@ -226,6 +226,14 @@ Later (Phase 5 and later): indexing and revision endpoints between collab and ba
 - **Auth:** the Hocuspocus auth message carries the access token. The token function must return the latest token on every reconnect and when the server asks for one (about 60 s before `exp`). A refreshed token must be for the same user.
 - **Readiness:** the server sends the document only after authorization; wait for the provider's `synced`.
 - **Access levels:** VIEW and COMMENT are read-only. Their document updates are dropped, and SyncStatus answers `false`.
+- **Content:** the web editor (Phase 4 M6) keeps the page body in the Y.XmlFragment `default`, in the schema of `@syncspace/shared/editor` (`documentExtensions()`). Other fields are ignored by the editor.
+- **Presence (awareness, M6):** every connection, read-only ones included, may publish awareness. The server rewrites each entry before relaying it:
+  - `user` becomes `{id, color?}`: `id` is always the connection's verified user id (whatever the client sent); `color` is kept only if it is `#rrggbb`;
+  - `cursor` is kept only as exactly `{anchor, head}` (Yjs relative positions) and at most 1 KB, otherwise dropped;
+  - every other field is dropped;
+  - a connection may only set or remove the awareness client ids it introduced first; entries for another open connection's client ids are discarded.
+
+  Names and avatars are not part of awareness: clients look the user id up in the workspace member list.
 
 Stateless messages, server → client (JSON):
 - `{type:"persisted", snapshot: base64, stateVector: base64}` — sent after the database COMMIT. Every update `u` with `Y.snapshotContainsUpdate(decodeSnapshot(snapshot), u)` is durable. Show "Saved" only when all local updates are covered; the state vector alone misses deletions.

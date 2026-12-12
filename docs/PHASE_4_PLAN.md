@@ -420,6 +420,23 @@ Order follows dependency and value: schema → API → permissions → collabora
    - restart the collab server mid-session → content intact.
 10. **Definition of done:** all suites green; keyboard and screen reader pass on the editor toolbar; ARCHITECTURE §4/§5 statuses match.
 
+**M6 as built (2026-12-12):** as planned, with these refinements:
+- **Dependencies beyond Decision E's list**, each needed for a requested feature or by TipTap 3's package layout (versions pinned):
+  - `@tiptap/extension-text-style`, `@tiptap/extension-highlight`, `@tiptap/extension-text-align` (text colour, highlight, alignment);
+  - `@tiptap/extension-collaboration-caret` (live cursors and selections);
+  - `@tiptap/extension-list` and `@tiptap/extensions` (TipTap 3 ships the task list and the placeholder there, not in the packages named in Decision E);
+  - `@tiptap/y-tiptap` (the required peer of the collaboration extensions), `y-protocols` (deduplicated to one version).
+
+  Underline and link are part of StarterKit 3; the link extension is replaced by `SafeLink`.
+- **Richer formatting than item 2 listed:** underline, text and highlight colours, text alignment, H1–H3, a contextual toolbar on selection and a `/` menu. Colours are a fixed palette stored by name (`data-text-color`, `data-color`), never as CSS, so stored content can't carry styles.
+- **Presence is stamped by the server** (planned for later): the collab server rewrites awareness (verified user id, validated colour and cursor, nothing else) and stops one connection from overwriting another's entries. Names and avatars come from the member list.
+- **COMMENT is read-only** until comments exist (Phase 6), with its own notice.
+- **No CSP exists in the app yet**, so item 7's "CSP updated with `connect-src`" has nothing to update. A site-wide CSP is Phase 10's (PROGRESS, Phase 2 notes); the collab origin must be in its `connect-src`.
+- **The page title** is edited in place on the page for EDIT and OWNER (REST, with the page's version); readers see plain text.
+- **Unsaved changes** are guarded on sign-out (confirmation) and on closing the tab (`beforeunload`), since there is no local persistence yet.
+- **Hung handshakes:** a connection that hasn't authenticated and synced within 15 s is dropped and retried (found by the restart e2e test).
+- **Restart test:** the e2e test runs its own collab server on port 1235 (same backend, Postgres and Redis), routes the page's socket to it, and stops and starts it mid-session.
+
 ### M7 — Attachments (images and PDF)
 
 1. **Objective:** images in documents and file attachments, stored privately.

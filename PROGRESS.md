@@ -407,6 +407,7 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 | M3 Sharing: member grants (VIEW/COMMENT/EDIT), visibility, ownership transfer, admin list of private pages, departure cleanup, `RevocationPublisher` (Redis, after commit), web client | ✅ | `mvnw verify` 361/361 (23 new); JS 162/162 (3 new), lint/format/typecheck clean (2026-12-11); no migration |
 | M4 Collaboration server: JWT (JWKS) auth, backend authorize channel (service token), Postgres Yjs persistence with commit acknowledgement, retry and compaction, Redis revocation subscriber (SESSION/USER events new), race guards, size limits, metrics | ✅ | `mvnw verify` 374/374 (13 new); collab integration 44/44 (real Postgres + Redis, injected DB and Redis failures) and unit 18/18; JS 177/177 (shared 10, collab 18, web 149; 1 new web test); Playwright e2e 35/35 (3 new, real backend + collab); lint/format/typecheck clean (2026-12-11); no migration |
 | M5 Document tree, trash and sharing UI: lazy sidebar tree (ARIA tree, keyboard, drag and drop + "Move to…"/Move up/down, optimistic moves with rollback), Pages index, page view with path breadcrumbs, trash, share dialog, admin private-pages list | ✅ | `mvnw verify` 374/374 (no backend change); JS 202/202 (shared 10, collab 18, web 174; 25 new web tests); collab integration 44/44; Playwright e2e 41/41 (6 new documents scenarios, real backend + collab); format/lint/typecheck exit 0, builds OK (2026-12-12); no migration |
+| M6 Collaborative editor: TipTap 3 on Yjs via `@hocuspocus/provider`, shared schema with link sanitising and palette colours, toolbar, selection toolbar and `/` menu, live carets and presence (server-stamped awareness), acknowledgement-based save status, read-only VIEW/COMMENT, lost-access state, inline title, unsaved-changes guards | ✅ | `mvnw verify` 374/374 (no backend change); JS 271/271 (shared 44, collab 18, web 209; 69 new); collab integration 48/48 (4 new); Playwright e2e 48/48 (7 new editor scenarios, real stack incl. a collab restart); format/lint/typecheck exit 0, builds OK (2026-12-12); no migration |
 
 ### M1 — schema, domain model, access policy
 - **Policy** (`DocumentAccessPolicyTest`, 11 tests): every role × visibility × ownership × grant × trash combination (64 live + 64 trashed + non-members) against a hand-written table. A dedicated test asserts that workspace OWNER/ADMIN get NONE on someone else's private document, live or trashed, while still being able to list, transfer and delete it. Grants never lower access and never give MANAGE.
@@ -579,7 +580,7 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 - **Moving.** Drag and drop (onto a page: inside it; its top or bottom edge: before or after it), or the menu: **Move to…** (a destination picker), **Move up/down**. A move shows at once and is undone if the server refuses it, with the API's message.
 - **Actions follow the API's rules** (`lib/documents/tree.ts` mirrors `DocumentAccessPolicy`): viewers can't create; edit actions need EDIT; trash needs the owner or a workspace OWNER/ADMIN; sharing controls only with full access. The API still decides; a refusal is shown as returned.
 - **Pages** (`/w/[slug]/documents`, was a placeholder): recently opened and all top-level pages, New page.
-- **A page** (`/w/[slug]/d/[docId]`): title, visibility, your access, sub-pages, actions; records the visit. Missing and not-yours pages look the same. The editor arrives in M6; nothing here reads content.
+- **A page** (`/w/[slug]/d/[docId]`): title, visibility, your access, sub-pages, actions; records the visit. Missing and not-yours pages look the same. (The editor arrived in M6.)
 - **Breadcrumbs** show the page's path (ancestors you can see), then its title.
 - **Trash** (`/documents/trash`): restore, delete for good after confirming, days left.
 - **Share dialog**: visibility, people with access (change, remove, effective access a role limits), add a current member (viewers capped at comment), transfer ownership (non-viewers; the owner may keep access).
@@ -592,6 +593,26 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 ![Page tree](docs/screenshots/phase-4-m5-page-tree.png)
 
 ![Share dialog](docs/screenshots/phase-4-m5-share-dialog.png)
+
+### M6 — collaborative editor
+- **Editor** (`components/editor/`, loaded with `next/dynamic` on page routes only): TipTap 3 on the page's Yjs document through `@hocuspocus/provider`; no other persistence path. Paragraphs, H1–H3, bold, italic, underline, strikethrough, inline code, text colour and highlight (fixed palettes), bulleted, numbered and check lists, quote, code block, divider, links, alignment, undo/redo (Yjs history), shortcuts (Mod-B/I/U/K, Markdown-style input rules), an empty-page placeholder.
+- **Toolbar** (`role=toolbar`, one tab stop, arrow keys, `aria-pressed`, labelled colour and alignment menus) in a sticky bar with presence and save status; a **selection toolbar** for quick marks; a **`/` menu** (listbox, filter as you type, arrows, Enter or Tab, Escape; announced through `aria-activedescendant`; not in code blocks).
+- **Schema in one place** (`packages/shared/src/editor`, exported as `@syncspace/shared/editor`): `documentExtensions()`, `SafeLink`, palette text colour and highlight, `safeHref` (http, https and mailto only; no credentials, control characters or over-long URLs; a bare host gets `https://`). Links are re-checked when rendered and always carry `rel="noopener noreferrer nofollow"` and `target=_blank`. Colours are stored as palette names in `data-*` attributes, never as CSS. Paste goes through the schema: unknown tags, attributes, styles and handlers are dropped.
+- **Collaboration**: live carets and selections labelled with names from the member list; presence avatars; the collab server now stamps awareness with the verified user id and keeps one connection from overwriting another's (`apps/collab/src/extensions/presence.ts`).
+- **Save status** (`lib/collab/`): Connecting, Saving, Saved, Offline, Reconnecting, Not saved, Lost access, Signed out. "Saved" means a `persisted` snapshot covers every local change (`Y.snapshotContainsUpdate`). Backoff 1 s to 30 s with jitter, immediate retry when the browser is back online, token refresh through `refreshSession()` before expiry and after a refusal, a 15 s handshake watchdog, no reconnect after `access-revoked`/`not-found`/`document-deleted` (content hidden, tree refreshed).
+- **Permissions**: the editor is editable only when the server opened a writable connection (VIEW and COMMENT are read-only, with their own notice; COMMENT stays read-only until comments exist). Toolbar, `/` menu, link dialog and title editing are not rendered for readers, and the server drops their writes anyway (tested with a raw client).
+- **Title**: edited in place by EDIT and OWNER (REST, with the page's version, conflicts shown and reloaded).
+- **Unsaved changes**: confirmation before signing out, and the browser's leave-page warning, while changes wait for acknowledgement.
+- **Found and fixed while testing:**
+  - the provider did not attach to the socket it was given, so nothing was sent;
+  - a socket that opens but never completes the handshake left the page waiting forever (the provider only checks sockets that have received a message). The session now drops and retries a handshake that hasn't finished in 15 s (unit test, mutation-checked; e2e restart test);
+  - refusals were counted up to three times per socket (auth message, CLOSE message, socket close).
+- **Tests:**
+  - shared: link sanitiser allow/deny tables, palettes, schema contents, JSON ⇄ Yjs round trip, render-time re-checks;
+  - collab integration `presence.test.ts` (4, mutation-checked): stamped id, field filtering, no overwriting or removing another's presence, readers present and removed on disconnect;
+  - web unit: status rules, acknowledgement tracker on real Yjs documents (deletions acknowledged only once stored), the session (watchdog, terminal closes, auth refusal limit, signed out, too large, acknowledgements);
+  - web components on a real TipTap editor with the production schema: hostile paste, safe link attributes, toolbar state and block type, toolbar tab stop, `/` menu (filter, insert, Escape, not in code), link dialog refuses unsafe URLs (mutation-checked), save indicator, presence bar;
+  - e2e `editor.spec.ts` (7, real stack): write and format, link dialog, title, reload; two people at once with presence, carets and convergence; VIEW and COMMENT read-only and server-side refusal; revocation while open; connection cut and offline, with changes acknowledged once and stored once; collab server restart mid-session; hostile paste in the browser.
 
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
@@ -618,4 +639,4 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 M6 (collaborative editor), after the owner approves M5.
+- Phase 4 M7 (attachments: images and PDF), after the owner approves M6.
