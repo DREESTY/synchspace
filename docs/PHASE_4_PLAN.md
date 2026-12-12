@@ -542,6 +542,11 @@ Order follows dependency and value: schema → API → permissions → collabora
 - **Web:** "From template" on the Pages index and "Add sub-page from template…" in the page menu (a picker with Blank, the four built-ins and readable workspace templates); "Duplicate" and "Save as template…" in the page menu; a Templates page (use, rename, trash, empty state); templates open like pages, with a Template badge and no tree actions.
 
 
+**M8 review (2026-12-13).** An independent review before M9 found that the validator's idea of where a struct lands could differ from Yjs's, and fixed it without relaxing any rule (details in PROGRESS.md, "M8 — security and reliability review", and ARCHITECTURE.md §4c):
+- references to clocks the server already has resolve to the server's items; a struct overlapping them must continue in the place the server's item is in; a client listed twice in one update is refused; clocks after a gap are held by Yjs and can only be superseded by checked content;
+- an update is checked and applied in one synchronous step (access control applies it; Hocuspocus's own apply is then a no-op), with persistence's size limit checked just before;
+- the web session removes top-level content the editor binding can't show (pre-M8 pages only) before the editor binds, so such a page can still be opened.
+
 ### M9 — Integration, end-to-end, CI and phase QA
 
 1. **Objective:** prove Phase 4 end to end and close the gate.

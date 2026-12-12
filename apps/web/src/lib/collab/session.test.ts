@@ -221,10 +221,12 @@ describe('CollabSession', () => {
   });
 
   describe('unsaved changes', () => {
-    const type = (s: CollabSession, text = 'hi') =>
-      inner(s)
-        .doc.getXmlFragment('default')
-        .insert(0, [new Y.XmlText(text)]);
+    /** Types as the editor does: a paragraph with text (top-level text is never written). */
+    const type = (s: CollabSession, text = 'hi') => {
+      const p = new Y.XmlElement('paragraph');
+      p.insert(0, [new Y.XmlText(text)]);
+      inner(s).doc.getXmlFragment('default').insert(0, [p]);
+    };
     const ack = (s: CollabSession) => {
       const server = new Y.Doc({ gc: false });
       Y.applyUpdate(server, Y.encodeStateAsUpdate(inner(s).doc));

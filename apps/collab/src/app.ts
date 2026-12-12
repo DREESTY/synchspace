@@ -69,6 +69,8 @@ export function createCollabApp(config: Config, deps: CollabDeps = {}): CollabAp
     recheckIntervalMs: config.COLLAB_RECHECK_INTERVAL_MS,
     writeLeaseMs: config.COLLAB_WRITE_LEASE_MS,
     degradedRecheckIntervalMs: config.COLLAB_DEGRADED_RECHECK_INTERVAL_MS,
+    // The size limit, checked again just before access control applies a write itself.
+    beforeApply: (name, message) => persistence.admit(name, message),
     ...(deps.tokenRefreshLeadMs !== undefined
       ? { tokenRefreshLeadMs: deps.tokenRefreshLeadMs }
       : {}),

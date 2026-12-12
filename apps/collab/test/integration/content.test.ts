@@ -1,3 +1,4 @@
+import * as encoding from 'lib0/encoding';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
@@ -169,6 +170,54 @@ describe('content rules for incoming updates', () => {
       await bob.waitPersisted();
     },
   );
+
+  it('applies a write as it was checked, even if another connection writes while later hooks run', async () => {
+    // A later hook that awaits real I/O opens a window between the content check and the apply.
+    // Writer A adds a paragraph as client K; writer B claims K's clock was collected and adds an
+    // iframe after it. Checked before A's write lands, B's iframe looks like it follows collected
+    // content; applied after it, Yjs would put it next to A's paragraph, at the top level.
+    const f = await fixture();
+    const s = await start();
+    const a = await open(s, f);
+    const b = await open(s, f);
+    await sleep(200); // both connections idle
+    const extensions = s.app.server.hocuspocus.configuration.extensions;
+    extensions.splice(1, 0, {
+      extensionName: 'test-slow-hook',
+      beforeHandleMessage: () => sleep(150),
+    } as never);
+    const K = 424242;
+    const write = (structs: (Y.Item | Y.GC)[]) => {
+      const e = new Y.UpdateEncoderV1();
+      encoding.writeVarUint(e.restEncoder, 1);
+      encoding.writeVarUint(e.restEncoder, structs.length);
+      e.writeClient(K);
+      encoding.writeVarUint(e.restEncoder, structs[0]!.id.clock);
+      for (const st of structs) st.write(e, 0);
+      encoding.writeVarUint(e.restEncoder, 0);
+      return e.toUint8Array();
+    };
+    const item = (clock: number, origin: Y.ID | null, parent: string | null, name: string) =>
+      new Y.Item(
+        Y.createID(K, clock),
+        null,
+        origin,
+        null,
+        null,
+        parent as never,
+        null,
+        new Y.ContentType(new Y.XmlElement(name)),
+      );
+    a.sendUpdate(write([item(0, null, DOCUMENT_FRAGMENT, 'paragraph')]));
+    await sleep(30);
+    b.sendUpdate(write([new Y.GC(Y.createID(K, 0), 1), item(1, Y.createID(K, 0), null, 'iframe')]));
+    expect(await b.waitClosed()).toBe('invalid-content');
+    await waitFor(() => frag(a.doc).length > 0);
+    await a.waitPersisted();
+    const stored = await storedDoc(f.documentId);
+    expect(frag(stored).toString()).not.toContain('iframe');
+    expect(frag(a.doc).toString()).not.toContain('iframe');
+  });
 
   it('refuses it in a sync step 2 too, and refuses messages that are not updates', async () => {
     const f = await fixture();

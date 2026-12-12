@@ -1,9 +1,11 @@
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { isCaretCursor } from '@syncspace/shared';
+import { DOCUMENT_FRAGMENT } from '@syncspace/shared/editor';
 import * as Y from 'yjs';
 import { refreshSession, subscribe as onAuthBroadcast } from '../auth/session';
 import { getAccessToken, isExpiring } from '../auth/token-store';
 import { AckTracker } from './ack-tracker';
+import { guardRootContent, ROOT_CLEANUP } from './root-guard';
 import {
   canStillSave,
   type CannotSaveReason,
@@ -183,6 +185,13 @@ export class CollabSession {
       awareness.on('change', clean);
       this.cleanups.push(() => awareness.off('change', clean));
     }
+    // Before the editor binds: a page stored before M8 may hold top-level content the editor
+    // can't show, and would otherwise fail to open for everyone.
+    this.cleanups.push(
+      guardRootContent(this.doc.getXmlFragment(DOCUMENT_FRAGMENT), () =>
+        this.readOnly ? this.provider : ROOT_CLEANUP,
+      ),
+    );
     this.tracker = new AckTracker(this.doc, this.provider, () => this.update());
     this.snapshot = this.compute();
     live.add(this);

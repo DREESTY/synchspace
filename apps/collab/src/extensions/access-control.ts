@@ -8,6 +8,7 @@ import type {
   onTokenSyncPayload,
 } from '@hocuspocus/server';
 import type { Logger } from 'pino';
+import * as Y from 'yjs';
 import {
   type Access,
   type AuthorizeResult,
@@ -46,6 +47,11 @@ export interface AccessControlOptions {
   degradedRecheckIntervalMs?: number;
   /** The content rules updates are checked against (default: the shared document schema's). */
   contentModel?: ContentModel;
+  /**
+   * Last word on a write that passed every check, just before it is applied (persistence's
+   * document size limit); throws a refusal to stop it.
+   */
+  beforeApply?: (documentName: string, message: Uint8Array) => void;
 }
 
 type Heartbeat = Extract<RevocationEvent, { scope: 'HEARTBEAT' }>;
@@ -246,9 +252,20 @@ export class AccessControl implements Extension {
       update = null;
       this.refuseContent(s, 'malformed');
     }
-    if (update) {
-      const verdict = validateUpdate(data.document, update, this.model);
-      if (!verdict.ok) this.refuseContent(s, verdict.reason);
+    if (!update) return;
+    // Checked and applied in one go, with nothing awaited in between: Hocuspocus would apply it
+    // only after the remaining hooks, by which time another connection's write may have changed
+    // what the update's references resolve to, and so where its content lands. Its own apply is
+    // then a no-op (Yjs skips what it has), and it acknowledges as usual. Same origin as its own,
+    // so onChange, persistence and broadcast see a connection's write.
+    const verdict = validateUpdate(data.document, update, this.model);
+    if (!verdict.ok) this.refuseContent(s, verdict.reason);
+    if (data.connection.readOnly) return; // Hocuspocus drops it
+    this.opts.beforeApply?.(data.documentName, data.update);
+    try {
+      Y.applyUpdate(data.document, update, { source: 'connection', connection: data.connection });
+    } catch {
+      this.refuseContent(s, 'malformed');
     }
   }
 

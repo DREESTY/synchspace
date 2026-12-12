@@ -737,6 +737,42 @@ Independent review of M7 before M8; no new features. Findings and outcome:
   - built-in templates have no localisation.
 - **Verified (2026-12-13):** format, lint, typecheck exit 0; JS unit 445/445 (shared 118, collab 67, web 260); builds OK; collab integration 66/66; backend `mvnw clean verify` 442/442 (15 new); Playwright e2e 58/58 (real stack, Edge; 4 new). The first full run failed format (the new e2e spec, unformatted) and 4 backend tests. Those 4 were not a code fault: the mutation script restored a source file with an older timestamp, so Maven kept the mutant's compiled class. The script now touches restored files, the regression builds the backend with `clean`, the tree was checked for mutant text, and the whole suite was rerun from the start.
 
+### M8 — security and reliability review
+Independent review of M8 before M9; no new features, no rule relaxed. Findings and outcome:
+- **High, fixed — the validator could be made to check a different place than Yjs uses.** It resolved references against the update's own structs first, while Yjs skips clocks it already has and links content to its own items. Each of these crafted updates was reproduced in a test getting an `iframe` or `script` element into the page:
+  - re-sending already-stored clocks as collected (GC), then adding an element after them;
+  - a struct that partly overlaps stored clocks, whose new part Yjs links after the stored item, in another list;
+  - a client listed twice in one update: Yjs keeps only the last entry, but `decodeUpdate` runs both together, so another client's struct could pass against the ignored entry, wait in Yjs's pending queue, and land later.
+
+  Fix (`validate-update.ts`):
+  - references resolve to the server's items below its clock;
+  - an overlapping struct must continue in the place of the server's item;
+  - entry headers are read the way Yjs reads them, and a duplicated client is refused;
+  - clocks after a gap are held: an update filling the gap must cover all of them, and one adding to them must start after them, so held content is only ever replaced by checked content.
+
+  A same-client update arriving before the edits it builds on (during a reconnect) is now held instead of refused.
+- **High, fixed — some pages saved before M8 could not be opened.** y-tiptap drops invalid content further down the page but throws on anything other than an element at the top level, so such a page broke the editor for everyone who opened it. The server never rewrites stored content (decision 5), so the page stayed broken. Fix: the web session removes top-level non-elements before the editor binds (`lib/collab/root-guard.ts`). An editor's removal is an ordinary deletion, sent and saved; a viewer's stays local. The server kept a backup before anyone could change the page. Test `legacy-content.test.ts` (4, the real binding; the editor throws without the guard).
+- **Medium, fixed — check and apply were separate steps.** Hocuspocus applied an update only after the remaining message hooks, so another connection's write could land in between and change where the checked update's content goes. No current hook waits on I/O there, but a test with a slow hook reproduced it. Fix: access control applies the update itself right after the check, after persistence's size limit (`Persistence.admit`, no longer a hook of its own: as a hook it would now run after the apply). Hocuspocus's own apply is then a no-op, with the same transaction origin and the same acknowledgement.
+- **Low, open:**
+  - an update referring to another client's content the server doesn't have is refused and the connection closed (`unknown-parent`); an honest client never does this, because the server relays only what it has applied;
+  - copied files are queued for deletion with a 1-hour grace period, so a page creation taking longer than that would lose its copies;
+  - a source file deleted while a duplicate is being made fails the request (retrying works, without that file);
+  - "deletions are always allowed" lets an editor remove a required attribute (an image's id, say); the editor then drops the node, which that editor could have deleted anyway;
+  - huge deleted ranges or GC lengths cost one struct each and are bounded by the update size limit.
+- **No issue found:**
+  - no message path reaches the document other than sync step 2 and update; every other apply is server-side (load, compaction, first content from cleaned JSON);
+  - concurrent editing: eight editors at once over five seeds, editing text, lists and tasks, online and offline, with merged batches, resends and random delivery order; all accepted, all converge, and the result fits the rules. Text typed into a block deleted at the same time is accepted in either order;
+  - legacy pages: served unchanged, backed up once, adding to old junk is refused, deletions accepted. The app role is refused on `document_content_backups` (checked on the live database), and deleting a page still removes its backup through the FK cascade;
+  - templates and copies: built-in keys pinned on both sides; the template list filtered by access; grants never copied; copies of private pages private; source access re-checked at creation and at first open; file ids remapped, unmapped ids dropped; quota re-checked under the lock; retries and concurrent retries copy nothing twice; failures discard their copies;
+  - V11: CASE-based check, unique copy index, nullable source fields, upgrade from V10 (test), each migration transactional.
+- **Mutation checks** (made, run, restored; a mutant counts only if it compiled and the named test ran and failed):
+  - requested: disable validation; skip attribute validation; allow unknown node types; bypass attachment-id remapping; remove private-source protection; remove the quota recheck; let a rejected update be applied and acknowledged;
+  - earlier M8 mutants: mark values, inferred attribute keys, double initialisation, null-tolerant parsing, creator-can-read, quota precheck;
+  - this review's fixes: own structs before the server's, no overlap check, duplicate client entries, uncovered held clocks, no atomic apply, no root guard.
+
+  All were caught. One equivalent mutant: the older run-level duplicate check is now unreachable behind the header check and stays as a backstop. The duplicate-entry test first failed on the unmutated code, which is how the adjacent-entry case was found.
+- **Verified (2026-12-13):** format, lint, typecheck exit 0; JS unit 459/459 (shared 118, collab 77, web 264); builds OK; collab integration 67/67; backend `mvnw clean verify` 442/442; Playwright e2e 58/58 (real stack, Edge). Before the full run, a web session test failed: its typing helper wrote text at the top level, which the new guard removes. The helper now types a paragraph, as the editor does; the assertion is unchanged.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -762,6 +798,6 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 M8 is implemented and committed locally (not pushed), awaiting the owner's review.
+- Phase 4 M8 and its security and reliability review are committed locally (not pushed), awaiting the owner's approval.
 - Phase 4 M9 (integration, end-to-end, CI and phase QA), after the owner approves it to start.
 - Separate security follow-up (Phase 3, not part of Phase 4): workspace avatar uploads can be swapped after validation, like M7's attachments were; apply the same fix.

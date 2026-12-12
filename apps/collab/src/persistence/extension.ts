@@ -2,7 +2,6 @@ import type {
   Document,
   Extension,
   afterUnloadDocumentPayload,
-  beforeHandleMessagePayload,
   onLoadDocumentPayload,
   onStoreDocumentPayload,
 } from '@hocuspocus/server';
@@ -156,9 +155,14 @@ export class Persistence implements Extension {
     if (this.needsCompaction(st)) void this.enqueue(st, () => this.compact(st));
   }
 
-  async beforeHandleMessage({ documentName, update }: beforeHandleMessagePayload): Promise<void> {
+  /**
+   * Throws `too-large` if the message would take the stored document past its limit. Called by
+   * access control right before it applies a write (not a hook of its own: a hook would run after
+   * that apply).
+   */
+  admit(documentName: string, message: Uint8Array): void {
     const st = this.states.get(documentName);
-    if (st && st.size + update.byteLength > this.opts.maxDocumentBytes) throw refusal('too-large');
+    if (st && st.size + message.byteLength > this.opts.maxDocumentBytes) throw refusal('too-large');
   }
 
   async onStoreDocument(payload: onStoreDocumentPayload): Promise<void> {
