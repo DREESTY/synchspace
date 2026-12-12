@@ -7,6 +7,7 @@ import { TextAlign } from '@tiptap/extension-text-align';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { Link } from '@tiptap/extension-link';
 import { StarterKit } from '@tiptap/starter-kit';
+import { AttachmentImage, FileAttachment } from './attachments.js';
 import { HIGHLIGHT_COLORS, paletteName, TEXT_COLORS } from './colors.js';
 import { LINK_PROTOCOLS, LINK_RENDER_ATTRIBUTES, safeHref } from './links.js';
 
@@ -173,6 +174,8 @@ export function documentExtensions(): AnyExtension[] {
       types: ['heading', 'paragraph'],
       alignments: [...TEXT_ALIGNMENTS],
     }),
+    AttachmentImage,
+    FileAttachment,
   ];
 }
 

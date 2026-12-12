@@ -8,14 +8,17 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import { Eye, Lock, MessageSquare } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { DOCUMENT_FRAGMENT, documentExtensions } from '@syncspace/shared/editor';
+import { DOCUMENT_FRAGMENT } from '@syncspace/shared/editor';
+import { useOptionalAttachments } from '@/components/attachments/attachments-context';
 import { buttonVariants } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { DocumentAccess, WorkspaceDetail } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth/auth-context';
+import { ACCEPT_ATTRIBUTE } from '@/lib/attachments/files';
 import { CollabSession, type CollabSnapshot } from '@/lib/collab/session';
 import { useMembers } from '@/lib/workspaces/hooks';
+import { editorDocumentExtensions, insertUploaded, rememberPosition } from './attachment-nodes';
 import { LinkDialog } from './link-dialog';
 import { colorFor, PresenceBar, useCollaborators } from './presence';
 import { SaveIndicator } from './save-indicator';
@@ -113,6 +116,10 @@ function BoundEditor({
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const slashHandler = useRef<((e: KeyboardEvent) => boolean) | null>(null);
   const openLink = useRef(() => setLinkOpen(true));
+  const attachments = useOptionalAttachments();
+  const fileInput = useRef<HTMLInputElement>(null);
+  // Set below once the editor exists; read by paste and drop handlers created with it.
+  const uploadInto = useRef<(files: File[], pos?: number) => boolean>(() => false);
 
   const members = useMembers(ws.id, { query: '', role: '', sort: 'NAME' }, 100);
   const names = useMemo(() => {
@@ -129,7 +136,7 @@ function BoundEditor({
       immediatelyRender: false,
       editable: false,
       extensions: [
-        ...documentExtensions(),
+        ...editorDocumentExtensions(),
         Collaboration.configure({ document: session.doc, field: DOCUMENT_FRAGMENT }),
         CollaborationCaret.configure({
           provider: session.provider,
@@ -172,6 +179,21 @@ function BoundEditor({
         }),
       ],
       editorProps: {
+        // Files pasted or dropped are uploaded, then inserted where they were put. Clipboard data
+        // with text as well (e.g. from a word processor, which adds a picture of the text) is
+        // pasted as text.
+        handlePaste: (_view, event) => {
+          const files = Array.from(event.clipboardData?.files ?? []);
+          if (!files.length || event.clipboardData?.getData('text/plain')) return false;
+          return uploadInto.current(files);
+        },
+        handleDrop: (view, event, _slice, moved) => {
+          const files = Array.from((event as DragEvent).dataTransfer?.files ?? []);
+          if (moved || !files.length) return false;
+          const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
+          event.preventDefault();
+          return uploadInto.current(files, at?.pos);
+        },
         attributes: {
           class: 'ss-prose',
           'aria-label': 'Page content',
@@ -184,6 +206,16 @@ function BoundEditor({
   );
 
   const editable = !snap.readOnly;
+  const canAttach = !!attachments && editable;
+  uploadInto.current = (files, pos) => {
+    if (!editor || !attachments || !canAttach) return false;
+    let at = rememberPosition(editor, pos ?? editor.state.selection.to);
+    attachments.uploadFiles(files, (att) => {
+      // The next file to finish goes after this one, so a batch keeps a sensible order.
+      if (insertUploaded(editor, att, at)) at = rememberPosition(editor, editor.state.selection.to);
+    });
+    return true;
+  };
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     editor.setEditable(editable, false);
@@ -229,7 +261,11 @@ function BoundEditor({
     <section aria-label="Editor" className="relative">
       <div className="sticky top-0 z-20 -mx-2 mb-4 flex min-h-11 items-center gap-3 border-b border-border bg-background/95 px-2 py-1.5 backdrop-blur supports-[backdrop-filter]:bg-background/80">
         {editor && editable ? (
-          <EditorToolbar editor={editor} onLink={() => setLinkOpen(true)} />
+          <EditorToolbar
+            editor={editor}
+            onLink={() => setLinkOpen(true)}
+            {...(canAttach ? { onAttach: () => fileInput.current?.click() } : {})}
+          />
         ) : (
           <div className="flex-1" />
         )}
@@ -282,6 +318,24 @@ function BoundEditor({
           />
         )}
       </div>
+
+      {canAttach && (
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          accept={ACCEPT_ATTRIBUTE}
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden="true"
+          data-testid="editor-file-input"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = '';
+            if (files.length) uploadInto.current(files);
+          }}
+        />
+      )}
 
       {linkOpen && editor && editable && (
         <LinkDialog editor={editor} onClose={() => setLinkOpen(false)} />

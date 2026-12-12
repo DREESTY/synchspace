@@ -154,7 +154,7 @@ class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
         var result = Flyway.configure().dataSource(url(db), "syncspace_migrator", MIGRATOR_PW)
                 .locations("classpath:db/migration").load().migrate();
         assertThat(result.success).isTrue();
-        assertThat(result.targetSchemaVersion).isEqualTo("9"); // V8 documents, V9 document visits
+        assertThat(result.targetSchemaVersion).isEqualTo("10"); // V8 documents, V9 visits, V10 attachments
 
         UUID doc = Ids.newId();
         try (Connection c = DriverManager.getConnection(url(db), "syncspace_app", APP_PW); Statement s = c.createStatement()) {
@@ -178,6 +178,78 @@ class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
             assertThatThrownBy(() -> s.executeQuery("select title from documents"))
                     .hasMessageContaining("permission denied");
             s.executeUpdate("insert into document_updates (document_id, \"update\") values ('" + doc + "', '\\x01')");
+        }
+    }
+
+    /**
+     * Phase 4's V10 applied to an M6 database (V1–V9) with a pending avatar upload and a page: the
+     * avatar upload stays valid, attachment uploads and attachments work for the app role, deleting
+     * an attachment queues its object, and the collab role can't see any of it.
+     */
+    @Test
+    void m6DatabaseUpgradesToAttachments() throws Exception {
+        String db = "syncspace_upgrade_v10";
+        createDatabase(db);
+        Flyway.configure().dataSource(url(db), "syncspace_migrator", MIGRATOR_PW)
+                .locations("classpath:db/migration").target("9").load().migrate();
+
+        UUID owner = Ids.newId();
+        UUID ws = Ids.newId();
+        UUID doc = Ids.newId();
+        UUID avatarUpload = Ids.newId();
+        try (Connection c = DriverManager.getConnection(url(db), "syncspace_app", APP_PW); Statement s = c.createStatement()) {
+            c.setAutoCommit(false);
+            s.executeUpdate("insert into users (id, email, username, password_hash, status) values ('" + owner + "', '"
+                    + owner + "@example.com', 'u" + owner.toString().replace("-", "").substring(20) + "', 'x', 'ACTIVE')");
+            s.executeUpdate("insert into workspaces (id, name, slug, owner_id, created_by) values ('" + ws
+                    + "', 'Phase four', 'phase-four', '" + owner + "', '" + owner + "')");
+            s.executeUpdate("insert into workspace_memberships (workspace_id, user_id, role) values ('" + ws + "', '"
+                    + owner + "', 'OWNER')");
+            s.executeUpdate("insert into documents (id, workspace_id, title, owner_id, created_by, visibility, position)"
+                    + " values ('" + doc + "', '" + ws + "', 'Page', '" + owner + "', '" + owner + "', 'WORKSPACE', 'V')");
+            s.executeUpdate("insert into storage_uploads (id, purpose, workspace_id, object_key, content_type, declared_size,"
+                    + " created_by, expires_at) values ('" + avatarUpload + "', 'WORKSPACE_AVATAR', '" + ws
+                    + "', 'ws/" + ws + "/avatar/a', 'image/png', 10, '" + owner + "', now() + interval '1 hour')");
+            c.commit();
+        }
+
+        var result = Flyway.configure().dataSource(url(db), "syncspace_migrator", MIGRATOR_PW)
+                .locations("classpath:db/migration").load().migrate();
+        assertThat(result.success).isTrue();
+        assertThat(result.targetSchemaVersion).isEqualTo("10");
+
+        UUID upload = Ids.newId();
+        UUID att = Ids.newId();
+        String key = "ws/" + ws + "/att/" + Ids.newId();
+        try (Connection c = DriverManager.getConnection(url(db), "syncspace_app", APP_PW); Statement s = c.createStatement()) {
+            try (ResultSet rs = s.executeQuery("select purpose from storage_uploads where id = '" + avatarUpload + "'")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo("WORKSPACE_AVATAR");
+            }
+            s.executeUpdate("insert into storage_uploads (id, purpose, workspace_id, document_id, filename, object_key,"
+                    + " content_type, declared_size, created_by, expires_at) values ('" + upload + "', 'DOCUMENT_ATTACHMENT', '"
+                    + ws + "', '" + doc + "', 'report.pdf', '" + key + "', 'application/pdf', 598, '" + owner
+                    + "', now() + interval '1 hour')");
+            // An attachment upload needs its page and name.
+            assertThatThrownBy(() -> s.executeUpdate("insert into storage_uploads (id, purpose, workspace_id, object_key,"
+                    + " content_type, declared_size, created_by, expires_at) values ('" + Ids.newId()
+                    + "', 'DOCUMENT_ATTACHMENT', '" + ws + "', 'k2', 'application/pdf', 1, '" + owner + "', now())"))
+                    .hasMessageContaining("storage_uploads_attachment_chk");
+            s.executeUpdate("insert into attachments (id, workspace_id, document_id, upload_id, uploader_id, object_key,"
+                    + " filename, mime_type, size_bytes, sha256) values ('" + att + "', '" + ws + "', '" + doc + "', '"
+                    + upload + "', '" + owner + "', '" + key + "', 'report.pdf', 'application/pdf', 598, '"
+                    + "a".repeat(64) + "')");
+            s.executeUpdate("delete from attachments where id = '" + att + "'");
+            try (ResultSet rs = s.executeQuery("select object_key from storage_deletions")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo(key);
+                assertThat(rs.next()).isFalse();
+            }
+        }
+        try (Connection c = DriverManager.getConnection(url(db), "syncspace_collab", COLLAB_PW);
+                Statement s = c.createStatement()) {
+            assertThatThrownBy(() -> s.executeQuery("select * from attachments"))
+                    .hasMessageContaining("permission denied");
         }
     }
 }

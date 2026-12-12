@@ -46,9 +46,9 @@ public class S3ObjectStorage implements ObjectStorage {
     }
 
     @Override
-    public URI presignDownload(String key, String contentType, Duration ttl) {
+    public URI presignDownload(String key, String contentType, String contentDisposition, Duration ttl) {
         GetObjectRequest get = GetObjectRequest.builder().bucket(bucket).key(key)
-                .responseContentType(contentType).responseContentDisposition("inline")
+                .responseContentType(contentType).responseContentDisposition(contentDisposition)
                 .responseCacheControl("private, max-age=" + Math.max(0, ttl.toSeconds() - 30)).build();
         return URI.create(presigner.presignGetObject(
                 GetObjectPresignRequest.builder().signatureDuration(ttl).getObjectRequest(get).build()).url().toString());

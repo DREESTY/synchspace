@@ -8,6 +8,7 @@ import java.nio.ByteOrder;
 import java.util.Iterator;
 import java.util.Optional;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 
@@ -80,8 +81,14 @@ public final class ImageInspector {
                 int w = reader.getWidth(0);
                 int h = reader.getHeight(0);
                 checkMax(w, h);
-                BufferedImage img = reader.read(0); // full decode: truncated/corrupt data fails here
-                if (img == null || img.getWidth() != w || img.getHeight() != h) {
+                // Full decode: truncated or corrupt data fails here. Large images (beyond what an
+                // avatar may be) are decoded subsampled: every byte is still read and checked, but
+                // the pixel buffer stays bounded (~64 MB), whatever maxSide allows.
+                int step = subsampling(w, h);
+                ImageReadParam param = reader.getDefaultReadParam();
+                if (step > 1) param.setSourceSubsampling(step, step, 0, 0);
+                BufferedImage img = reader.read(0, param);
+                if (img == null || img.getWidth() != ceilDiv(w, step) || img.getHeight() != ceilDiv(h, step)) {
                     throw new InvalidImageException("Unreadable image.");
                 }
                 return new Inspection(format, w, h);
@@ -132,6 +139,19 @@ public final class ImageInspector {
         }
         checkMax(w, h);
         return new Inspection(Format.WEBP, w, h);
+    }
+
+    /** Most pixels decoded at full resolution (4096×4096, the avatar limit: avatars are never subsampled). */
+    static final long MAX_DECODED_PIXELS = 4096L * 4096L;
+
+    static int subsampling(int w, int h) {
+        int step = 1;
+        while ((long) ceilDiv(w, step) * ceilDiv(h, step) > MAX_DECODED_PIXELS) step++;
+        return step;
+    }
+
+    private static int ceilDiv(int a, int b) {
+        return (a + b - 1) / b;
     }
 
     private void checkMax(int w, int h) throws InvalidImageException {

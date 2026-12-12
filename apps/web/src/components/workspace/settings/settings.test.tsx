@@ -16,6 +16,7 @@ import {
   ME,
 } from '@/test/workspace';
 import { GeneralSettings } from './general';
+import { StorageSettings } from './storage';
 import { TransferDialog } from './security';
 
 describe('TransferDialog', () => {
@@ -176,5 +177,27 @@ describe('GeneralSettings', () => {
     await user.type(slug, 'acme-studio');
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/w/acme-studio/settings'));
+  });
+});
+
+describe('StorageSettings', () => {
+  it('shows the space attachments use against the quota and the per-file limit', async () => {
+    const ws = workspace('VIEWER');
+    mockApi(
+      routes(workspaceRoutes(ws), (url) =>
+        url.pathname === `/api/v1/workspaces/${ws.id}/storage`
+          ? json(200, {
+              usedBytes: 300 * 1024 * 1024,
+              quotaBytes: 1024 ** 3,
+              maxFileBytes: 10485760,
+            })
+          : undefined,
+      ),
+    );
+    renderApp(<StorageSettings />, { slug: 'acme' });
+    const meter = await screen.findByRole('meter', { name: 'Workspace storage used' });
+    expect(meter).toHaveAttribute('aria-valuetext', '300 MB of 1.0 GB');
+    expect(screen.getByText('300 MB of 1.0 GB used')).toBeInTheDocument();
+    expect(screen.getByText(/up to 10 MB per file/)).toBeInTheDocument();
   });
 });

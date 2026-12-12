@@ -46,6 +46,7 @@ erDiagram
   users ||--o{ saved_filters : owns
 
   workspaces ||--o{ attachments : stores
+  documents ||--o{ attachments : "shows (V10)"
   users ||--o{ notifications : receives
   users ||--o{ notification_preferences : sets
   workspaces ||--o{ activity_events : records
@@ -100,6 +101,19 @@ One nested page tree per workspace: a page with children is the folder, so there
 
 **Trash and purge.** Trashing a page takes its subtree along; every row records the page that was trashed (`trash_root_id`), so restore brings back exactly that batch. Purge hard-deletes rows (audit entries keep their ids; there is no FK to documents). A parent can't be deleted out from under a live child (`documents_parent_fk`, no cascade), so a trashed subtree is purged in one statement. `DocumentMaintenance` (hourly, ShedLock) purges each due batch in its own transaction; a workspace purge deletes its documents first, in one statement, before the memberships they reference. Each document's Yjs state goes with it through ON DELETE CASCADE, which PostgreSQL runs with the table owner's rights: the app role purges documents without any privilege on the Yjs tables.
 
+### Attachments (implemented in Phase 4 M7, V10)
+Images and PDFs on pages. The bytes live in object storage (MinIO/S3, private bucket); Postgres holds the metadata. Uploads reuse the avatar pipeline's `storage_uploads` table (V5) for the pending step.
+
+| Table | Key columns | Constraints / indexes |
+|---|---|---|
+| storage_uploads (V5, extended) | + document_id null, filename null | purpose CHECK now also `DOCUMENT_ATTACHMENT`; type CHECK now also `application/pdf`; `storage_uploads_attachment_chk`: document_id and filename set exactly for attachment uploads; idx(workspace_id, purpose, expires_at) for the quota sum. No FK to documents: a pending row for a purged page is swept like any expired upload |
+| attachments | id (UUIDv7), workspace_id, document_id, upload_id, uploader_id → users ON DELETE SET NULL, object_key, filename (≤255, sanitised), mime_type `image/png\|image/jpeg\|image/webp\|application/pdf`, size_bytes (> 0), sha256 CHAR(64), width, height, created_at | **FK (workspace_id, document_id) → documents ON DELETE CASCADE**; unique(object_key); unique(upload_id) (one attachment per upload, also under concurrent confirms); width/height set for images, null for PDF; idx(document_id, created_at, id); idx(workspace_id) |
+| storage_deletions | id BIGSERIAL, object_key, attempts, next_try_at, created_at | idx(next_try_at). Objects to delete from storage |
+
+**Deleting files.** An `AFTER DELETE` trigger on `attachments` (`attachments_queue_object_deletion`) inserts the row's `object_key` into `storage_deletions`, in the same transaction. So every way a row goes (deleting the file, purging its page, purging the workspace, the FK cascade) queues its object, and a rollback queues nothing. A direct delete removes the object right after commit and its queue row; `AttachmentMaintenance` (every minute, ShedLock) retries what's left, backing off 2^attempts minutes (at most an hour). Rows are hard-deleted: there is no soft-delete status. A page in the trash keeps its attachment rows (restore brings them back); access is refused while it is trashed.
+
+**Quota.** Workspace usage = attachment sizes + declared sizes of unexpired pending attachment uploads. Starting an upload takes `pg_advisory_xact_lock` on the workspace before counting, so concurrent starts can't both pass the last free space (tested). Same lock for the per-page count (500).
+
 ### Content (later phases)
 | Table | Key columns | Constraints / indexes |
 |---|---|---|
@@ -125,7 +139,6 @@ One nested page tree per workspace: a page with children is the folder, so there
 | task_comments | id, task_id, author_id, body, deleted_at | idx(task_id, created_at) |
 | task_documents | task_id, document_id | PK |
 | saved_filters | id, user_id, project_id, name, filter jsonb | |
-| attachments | id, workspace_id, uploader_id, owner_type, owner_id, object_key, filename, mime_type, size_bytes, sha256, status `PENDING/ACTIVE/DELETED` | unique(object_key); idx(owner_type, owner_id) |
 
 ### Events
 | Table | Key columns | Constraints / indexes |

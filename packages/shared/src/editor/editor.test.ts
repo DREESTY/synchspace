@@ -77,7 +77,7 @@ describe('palette colours', () => {
 describe('document schema', () => {
   const schema = getSchema(documentExtensions());
 
-  it('has the M6 blocks and marks, and no history of its own', () => {
+  it('has the M6 blocks and marks, the M7 attachment nodes, and no history of its own', () => {
     const nodes = Object.keys(schema.nodes);
     for (const n of [
       'paragraph',
@@ -105,8 +105,9 @@ describe('document schema', () => {
       'highlight',
     ])
       expect(marks).toContain(m);
-    // Images and attachments arrive in M7.
-    expect(nodes).not.toContain('image');
+    // M7: uploaded images and PDF cards.
+    expect(nodes).toContain('image');
+    expect(nodes).toContain('fileAttachment');
     const names = documentExtensions().map((e) => e.name);
     expect(names).not.toContain('undoRedo');
   });

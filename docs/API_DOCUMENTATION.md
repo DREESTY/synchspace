@@ -157,6 +157,27 @@ Revocation: changes that can reduce someone's access publish an event on Redis `
 
 Later milestones: templates (M8); share links moved to Phase 7. Document content is not served by this API: it goes through the collaboration server (see Collaboration WebSocket protocol).
 
+### Attachments (implemented in Phase 4 M7)
+Images (PNG, JPEG, WebP) and PDFs on a page. Base: `/workspaces/{id}/documents/{docId}/attachments`. Access follows the page (same rules and error bodies as Documents above): **VIEW** on the page to list, read and get links; **EDIT** (EDIT or OWNER on the page) to upload and delete. VIEW and COMMENT get 403 `DOCUMENT_FORBIDDEN` (audited as `document.action_denied`); a page the caller can't read, a trashed page, or an attachment of another page or workspace → 404. Workspace admins get nothing on others' PRIVATE pages. Every request re-checks access; the browser never gets storage credentials.
+
+| Method | Path | Access | Notes |
+|---|---|---|---|
+| GET | `` | VIEW | `{items: Attachment[]}`, oldest first |
+| POST | `/uploads` | EDIT | `{filename (≤1024), contentType, size}` → 200 `{uploadId, url, method: PUT, headers, expiresAt, maxBytes}`. Checks type, size, page limit and quota **before** any bytes are sent. The URL is a presigned PUT straight to storage, valid 5 min, with `Content-Type` and `Content-Length` signed (storage refuses other types or sizes). 415 `UNSUPPORTED_FILE_TYPE`, 413 `FILE_TOO_LARGE`, 413 `QUOTA_EXCEEDED`, 409 `TOO_MANY_ATTACHMENTS`, 429 (300 starts per user per hour) |
+| POST | `/uploads/{uploadId}/confirm` | EDIT | → 201 `Attachment` (200 with the same attachment when repeated). The server re-reads the stored bytes and decides the type from them: the signature must match the declared type, images must decode completely (≤ 8192 px a side; large images decoded subsampled), PDFs need a `%PDF-1.x/2.x` header and an `%%EOF` trailer. 409 `UPLOAD_INCOMPLETE` (bytes not there yet: retry), 422 `INVALID_FILE` (object and pending row deleted), 404 `UPLOAD_NOT_FOUND` (expired or someone else's). If access was lost meanwhile: 403/404 and the uploaded object is deleted |
+| GET | `/{attId}` | VIEW | `Attachment` |
+| GET | `/{attId}/url?download=` | VIEW | `{url, expiresAt}`, `Cache-Control: no-store`. A presigned GET valid **60 s**. Images open inline, PDFs as a download unless `download=false` (the web app's "Open"); `download=true` forces a download. The response carries the stored type and a `Content-Disposition` with the sanitised name (`filename*=UTF-8''…`) |
+| DELETE | `/{attId}` | EDIT | 204. Removes the row and, after commit, the object (retried by the deletion queue if storage fails). Nodes that showed it in the page now show "unavailable" |
+| GET | `/workspaces/{id}/storage` | workspace member | `{usedBytes, quotaBytes, maxFileBytes}` |
+
+`Attachment`: `{id, documentId, filename, mimeType, kind: IMAGE|PDF, sizeBytes, width?, height?, uploaderId?, createdAt}`.
+
+Limits (configurable): 10 MB a file (`ATTACHMENT_MAX_BYTES`), 1 GB a workspace (`ATTACHMENT_WORKSPACE_QUOTA_BYTES`, pending uploads count), 500 files a page, 8192 px a side. SVG, HTML, GIF and anything else are refused, whatever the name or declared type says. File names are sanitised (path parts, control and format characters, `<>:"/\|?*` removed; extension fixed to match the type; ≤200 characters) and never used in object keys (`ws/{workspaceId}/att/{uuidv7}`). 503 `STORAGE_UNAVAILABLE` when storage can't be reached.
+
+Audit: `attachment.uploaded {documentId, type, bytes}`, `attachment.deleted {documentId, type, bytes}`. File names are not logged: on private pages they are content, and admins can read the audit log.
+
+**Deployment requirement:** storage must be served from a different origin than the app (e.g. `files.example.com`), as MinIO is in development. "Open" shows a PDF or image in a new tab on that origin, never inside the app; the app never embeds PDFs. No malware scanning is done; PDF contents are not inspected beyond the header and trailer.
+
 ## Revisions
 | GET | /documents/{id}/revisions |
 | GET | /documents/{id}/revisions/{revId} (content_json for preview) |
@@ -185,8 +206,7 @@ Later milestones: templates (M8); share links moved to Phase 7. Document content
 | GET | /notifications/stream (SSE; token via short-lived stream ticket) |
 | GET/PUT | /me/notification-preferences |
 | GET | /workspaces/{ws}/search?q=&types= |
-| POST | /workspaces/{ws}/attachments/uploads {filename, mimeType, size, ownerType, ownerId} → presigned POST |
-| POST | /attachments/{id}/confirm · GET /attachments/{id}/download-url · DELETE /attachments/{id} |
+| — | Attachments: implemented in Phase 4 M7, see "Attachments" above |
 | GET | /workspaces/{ws}/activity · /workspaces/{ws}/audit-logs (OWNER/ADMIN) |
 
 ## Internal API (collab ⇄ backend) — implemented in Phase 4 M4, not exposed publicly

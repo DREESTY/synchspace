@@ -246,6 +246,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/documents/{docId}/attachments/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start an upload (EDIT): a presigned PUT for a server-chosen key */
+        post: operations["startUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/attachments/uploads/{uploadId}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate the uploaded bytes and record the attachment (201; 200 when repeated) */
+        post: operations["confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{id}/avatar/uploads": {
         parameters: {
             query?: never;
@@ -626,6 +660,23 @@ export interface paths {
         patch: operations["update_2"];
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Attachment storage used by the workspace, its quota and the per-file limit */
+        get: operations["storage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{id}/members": {
         parameters: {
             query?: never;
@@ -635,6 +686,58 @@ export interface paths {
         };
         /** Members, searchable and filterable by role; keyset-paginated */
         get: operations["list_2"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The page's attachments, oldest first (VIEW) */
+        get: operations["list_3"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/attachments/{attId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One attachment's details (VIEW) */
+        get: operations["get_3"];
+        put?: never;
+        post?: never;
+        /** Delete an attachment and its file (EDIT) */
+        delete: operations["delete_1"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/attachments/{attId}/url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A short-lived link to the file (VIEW); download=true forces a download */
+        get: operations["url"];
         put?: never;
         post?: never;
         delete?: never;
@@ -719,7 +822,7 @@ export interface paths {
             cookie?: never;
         };
         /** Audit history (owner and admins): filter by actor, actions, category, target, date range */
-        get: operations["list_3"];
+        get: operations["list_4"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1132,6 +1235,45 @@ export interface components {
              */
             version: number;
         };
+        StartUploadRequest: {
+            filename: string;
+            contentType: string;
+            /** Format: int64 */
+            size: number;
+        };
+        UploadTicket: {
+            /** Format: uuid */
+            uploadId?: string;
+            /** Format: uri */
+            url?: string;
+            method?: string;
+            headers?: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            expiresAt?: string;
+            /** Format: int64 */
+            maxBytes?: number;
+        };
+        AttachmentView: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            documentId?: string;
+            filename?: string;
+            mimeType?: string;
+            kind?: string;
+            /** Format: int64 */
+            sizeBytes?: number;
+            /** Format: int32 */
+            width?: number;
+            /** Format: int32 */
+            height?: number;
+            /** Format: uuid */
+            uploaderId?: string;
+            /** Format: date-time */
+            createdAt?: string;
+        };
         AvatarUploadRequest: {
             contentType: string;
             /** Format: int64 */
@@ -1361,6 +1503,14 @@ export interface components {
             /** Format: date-time */
             purgeAfter?: string;
         };
+        StorageUsage: {
+            /** Format: int64 */
+            usedBytes?: number;
+            /** Format: int64 */
+            quotaBytes?: number;
+            /** Format: int64 */
+            maxFileBytes?: number;
+        };
         MemberPage: {
             items?: components["schemas"]["MemberView"][];
             /** @description Opaque; pass back as ?cursor= for the next page. Null on the last page */
@@ -1401,6 +1551,15 @@ export interface components {
             updatedAt?: string;
             /** Format: int64 */
             version?: number;
+        };
+        AttachmentList: {
+            items?: components["schemas"]["AttachmentView"][];
+        };
+        DownloadLink: {
+            /** Format: uri */
+            url?: string;
+            /** Format: date-time */
+            expiresAt?: string;
         };
         TrashItem: {
             /** Format: uuid */
@@ -1969,6 +2128,57 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["DocumentDetail"];
+                };
+            };
+        };
+    };
+    startUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["UploadTicket"];
+                };
+            };
+        };
+    };
+    confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                uploadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AttachmentView"];
                 };
             };
         };
@@ -2671,6 +2881,28 @@ export interface operations {
             };
         };
     };
+    storage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["StorageUsage"];
+                };
+            };
+        };
+    };
     list_2: {
         parameters: {
             query?: {
@@ -2695,6 +2927,101 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["MemberPage"];
+                };
+            };
+        };
+    };
+    list_3: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AttachmentList"];
+                };
+            };
+        };
+    };
+    get_3: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                attId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AttachmentView"];
+                };
+            };
+        };
+    };
+    delete_1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                attId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    url: {
+        parameters: {
+            query?: {
+                download?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                attId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DownloadLink"];
                 };
             };
         };
@@ -2795,7 +3122,7 @@ export interface operations {
             };
         };
     };
-    list_3: {
+    list_4: {
         parameters: {
             query?: {
                 actorId?: string;

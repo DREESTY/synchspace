@@ -6,6 +6,8 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
+import { AttachmentsPanel } from '@/components/attachments/attachments-panel';
+import { AttachmentsProvider } from '@/components/attachments/attachments-context';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -132,9 +134,12 @@ export function DocumentView({ documentId }: { documentId: string }) {
         </div>
       </header>
 
-      <DocumentEditor ws={ws} documentId={d.id} access={d.access} onLostAccess={onLostAccess} />
+      <AttachmentsProvider workspaceId={ws.id} documentId={d.id} canEdit={canEdit(d.access)}>
+        <DocumentEditor ws={ws} documentId={d.id} access={d.access} onLostAccess={onLostAccess} />
+        <AttachmentsPanel />
+      </AttachmentsProvider>
 
-      <section className="mt-12 border-t border-border pt-6" aria-labelledby="subpages">
+      <section className="mt-8 border-t border-border pt-6" aria-labelledby="subpages">
         <div className="mb-3 flex items-center justify-between">
           <h2 id="subpages" className="text-sm font-medium text-muted-foreground">
             Sub-pages

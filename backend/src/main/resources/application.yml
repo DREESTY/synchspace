@@ -92,6 +92,14 @@ syncspace:
     create-bucket: ${STORAGE_CREATE_BUCKET:true}
     upload-url-ttl: PT5M
     download-url-ttl: PT10M
+  attachments:
+    max-bytes: ${ATTACHMENT_MAX_BYTES:10485760}
+    workspace-quota-bytes: ${ATTACHMENT_WORKSPACE_QUOTA_BYTES:1073741824}
+    max-per-document: 500
+    max-image-side: 8192
+    # Short on purpose: a link handed out before access was revoked keeps working this long.
+    download-url-ttl: PT60S
+    deletion-interval: PT1M
   workspaces:
     max-owned-per-user: 20
     max-memberships-per-user: 100
@@ -164,6 +172,7 @@ syncspace:
       workspace-transfer-user: { limit: 5, window: PT1H }
       document-create-user: { limit: 600, window: PT1H }
       document-share-user: { limit: 600, window: PT1H }
+      attachment-upload-user: { limit: 300, window: PT1H }
       audit-denied-user: { limit: 60, window: PT1H }
       workspace-invite-workspace: { limit: 100, window: P1D }
       invitation-token-ip: { limit: 30, window: PT15M }

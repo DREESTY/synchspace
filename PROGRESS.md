@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-12 (Phase 4 M6 and its security review)_
+_Last updated: 2026-12-12 (Phase 4 M7: attachments)_
 
 ## Milestones
 | Phase | Status |
@@ -408,6 +408,7 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 | M4 Collaboration server: JWT (JWKS) auth, backend authorize channel (service token), Postgres Yjs persistence with commit acknowledgement, retry and compaction, Redis revocation subscriber (SESSION/USER events new), race guards, size limits, metrics | ✅ | `mvnw verify` 374/374 (13 new); collab integration 44/44 (real Postgres + Redis, injected DB and Redis failures) and unit 18/18; JS 177/177 (shared 10, collab 18, web 149; 1 new web test); Playwright e2e 35/35 (3 new, real backend + collab); lint/format/typecheck clean (2026-12-11); no migration |
 | M5 Document tree, trash and sharing UI: lazy sidebar tree (ARIA tree, keyboard, drag and drop + "Move to…"/Move up/down, optimistic moves with rollback), Pages index, page view with path breadcrumbs, trash, share dialog, admin private-pages list | ✅ | `mvnw verify` 374/374 (no backend change); JS 202/202 (shared 10, collab 18, web 174; 25 new web tests); collab integration 44/44; Playwright e2e 41/41 (6 new documents scenarios, real backend + collab); format/lint/typecheck exit 0, builds OK (2026-12-12); no migration |
 | M6 Collaborative editor: TipTap 3 on Yjs via `@hocuspocus/provider`, shared schema with link sanitising and palette colours, toolbar, selection toolbar and `/` menu, live carets and presence (server-stamped awareness), acknowledgement-based save status, read-only VIEW/COMMENT, lost-access state, inline title, unsaved-changes guards; security review fixes (presence validation and limits, `SafeCodeBlock`, pending changes kept across navigation, honest "Not saved" status) | ✅ | After the security review (commit `205b309`): `mvnw verify` 374/374 (no backend change); JS unit 292/292 (shared 58, collab 18, web 216; 90 new since M5); collab integration 51/51 (7 new); Playwright e2e 49/49 (8 new editor scenarios, real stack incl. a collab restart); format/lint/typecheck exit 0, builds OK (2026-12-12); no migration |
+| M7 Attachments: PNG/JPEG/WebP/PDF via presigned PUT + byte validation on confirm, V10 (`attachments`, `storage_deletions` queue via trigger), page-scoped access, 60 s download links, quota and limits, image and PDF nodes (insert after upload, Yjs-relative position), Files section, storage settings | ✅ | `mvnw verify` 423/423 (49 new); JS unit 329/329 (shared 62, collab 18, web 249; 37 new); collab integration 51/51; Playwright e2e 54/54 (5 new); format/lint/typecheck exit 0, builds OK (2026-12-12); migration V10 |
 
 ### M1 — schema, domain model, access policy
 - **Policy** (`DocumentAccessPolicyTest`, 11 tests): every role × visibility × ownership × grant × trash combination (64 live + 64 trashed + non-members) against a hand-written table. A dedicated test asserts that workspace OWNER/ADMIN get NONE on someone else's private document, live or trashed, while still being able to list, transfer and delete it. Grants never lower access and never give MANAGE.
@@ -629,6 +630,34 @@ Focused review of M6 before M7; no new features. Findings and outcome:
 - **Test fix during the review:** `documents.spec.ts` (M5) matched `getByText('Can view')` as a substring, which also matched the M6 read-only notice ("You can view this page…") once the editor had loaded; it now matches the badge exactly. The first full e2e run had this one failure (48 passed, 1 failed); the full rerun passed 49/49.
 - **Verified (2026-12-12, commit `205b309`):** format, lint, typecheck exit 0; JS unit 292/292 (shared 58, collab 18, web 216); builds OK; collab integration 51/51; backend `mvnw verify` 374/374; Playwright e2e 49/49 (real stack, Edge). New tests were checked by reverting each fix and seeing them fail.
 
+### M7 — attachments and file management
+- **Types:** PNG, JPEG, WebP and PDF only. SVG, HTML, GIF and everything else are refused, whatever their name or declared type says. The type is decided from the file's bytes on the server:
+  - images must decode completely (up to 8192 px a side, subsampled for bounded memory);
+  - PDFs need a `%PDF-1.x/2.x` header and an `%%EOF` trailer.
+- **Limits:** 10 MB per file; 1 GB per workspace (pending uploads included, under an advisory lock); 500 files per page. All are configurable.
+- **Storage:** a private MinIO bucket under random keys (`ws/{ws}/att/{uuidv7}`); metadata in `attachments` (V10).
+  - The browser uploads with a presigned PUT whose type and length are signed. It never gets storage credentials.
+  - Downloads use presigned GET links valid 60 s, each issued after a fresh access check, with a forced type and `Content-Disposition` carrying a sanitised name.
+- **Permissions:** follow the page.
+  - VIEW and COMMENT can list, view and download. EDIT and OWNER can also upload and delete.
+  - Admins get nothing on others' private pages; other pages and workspaces return 404.
+  - Revocation and trash stop new links at once, and an upload confirmed after access was lost is deleted. Restore brings files back.
+- **Lifecycle:** a trigger queues the storage object of every deleted row in the same transaction (file delete, page purge, workspace purge). Objects are deleted after commit, with retries and backoff. Abandoned uploads are swept with the avatar uploads.
+- **Editor:**
+  - **Inserting:** toolbar button and file picker, paste and drop. A node is inserted only after the server accepts the file, at a position that stays put while others edit (a Yjs relative position), and only if the editor is still open and writable. A failed upload never touches the Yjs document.
+  - **Images:** stored by id only (no URL or style). Width 25–100%, alignment and alt text; an "unavailable" state when deleted or not visible.
+  - **PDFs:** shown as a card with name, size, Open (new tab on the storage origin, never embedded) and Download.
+- **Files section** on every page: a thumbnail or PDF icon, name, size, dimensions and date; Open and Download; for editors, Delete with confirmation and an upload button or drop zone. Upload progress, success and errors show in a tray with live regions. Empty state; responsive; keyboard reachable.
+- **Settings:** a Storage card on the workspace General settings page shows usage against the quota.
+- **Not implemented, stated plainly:** no malware scanning; PDF contents are not inspected beyond the header and trailer; no EXIF stripping or re-encoding; no thumbnails (the list scales the original); a link already issued works for up to 60 s after revocation; images copied to another page show as unavailable there (M8 duplication will copy them). Production needs storage on its own origin. Server-side Yjs schema validation remains M8.
+- **Found and fixed during M7:**
+  - Filename sanitising lower-cased extensions and dropped `\n`/`\t` instead of turning them into spaces.
+  - An upload confirmed after access was revoked left its object in storage: the cleanup ran inside the transaction that threw, so it was rolled back. It now runs in its own transaction.
+  - The text-formatting toolbar appeared over a selected image.
+  - Several files uploaded at once were inserted in reverse order.
+- **Tests:** `AttachmentFilesTest` (32: type detection, refusals of HTML, SVG, GIF, zip, EXE, spoofed and truncated files, a PNG+HTML polyglot, large-image subsampling, filename sanitising, `Content-Disposition`); `AttachmentIntegrationTest` (16, real Postgres and MinIO: upload/confirm/link, unsupported and spoofed files deleted, size and signed length, sanitised names, VIEW/COMMENT vs EDIT/OWNER, private pages and admins, cross-page and cross-workspace ids, revocation mid-upload, delete, trash/restore/purge, workspace purge, abandoned uploads, storage-failure retry, concurrent confirms, concurrent quota); `MigrationUpgradeIntegrationTest` +1 (V10 on an M6 database); shared node tests (attributes, Yjs round trip, no `src`/`style`); web `attachments.test.ts` (24: accepted types, upload flow with a fake XHR, refusals before any bytes, retry, messages) and `attachment-nodes.test.tsx` (8: insertion order, position kept while a collaborator edits, nothing written when read-only or closed, hostile `<img>` paste, image/PDF views and unavailable states), storage settings card; e2e `attachments.spec.ts` (5, real stack: picker upload of image + PDF seen by a colleague and after reload, download name, paste and drop, resize/align/alt persisted, spoofed and SVG refused with messages, viewer/commenter read-only plus API 403, delete with confirmation, trash cuts links). Backend and web fixes were checked by reverting them and seeing the tests fail.
+- **Verified (2026-12-12):** format, lint, typecheck exit 0; JS unit 329/329 (shared 62, collab 18, web 249); builds OK; collab integration 51/51; backend `mvnw verify` 423/423; Playwright e2e 54/54 (real stack, Edge). A first full run failed lint (an eslint-disable comment Prettier had moved), typecheck (a test typing) and one backend test (`MigrationUpgradeIntegrationTest` expected the latest version to be 9; now 10, plus a new V10 upgrade test); all fixed and the whole suite rerun.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -654,5 +683,5 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 M7 (attachments: images and PDF), after the owner approves it to start.
+- Phase 4 M8 (templates, duplication and server-side schema validation), after the owner approves it to start.
 - Phase 4 M8 now includes server-side schema validation of every client update (owner-approved 2026-12-12).

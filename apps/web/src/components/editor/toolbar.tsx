@@ -22,6 +22,7 @@ import {
   Strikethrough,
   Type,
   Underline,
+  Paperclip,
   Undo2,
 } from 'lucide-react';
 import { useRef, type KeyboardEvent, type ReactNode } from 'react';
@@ -46,7 +47,16 @@ const BLOCKS = [
  * between controls, buttons say whether their format is on (`aria-pressed`) and name their
  * keyboard shortcut. Only shown to people the server lets edit; the server enforces it regardless.
  */
-export function EditorToolbar({ editor, onLink }: { editor: Editor; onLink: () => void }) {
+export function EditorToolbar({
+  editor,
+  onLink,
+  onAttach,
+}: {
+  editor: Editor;
+  onLink: () => void;
+  /** Opens the file picker (images and PDFs); absent when the page can't take files. */
+  onAttach?: () => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const s = useEditorState({
     editor,
@@ -259,6 +269,12 @@ export function EditorToolbar({ editor, onLink }: { editor: Editor; onLink: () =
           ))}
         </MenuContent>
       </Menu>
+      {onAttach && (
+        <>
+          <Sep />
+          <Tool label="Insert image or PDF" onClick={onAttach} icon={<Paperclip />} />
+        </>
+      )}
       <Sep />
       <Tool
         label="Undo"

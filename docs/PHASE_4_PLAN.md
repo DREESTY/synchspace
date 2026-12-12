@@ -484,6 +484,20 @@ Order follows dependency and value: schema → API → permissions → collabora
 9. **E2E:** paste an image → visible after reload and to a second user; viewer can view but not upload; spoofed file rejected with a clear message; trash the document → the attachment URL stops resolving.
 10. **Definition of done:** suites green; storage usage shown; DATABASE and API docs updated.
 
+**M7 as built (2026-12-12).** Where the M7 request differed from this plan, the request was followed. Each difference is listed here:
+- **No GIF.** The request allows PNG, JPEG/JPG, WebP and PDF only, so GIF is refused like SVG and HTML.
+- **Links last 60 s, not 5 min.** Every link is issued only after a fresh access check. Revocation, trash and deletion stop new links at once; a link already issued keeps working until it expires (at most 60 s). Closing that gap completely would need the backend to stream every file, which was not done.
+- **PDF preview.** "Open" shows the PDF in a new tab on the storage origin; it is never embedded in the app. Download forces `Content-Disposition: attachment`. In production, storage needs its own origin (documented in API_DOCUMENTATION).
+- **Schema.** V10 (V9 is `document_visits`). Rows are hard-deleted, with a trigger-fed `storage_deletions` queue, instead of a `status`/`deleted_at` soft delete. Every path that removes rows (deleting a file, a page purge, a workspace purge, FK cascades) queues its objects in the same transaction. Usage is computed by a query under an advisory lock (no counter), and pending uploads count toward it.
+- **Code location and URLs.** The service lives in `document.attachment`, next to the access policy it depends on. File checks (`AttachmentInspector`, `FileNames`) are in `file.attachment`. URLs are scoped to the page (`/documents/{docId}/attachments/{attId}/url`), not global `/attachments/{id}`, so a page's access is checked on every call. As a result, an image copied into another page shows as unavailable there; M8 duplication will copy attachments.
+- **Additions.**
+  - A Files section on each page: list, open, download, delete with confirmation, upload and drop.
+  - Image width (25/50/75/100%) and alignment.
+  - 413 `QUOTA_EXCEEDED` and 409 `TOO_MANY_ATTACHMENTS` (500 per page).
+  - Large images (up to 8192 px a side) are decoded with subsampling, so memory use stays bounded.
+  - File names are kept out of the audit log: on private pages they are content, and admins can read the log.
+- **Not done.** No malware scanning, no PDF content inspection, no EXIF stripping or re-encoding, no thumbnails. Server-side Yjs schema validation remains M8.
+
 ### M8 — Templates, duplication and server-side schema validation
 
 1. **Objective:** start documents from structure, not a blank page; and make the collab server, not the clients, the guarantee that stored and relayed content fits the shared editor schema (added to M8's scope 2026-12-12, after the M6 security review).

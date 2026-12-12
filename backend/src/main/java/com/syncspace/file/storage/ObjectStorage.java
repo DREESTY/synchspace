@@ -20,7 +20,16 @@ public interface ObjectStorage {
     PresignedUpload presignUpload(String key, String contentType, long contentLength, Duration ttl);
 
     /** Download URL that forces the given content type and {@code inline} disposition. */
-    URI presignDownload(String key, String contentType, Duration ttl);
+    default URI presignDownload(String key, String contentType, Duration ttl) {
+        return presignDownload(key, contentType, "inline", ttl);
+    }
+
+    /**
+     * Download URL that forces the given content type and {@code Content-Disposition} header value
+     * (for example {@code attachment; filename="report.pdf"}), so the stored object is never served
+     * with a type or disposition of the uploader's choosing.
+     */
+    URI presignDownload(String key, String contentType, String contentDisposition, Duration ttl);
 
     Optional<ObjectInfo> head(String key);
 

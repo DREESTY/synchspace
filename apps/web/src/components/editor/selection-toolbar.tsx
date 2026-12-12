@@ -1,6 +1,7 @@
 'use client';
 
 import type { Editor } from '@tiptap/core';
+import { NodeSelection } from '@tiptap/pm/state';
 import { useEditorState } from '@tiptap/react';
 import { Bold, Highlighter, Italic, Link2, Strikethrough, Underline } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -38,6 +39,8 @@ export function SelectionToolbar({
       const { selection } = editor.state;
       if (
         selection.empty ||
+        // An image or file card is selected as a whole: it has its own options, not text styles.
+        selection instanceof NodeSelection ||
         !editor.isFocused ||
         !editor.isEditable ||
         editor.isActive('codeBlock')

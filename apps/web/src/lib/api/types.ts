@@ -131,3 +131,13 @@ export type PrivateDocumentItem = Omit<
   'owner'
 > & { owner: DocumentPersonRef };
 export type PrivateDocumentPage = { items: PrivateDocumentItem[]; nextCursor?: string };
+
+// ---- attachments (Phase 4 M7)
+export type AttachmentView = Omit<
+  Strict<Schemas['AttachmentView'], 'width' | 'height' | 'uploaderId'>,
+  'kind'
+> & { kind: 'IMAGE' | 'PDF' };
+export type AttachmentList = { items: AttachmentView[] };
+export type UploadTicket = Strict<Schemas['UploadTicket'], 'headers'>;
+export type DownloadLink = Strict<Schemas['DownloadLink']>;
+export type StorageUsage = Strict<Schemas['StorageUsage']>;
