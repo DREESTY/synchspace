@@ -153,7 +153,11 @@ class AttachmentIntegrationTest extends DocumentApiTestBase {
             assertThat(c.str("uploaderId")).isEqualTo(owner.id().toString());
             assertThat(pendingUploads(t)).isZero();
             UUID id = UUID.fromString(c.str("id"));
-            assertThat(keyOf(id)).isEqualTo(key);
+            // Served from a key only the server writes; the upload key is gone (and queued as a backstop).
+            assertThat(keyOf(id)).isNotEqualTo(key).matches("ws/" + ws + "/att/[0-9a-f-]{36}");
+            assertThat(stored(key)).isFalse();
+            assertThat(jdbc.queryForObject("select count(*) from storage_deletions where object_key = ?",
+                    Integer.class, keyOf(id))).isZero();
 
             Res l = link(owner, ws, page, id, "");
             assertThat(l.status()).isEqualTo(200);
@@ -490,6 +494,10 @@ class AttachmentIntegrationTest extends DocumentApiTestBase {
                 throw new UnsupportedOperationException();
             }
 
+            public void put(String k, byte[] d, String t) {
+                throw new UnsupportedOperationException();
+            }
+
             public void delete(String k) {
                 throw new IllegalStateException("storage down");
             }
@@ -503,6 +511,67 @@ class AttachmentIntegrationTest extends DocumentApiTestBase {
         maintenance.sweep(); // real storage: deleting a missing object succeeds
         assertThat(jdbc.queryForObject("select count(*) from storage_deletions where object_key = ?", Integer.class,
                 key)).isZero();
+    }
+
+    // ---- replaying the upload URL ---------------------------------------------------------------------
+
+    /** Bytes of exactly {@code length} that are not a valid file of any accepted type. */
+    private static byte[] junk(int length) {
+        byte[] b = new byte[length];
+        byte[] html = "<!doctype html><script>alert(document.domain)</script>".getBytes(StandardCharsets.US_ASCII);
+        Arrays.fill(b, (byte) ' ');
+        System.arraycopy(html, 0, b, 0, Math.min(html.length, length));
+        return b;
+    }
+
+    @Test
+    void theUploadUrlCannotReplaceAFileAfterItWasValidated() throws Exception {
+        Actor owner = actor();
+        UUID ws = newWorkspace(owner, "Replay");
+        UUID page = create(owner, ws, null, "P");
+        Res t = start(owner, ws, page, "a.png", "image/png", PNG.length);
+        String uploadKey = keyOfUpload(t);
+        assertThat(put(t, PNG).statusCode()).isEqualTo(200);
+        Res c = confirm(owner, ws, page, t);
+        assertThat(c.status()).isEqualTo(201);
+        UUID att = UUID.fromString(c.str("id"));
+        // The served object is one only the server can write, not the one the upload URL points at.
+        assertThat(keyOf(att)).isNotEqualTo(uploadKey).matches("ws/" + ws + "/att/[0-9a-f-]{36}");
+
+        // The presigned PUT still works for minutes: the uploader sends other bytes of the same length.
+        put(t, junk(PNG.length));
+        HttpResponse<byte[]> served = get(link(owner, ws, page, att, "").str("url"));
+        assertThat(served.statusCode()).isEqualTo(200);
+        assertThat(served.body()).as("the validated bytes, not the replayed ones").isEqualTo(PNG);
+        assertThat(jdbc.queryForObject("select sha256 from attachments where id = ?", String.class, att))
+                .isEqualTo(java.util.HexFormat.of().formatHex(
+                        java.security.MessageDigest.getInstance("SHA-256").digest(PNG)));
+
+        // Whatever lands at the upload key is deleted once the URL has expired.
+        assertThat(jdbc.queryForObject("select count(*) from storage_deletions where object_key = ?", Integer.class,
+                uploadKey)).isEqualTo(1);
+        jdbc.update("update storage_deletions set next_try_at = now() where object_key = ?", uploadKey);
+        maintenance.sweep();
+        assertThat(stored(uploadKey)).isFalse();
+        assertThat(stored(keyOf(att))).isTrue();
+    }
+
+    @Test
+    void aRefusedUploadCannotLeaveAnUntrackedObjectBehind() throws Exception {
+        Actor owner = actor();
+        UUID ws = newWorkspace(owner, "Orphans");
+        UUID page = create(owner, ws, null, "P");
+        Res t = start(owner, ws, page, "a.png", "image/png", PNG.length);
+        String key = keyOfUpload(t);
+        assertThat(put(t, junk(PNG.length)).statusCode()).isEqualTo(200);
+        assertThat(confirm(owner, ws, page, t).status()).isEqualTo(422);
+        // Re-sent after the refusal: no pending row is left to sweep it, so the key stays queued.
+        assertThat(put(t, junk(PNG.length)).statusCode()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("select count(*) from storage_deletions where object_key = ? and next_try_at > now()",
+                Integer.class, key)).isEqualTo(1);
+        jdbc.update("update storage_deletions set next_try_at = now() where object_key = ?", key);
+        maintenance.sweep();
+        assertThat(stored(key)).isFalse();
     }
 
     // ---- concurrency ----------------------------------------------------------------------------------
@@ -520,6 +589,14 @@ class AttachmentIntegrationTest extends DocumentApiTestBase {
         assertThat(results).extracting(r -> r.str("id")).containsOnly(results.get(0).str("id"));
         assertThat(items(owner.get(atts(ws, page)))).hasSize(1);
         assertThat(confirm(owner, ws, page, t).status()).isEqualTo(200);
+        // Confirms that lost the race deleted the copies they wrote; only the recorded one is kept,
+        // and it is not in the deletion queue. Everything queued for this workspace is gone already.
+        String kept = keyOf(UUID.fromString(results.get(0).str("id")));
+        assertThat(stored(kept)).isTrue();
+        List<String> queued = jdbc.queryForList("select object_key from storage_deletions where object_key like ?",
+                String.class, "ws/" + ws + "/att/%");
+        assertThat(queued).isNotEmpty().doesNotContain(kept);
+        for (String k : queued) assertThat(stored(k)).as(k).isFalse();
     }
 
     @Test

@@ -9,6 +9,7 @@ const MESSAGES: Record<string, string> = {
   TOO_MANY_ATTACHMENTS: 'This page has as many files as it can hold.',
   ATTACHMENT_NOT_FOUND: 'This file was deleted, or you no longer have access to it.',
   STORAGE_UNAVAILABLE: "File storage isn't reachable right now. Try again in a moment.",
+  UPLOAD_BUSY: 'Lots of files are being checked right now. Try again in a moment.',
 };
 
 /** Friendly text for attachment errors; the server's own message where it is specific. */

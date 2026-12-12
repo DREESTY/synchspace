@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-12 (Phase 4 M7: attachments)_
+_Last updated: 2026-12-12 (Phase 4 M7 security and reliability review)_
 
 ## Milestones
 | Phase | Status |
@@ -657,6 +657,32 @@ Focused review of M6 before M7; no new features. Findings and outcome:
   - Several files uploaded at once were inserted in reverse order.
 - **Tests:** `AttachmentFilesTest` (32: type detection, refusals of HTML, SVG, GIF, zip, EXE, spoofed and truncated files, a PNG+HTML polyglot, large-image subsampling, filename sanitising, `Content-Disposition`); `AttachmentIntegrationTest` (16, real Postgres and MinIO: upload/confirm/link, unsupported and spoofed files deleted, size and signed length, sanitised names, VIEW/COMMENT vs EDIT/OWNER, private pages and admins, cross-page and cross-workspace ids, revocation mid-upload, delete, trash/restore/purge, workspace purge, abandoned uploads, storage-failure retry, concurrent confirms, concurrent quota); `MigrationUpgradeIntegrationTest` +1 (V10 on an M6 database); shared node tests (attributes, Yjs round trip, no `src`/`style`); web `attachments.test.ts` (24: accepted types, upload flow with a fake XHR, refusals before any bytes, retry, messages) and `attachment-nodes.test.tsx` (8: insertion order, position kept while a collaborator edits, nothing written when read-only or closed, hostile `<img>` paste, image/PDF views and unavailable states), storage settings card; e2e `attachments.spec.ts` (5, real stack: picker upload of image + PDF seen by a colleague and after reload, download name, paste and drop, resize/align/alt persisted, spoofed and SVG refused with messages, viewer/commenter read-only plus API 403, delete with confirmation, trash cuts links). Backend and web fixes were checked by reverting them and seeing the tests fail.
 - **Verified (2026-12-12):** format, lint, typecheck exit 0; JS unit 329/329 (shared 62, collab 18, web 249); builds OK; collab integration 51/51; backend `mvnw verify` 423/423; Playwright e2e 54/54 (real stack, Edge). A first full run failed lint (an eslint-disable comment Prettier had moved), typecheck (a test typing) and one backend test (`MigrationUpgradeIntegrationTest` expected the latest version to be 9; now 10, plus a new V10 upgrade test); all fixed and the whole suite rerun.
+
+### M7 — security and reliability review
+Independent review of M7 before M8; no new features. Findings and outcome:
+- **High, fixed — a validated file could be swapped after the check.** The presigned PUT stays valid for 5 minutes, and the object it wrote was the one served. After a successful confirm, the uploader could PUT different bytes of the same length (any content; type and length were the only signed headers), and every viewer was then served the unchecked bytes. Reproduced in a test before the fix (HTML bytes served in place of the PNG). Fix: confirm writes the exact bytes it validated to a new random key that no upload URL can reach, and records that key. The SHA-256 stored matches what is served. Test `theUploadUrlCannotReplaceAFileAfterItWasValidated`.
+- **High, fixed — memory exhaustion through image decoding.** Measured: a 394 KB progressive 8192×8192 JPEG needs about 370 MB of native memory to decode (outside the Java heap limit; a baseline JPEG about 60 MB). Confirms were unbounded, so a member with EDIT access could start dozens in parallel and exhaust the server's memory. Fix: at most `ATTACHMENT_MAX_CONCURRENT_CHECKS` (default 2) uploads are read and decoded at once per server (`CheckGate`, fair); others wait up to 20 s, then get 503 `UPLOAD_BUSY`, which the web app retries 3 times with growing delays. Tests: `CheckGateTest` (2), web busy retry and give-up (2).
+- **Medium, fixed — untracked objects through the upload URL.** After a refusal, a revocation or a confirm, the pending row was gone, but the URL could still write the key, leaving an object nothing would delete and no quota counted (up to the declared size per upload). Upload keys are now queued in `storage_deletions` for when their URL has expired; a confirm's copy is queued before it is written and un-queued only when its row is recorded, so a crash can't orphan it, and a confirm that loses a race deletes its own copy. Tests: `aRefusedUploadCannotLeaveAnUntrackedObjectBehind`, plus the concurrent-confirm test now checks that only the recorded copy is kept.
+- **Medium, pre-existing (Phase 3), not changed — workspace avatars have the same swap-after-check pattern.** Only workspace owners and admins can upload avatars, and avatars are served with a forced image type and `nosniff`. Left as is, because this review is limited to M7; the same fix applies.
+- **Low, fixed (docs) — the post-revocation window was understated.** "Up to 60 s" is still right for new requests with an issued link, but a download started in time runs to completion, the browser may reuse its cached copy for 30 s (`private, max-age=30`), and downloaded files stay downloaded. `API_DOCUMENTATION.md` and `ARCHITECTURE.md` now say so.
+- **Low, open:**
+  - images are served exactly as uploaded: EXIF data (including GPS location) and large embedded metadata are kept, with no stripping or re-encoding;
+  - PDF contents (scripts, links, forms) are not inspected; PDFs are only opened on the storage origin with a forced `application/pdf` type and never embedded;
+  - development MinIO answers CORS for any origin (production buckets are provisioned with CORS limited to the app; a link is the capability either way);
+  - object keys are UUIDv7, so they reveal their creation time (they have 74 random bits, the bucket is private and every read needs a signature);
+  - an `image` node pointing at a PDF's id shows as a broken or unavailable image (nothing is rendered).
+- **No issue found:**
+  - MIME spoofing, HTML, SVG and polyglot files; truncated and corrupt images; PDFs without a trailer; path traversal, bidi and control characters, and long names (existing tests);
+  - oversized files: refused at start, enforced by the signed length and checked again by size on confirm;
+  - concurrent uploads past the quota (advisory lock; test); replayed and concurrent confirms (one attachment; test); uploads confirmed after revocation (object deleted; test);
+  - PNG `zTXt` and `iCCP` decompression bombs inflating to 1 GiB: measured, no memory growth, because the decoder skips metadata;
+  - signed URLs are bound to one key and expire in 60 s; ids from another page or workspace give 404; the bucket refuses unsigned reads; storage responses carry `X-Content-Type-Options: nosniff`, the forced type and the disposition;
+  - every permission combination (VIEW, COMMENT, EDIT, OWNER, workspace admin and owner on private pages), checked through the API (existing tests);
+  - trash and restore, page and workspace purge, deletion retries, and a download racing a delete (the object is gone once the delete commits, so the link returns 404);
+  - storage cleanup can't delete another document's file, because keys are unique and never shared;
+  - editor: failed uploads never write to Yjs; each upload is inserted exactly once and in order; deleted files show as unavailable; node attributes are re-validated when rendered, and an id from another page resolves to unavailable through the server's page check.
+- **For M8:** duplication must copy objects to new keys; the server-side schema should accept the two attachment nodes with exactly their current attributes and value ranges (see `docs/PHASE_4_PLAN.md`, "M7 review").
+- **Verified (2026-12-12):** format, lint, typecheck exit 0; JS unit 331/331 (shared 62, collab 18, web 251); builds OK; collab integration 51/51; backend `mvnw verify` 427/427 (4 new: 2 integration, 2 `CheckGateTest`; the concurrent-confirm test was strengthened); Playwright e2e 54/54 (real stack, Edge). Before the fixes, both new integration tests failed on the old code, and a probe confirmed the replayed bytes were served. All steps passed on the first full run.
 
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.

@@ -175,6 +175,45 @@ describe('uploadAttachment', () => {
     vi.useRealTimers();
   });
 
+  it('waits and retries the confirm while the server is busy checking other files', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    let confirms = 0;
+    mockApi((url) => {
+      if (url.pathname.endsWith('/uploads')) return json(200, TICKET);
+      if (url.pathname.endsWith('/confirm')) {
+        confirms++;
+        return confirms <= 2 ? problem(503, 'UPLOAD_BUSY') : json(201, VIEW);
+      }
+    });
+    const p = uploadAttachment(WS, DOC, png());
+    await vi.waitFor(() => expect(confirms).toBe(1));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(confirms).toBe(2);
+    await vi.advanceTimersByTimeAsync(4000);
+    await expect(p).resolves.toEqual(VIEW);
+    expect(confirms).toBe(3);
+    vi.useRealTimers();
+  });
+
+  it('gives up after a few busy answers and says so', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    let confirms = 0;
+    mockApi((url) => {
+      if (url.pathname.endsWith('/uploads')) return json(200, TICKET);
+      if (url.pathname.endsWith('/confirm')) {
+        confirms++;
+        return problem(503, 'UPLOAD_BUSY');
+      }
+    });
+    const p = uploadAttachment(WS, DOC, png()).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(confirms).toBe(1));
+    await vi.advanceTimersByTimeAsync(2000 + 4000 + 6000);
+    const err = await p;
+    expect(confirms).toBe(4);
+    expect(attachmentErrorMessage(err)).toMatch(/being checked right now/);
+    vi.useRealTimers();
+  });
+
   it('reports a file the server found invalid with its reason', async () => {
     mockApi((url) => {
       if (url.pathname.endsWith('/uploads')) return json(200, TICKET);

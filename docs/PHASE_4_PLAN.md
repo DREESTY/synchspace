@@ -498,6 +498,8 @@ Order follows dependency and value: schema → API → permissions → collabora
   - File names are kept out of the audit log: on private pages they are content, and admins can read the log.
 - **Not done.** No malware scanning, no PDF content inspection, no EXIF stripping or re-encoding, no thumbnails. Server-side Yjs schema validation remains M8.
 
+**M7 review (2026-12-12).** Two High findings fixed, no plan change: confirm now stores the validated bytes under a new server-written key (the presigned PUT could replace the checked object until it expired), and decoding is limited to a few uploads at once per server (`CheckGate`). Upload keys are queued for deletion once their URL has expired. For M8: duplication must copy attachment objects to new keys and rows (keys are never shared, so deleting one page's file can't delete another's); the server-side schema should accept `image` (`attachmentId` UUID, `alt` ≤ 500 plain characters, `width` ∈ 25/50/75/100, `align` ∈ left/center/right) and `fileAttachment` (`attachmentId` UUID) with exactly these attributes, matching `packages/shared/src/editor/attachments.ts`.
+
 ### M8 — Templates, duplication and server-side schema validation
 
 1. **Objective:** start documents from structure, not a blank page; and make the collab server, not the clients, the guarantee that stored and relayed content fits the shared editor schema (added to M8's scope 2026-12-12, after the M6 security review).

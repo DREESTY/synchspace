@@ -100,6 +100,10 @@ syncspace:
     # Short on purpose: a link handed out before access was revoked keeps working this long.
     download-url-ttl: PT60S
     deletion-interval: PT1M
+    # Validating an upload decodes it, which can take ~400 MB of native memory for a large
+    # progressive JPEG: at most this many at once per server; others wait up to check-wait.
+    max-concurrent-checks: ${ATTACHMENT_MAX_CONCURRENT_CHECKS:2}
+    check-wait: PT20S
   workspaces:
     max-owned-per-user: 20
     max-memberships-per-user: 100

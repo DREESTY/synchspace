@@ -36,6 +36,12 @@ public interface ObjectStorage {
     /** Reads the whole object; throws {@link TooLargeException} beyond {@code maxBytes}. */
     byte[] read(String key, long maxBytes);
 
+    /**
+     * Writes {@code data} as the object (server side; no presigned URL exists for the key, so only
+     * the server can write it). Used to store validated bytes where an upload URL can't replace them.
+     */
+    void put(String key, byte[] data, String contentType);
+
     void delete(String key);
 
     final class TooLargeException extends RuntimeException {

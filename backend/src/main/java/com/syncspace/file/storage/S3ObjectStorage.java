@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
@@ -83,6 +84,12 @@ public class S3ObjectStorage implements ObjectStorage {
         byte[] data = in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, maxBytes + 1));
         if (data.length > maxBytes) throw new TooLargeException(data.length, maxBytes);
         return data;
+    }
+
+    @Override
+    public void put(String key, byte[] data, String contentType) {
+        client.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType)
+                .contentLength((long) data.length).build(), RequestBody.fromBytes(data));
     }
 
     @Override

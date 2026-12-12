@@ -36,14 +36,28 @@ export async function uploadAttachment(
   );
   if (file.size > ticket.maxBytes) throw new UploadError('This file is too large.');
   await putWithProgress(ticket, file, (f) => opts.onProgress?.(f), opts.signal);
-  try {
-    return await attachmentApi.confirm(ws, doc, ticket.uploadId, opts.signal);
-  } catch (e) {
-    // Storage can take a moment to show a just-written object: retry once.
-    if (e instanceof ApiError && e.code === 'UPLOAD_INCOMPLETE') {
-      await new Promise((r) => setTimeout(r, 1000));
-      return attachmentApi.confirm(ws, doc, ticket.uploadId, opts.signal);
+  let incompleteRetried = false;
+  let busyRetries = 0;
+  for (;;) {
+    try {
+      return await attachmentApi.confirm(ws, doc, ticket.uploadId, opts.signal);
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+      // Storage can take a moment to show a just-written object: retry once.
+      if (e.code === 'UPLOAD_INCOMPLETE' && !incompleteRetried) {
+        incompleteRetried = true;
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
+      // The server checks only a few files at a time: wait a little longer each time.
+      if (e.code === 'UPLOAD_BUSY' && busyRetries < MAX_BUSY_RETRIES) {
+        busyRetries++;
+        await new Promise((r) => setTimeout(r, 2000 * busyRetries));
+        continue;
+      }
+      throw e;
     }
-    throw e;
   }
 }
+
+const MAX_BUSY_RETRIES = 3;

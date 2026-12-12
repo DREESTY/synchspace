@@ -37,6 +37,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -64,9 +65,13 @@ import software.amazon.awssdk.core.exception.SdkException;
  * PUT for a random key ({@code ws/{workspaceId}/att/{uuid}}; the file name never appears in it),
  * with the type and length signed. The browser uploads straight to storage. {@link #confirm}
  * re-reads the object, identifies it by its bytes ({@link AttachmentInspector}) and requires that to
- * be the declared type; a bad file is deleted at once. Only then, holding the document's row lock
- * (the lock sharing changes take, so a revocation can't slip in between) and re-checking EDIT, is
- * the attachment recorded. A repeated confirm returns the same attachment.
+ * be the declared type; a bad file is deleted at once. The validated bytes are then written by the
+ * server to a new random key: the upload URL keeps working until it expires, so the object behind
+ * it could be replaced after the check and must never be the one served. Only then, holding the
+ * document's row lock (the lock sharing changes take, so a revocation can't slip in between) and
+ * re-checking EDIT, is the attachment recorded. A repeated confirm returns the same attachment.
+ * Whatever is left at the upload key (or put there again through the URL) is queued for deletion
+ * once the URL has expired.
  *
  * <p><b>Access</b> follows the page: reading needs VIEW (COMMENT included), uploading and deleting
  * EDIT; a page in the trash gives no access to its attachments until restored. An attachment is
@@ -101,6 +106,8 @@ public class AttachmentService {
     private final Clock clock;
     private final TransactionTemplate tx;
     private final TransactionTemplate readTx;
+    /** Bounds the memory spent decoding uploads (see AttachmentProperties#maxConcurrentChecks). */
+    private final CheckGate checks;
 
     public AttachmentService(WorkspaceAccess access, DocumentRepository documents,
             DocumentPermissionRepository grants, ObjectStorage storage, StorageProperties storageProps,
@@ -121,9 +128,11 @@ public class AttachmentService {
         this.tx = new TransactionTemplate(txm);
         this.readTx = new TransactionTemplate(txm);
         this.readTx.setReadOnly(true);
+        this.checks = new CheckGate(props.maxConcurrentChecks(), props.checkWait());
     }
 
-    private record Pending(UUID id, String key, AttachmentType type, long size, String filename) {}
+    /** {@code expiresAt}: when the row expires, after its upload URL has (the URL lives half as long). */
+    private record Pending(UUID id, String key, AttachmentType type, long size, String filename, Instant expiresAt) {}
 
     // ------------------------------------------------------------------------------- reading
 
@@ -237,7 +246,81 @@ public class AttachmentService {
         if (found instanceof AttachmentView done) return new Confirmed(done, false);
         Pending upload = (Pending) found;
 
-        // 2. Validate the stored bytes, outside any transaction (storage I/O can be slow).
+        // 2. Validate the stored bytes, outside any transaction (storage I/O can be slow), a few at a
+        //    time: decoding a large image takes a lot of memory however small the file.
+        Validated v = checks.run(() -> validate(upload));
+
+        // 3. Store the validated bytes under a new key no upload URL can write (the URL still works
+        //    until it expires: whatever it points at may have changed since the read). Queued for
+        //    deletion first, so a crash before the attachment is recorded can't orphan it.
+        String key = "ws/" + workspaceId + "/att/" + Ids.newId();
+        jdbc.update("insert into storage_deletions (object_key, next_try_at) values (?, ?)", key,
+                Timestamp.from(clock.instant().plus(STRAY_OBJECT_GRACE)));
+        storageCall(() -> {
+            storage.put(key, v.data(), v.result().type().mimeType);
+            return null;
+        });
+
+        // 4. Record it under the page's row lock, re-checking EDIT (a revocation, trash or role change
+        //    may have happened meanwhile; if so the file is deleted and the request refused).
+        Confirmed out = null;
+        try {
+            out = tx.execute(s -> {
+                AccessContext a = access.require(workspaceId, WorkspacePermission.VIEW);
+                Document d = documents.lockInWorkspace(workspaceId, documentId).orElseThrow(DocumentErrors::notFound);
+                requireAccess(a, d, true);
+                Optional<AttachmentView> done = byUpload(workspaceId, documentId, uploadId, a.userId());
+                if (done.isPresent()) return new Confirmed(done.get(), false);
+                int claimed = jdbc.update("delete from storage_uploads where id = ? and purpose = ? and confirmed_at is null",
+                        upload.id(), PURPOSE);
+                if (claimed != 1) throw uploadNotFound(); // expired and swept meanwhile
+                UUID id = Ids.newId();
+                Instant now = clock.instant();
+                AttachmentInspector.Result result = v.result();
+                jdbc.update("""
+                        insert into attachments (id, workspace_id, document_id, upload_id, uploader_id, object_key,
+                                                 filename, mime_type, size_bytes, sha256, width, height, created_at)
+                        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", id, workspaceId, documentId, uploadId,
+                        a.userId(), key, upload.filename(), result.type().mimeType, (long) v.data().length,
+                        v.sha256(), result.width(), result.height(), Timestamp.from(now));
+                jdbc.update("delete from storage_deletions where object_key = ?", key);
+                queueUploadKey(upload.key(), upload.expiresAt());
+                // No file name in the audit log: on a private page it is content, and admins read the log.
+                Map<String, Object> meta = new LinkedHashMap<>();
+                meta.put("documentId", documentId.toString());
+                meta.put("type", result.type().mimeType);
+                meta.put("bytes", v.data().length);
+                audit.record(AuditEvent.inWorkspace("attachment.uploaded", workspaceId, a.userId(), ctx.ipHash())
+                        .on("ATTACHMENT", id).with(meta));
+                return new Confirmed(find(workspaceId, documentId, id).orElseThrow(), true);
+            });
+            return out;
+        } catch (ApiException e) {
+            if (isDenial(e)) {
+                // No longer allowed (or the page is gone): the validated file must not linger.
+                deleteQuietly(upload.key());
+                tx.executeWithoutResult(s -> {
+                    jdbc.update("delete from storage_uploads where id = ? and confirmed_at is null", upload.id());
+                    queueUploadKey(upload.key(), upload.expiresAt());
+                });
+            }
+            throw e;
+        } finally {
+            if (out != null && out.created()) {
+                deleteQuietly(upload.key()); // now; the queue entry catches anything re-sent until expiry
+            } else {
+                deleteQuietly(key); // not recorded by this call; its queue entry stays as a backstop
+            }
+        }
+    }
+
+    /** Uploads whose objects nobody claimed get this long before the queue deletes them. */
+    private static final Duration STRAY_OBJECT_GRACE = Duration.ofHours(1);
+
+    private record Validated(byte[] data, AttachmentInspector.Result result, String sha256) {}
+
+    /** Reads and checks the uploaded object; a bad one is deleted and the request refused. */
+    private Validated validate(Pending upload) {
         ObjectInfo info = storageCall(() -> storage.head(upload.key())).orElseThrow(() -> new ApiException(
                 HttpStatus.CONFLICT, "UPLOAD_INCOMPLETE", "The file hasn't finished uploading. Try again."));
         if (info.size() != upload.size()) {
@@ -261,45 +344,18 @@ public class AttachmentService {
             reject(upload, invalid("The file's contents don't match its type ("
                     + upload.type().mimeType + "). It may have been renamed."));
         }
-        String sha256 = sha256(data);
+        // The size checked is the size read: storage may report one length and serve another.
+        if (data.length != upload.size()) reject(upload, invalid("The uploaded file isn't the size that was declared."));
+        return new Validated(data, result, sha256(data));
+    }
 
-        // 3. Record it under the page's row lock, re-checking EDIT (a revocation, trash or role change
-        //    may have happened meanwhile; if so the file is deleted and the request refused).
-        try {
-            return tx.execute(s -> {
-                AccessContext a = access.require(workspaceId, WorkspacePermission.VIEW);
-                Document d = documents.lockInWorkspace(workspaceId, documentId).orElseThrow(DocumentErrors::notFound);
-                requireAccess(a, d, true);
-                Optional<AttachmentView> done = byUpload(workspaceId, documentId, uploadId, a.userId());
-                if (done.isPresent()) return new Confirmed(done.get(), false);
-                int claimed = jdbc.update("delete from storage_uploads where id = ? and purpose = ? and confirmed_at is null",
-                        upload.id(), PURPOSE);
-                if (claimed != 1) throw uploadNotFound(); // expired and swept meanwhile
-                UUID id = Ids.newId();
-                Instant now = clock.instant();
-                jdbc.update("""
-                        insert into attachments (id, workspace_id, document_id, upload_id, uploader_id, object_key,
-                                                 filename, mime_type, size_bytes, sha256, width, height, created_at)
-                        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", id, workspaceId, documentId, uploadId,
-                        a.userId(), upload.key(), upload.filename(), result.type().mimeType, (long) data.length,
-                        sha256, result.width(), result.height(), Timestamp.from(now));
-                // No file name in the audit log: on a private page it is content, and admins read the log.
-                Map<String, Object> meta = new LinkedHashMap<>();
-                meta.put("documentId", documentId.toString());
-                meta.put("type", result.type().mimeType);
-                meta.put("bytes", data.length);
-                audit.record(AuditEvent.inWorkspace("attachment.uploaded", workspaceId, a.userId(), ctx.ipHash())
-                        .on("ATTACHMENT", id).with(meta));
-                return new Confirmed(find(workspaceId, documentId, id).orElseThrow(), true);
-            });
-        } catch (ApiException e) {
-            if (isDenial(e)) {
-                // No longer allowed (or the page is gone): the validated file must not linger.
-                deleteQuietly(upload.key());
-                jdbc.update("delete from storage_uploads where id = ? and confirmed_at is null", upload.id());
-            }
-            throw e;
-        }
+    /**
+     * Queues an upload's key for deletion once its URL has expired: until then the uploader can put
+     * bytes there again, and with the pending row gone nothing else would ever delete them.
+     */
+    private void queueUploadKey(String key, Instant urlGone) {
+        jdbc.update("insert into storage_deletions (object_key, next_try_at) values (?, ?)", key,
+                Timestamp.from(urlGone));
     }
 
     // ------------------------------------------------------------------------------- deletion
@@ -374,11 +430,12 @@ public class AttachmentService {
 
     private Pending findPending(UUID workspaceId, UUID documentId, UUID uploadId, UUID userId) {
         return jdbc.query("""
-                select id, object_key, content_type, declared_size, filename from storage_uploads
+                select id, object_key, content_type, declared_size, filename, expires_at from storage_uploads
                  where id = ? and purpose = ? and workspace_id = ? and document_id = ? and created_by = ?
                    and confirmed_at is null and expires_at > ?""",
                 (rs, i) -> new Pending((UUID) rs.getObject(1), rs.getString(2),
-                        AttachmentType.fromMimeType(rs.getString(3)).orElseThrow(), rs.getLong(4), rs.getString(5)),
+                        AttachmentType.fromMimeType(rs.getString(3)).orElseThrow(), rs.getLong(4), rs.getString(5),
+                        rs.getTimestamp(6).toInstant()),
                 uploadId, PURPOSE, workspaceId, documentId, userId, Timestamp.from(clock.instant()))
                 .stream().findFirst().orElseThrow(AttachmentService::uploadNotFound);
     }
@@ -390,11 +447,13 @@ public class AttachmentService {
 
     /** Deletes the caller's own pending upload (row now, object right after commit). */
     private void discardPending(UUID workspaceId, UUID documentId, UUID uploadId, UUID userId) {
-        List<String> keys = jdbc.queryForList("""
+        List<Map<String, Object>> rows = jdbc.queryForList("""
                 delete from storage_uploads where id = ? and purpose = ? and workspace_id = ? and document_id = ?
-                   and created_by = ? and confirmed_at is null returning object_key""",
-                String.class, uploadId, PURPOSE, workspaceId, documentId, userId);
-        if (keys.isEmpty()) return;
+                   and created_by = ? and confirmed_at is null returning object_key, expires_at""",
+                uploadId, PURPOSE, workspaceId, documentId, userId);
+        if (rows.isEmpty()) return;
+        List<String> keys = rows.stream().map(r -> (String) r.get("object_key")).toList();
+        rows.forEach(r -> queueUploadKey((String) r.get("object_key"), ((Timestamp) r.get("expires_at")).toInstant()));
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
@@ -436,7 +495,11 @@ public class AttachmentService {
     /** Throws {@code error} after deleting the rejected object and its pending row. */
     private void reject(Pending upload, ApiException error) {
         deleteQuietly(upload.key());
-        jdbc.update("delete from storage_uploads where id = ? and confirmed_at is null", upload.id());
+        tx.executeWithoutResult(s -> {
+            if (jdbc.update("delete from storage_uploads where id = ? and confirmed_at is null", upload.id()) == 1) {
+                queueUploadKey(upload.key(), upload.expiresAt());
+            }
+        });
         throw error;
     }
 
