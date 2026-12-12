@@ -1,26 +1,31 @@
 package com.syncspace.document.service;
 
-import com.syncspace.activity.AuditService;
 import com.syncspace.activity.AuditService.AuditEvent;
+import com.syncspace.activity.AuditService;
 import com.syncspace.auth.service.RequestContext;
 import com.syncspace.common.error.ApiException;
 import com.syncspace.common.id.Ids;
 import com.syncspace.common.revocation.RevocationPublisher;
 import com.syncspace.common.security.RateLimiter;
-import com.syncspace.document.access.DocumentAccessPolicy;
 import com.syncspace.document.access.DocumentAccessPolicy.DocumentFacts;
+import com.syncspace.document.access.DocumentAccessPolicy;
 import com.syncspace.document.access.DocumentErrors;
+import com.syncspace.document.api.DocumentDtos.BuiltInTemplateSummary;
 import com.syncspace.document.api.DocumentDtos.CreateDocumentRequest;
 import com.syncspace.document.api.DocumentDtos.DocumentDetail;
 import com.syncspace.document.api.DocumentDtos.DocumentPage;
 import com.syncspace.document.api.DocumentDtos.DocumentSummary;
 import com.syncspace.document.api.DocumentDtos.MoveDocumentRequest;
 import com.syncspace.document.api.DocumentDtos.PathItem;
+import com.syncspace.document.api.DocumentDtos.TemplateList;
+import com.syncspace.document.api.DocumentDtos.TemplateSummary;
 import com.syncspace.document.api.DocumentDtos.RecentItem;
 import com.syncspace.document.api.DocumentDtos.RecentList;
 import com.syncspace.document.api.DocumentDtos.TrashItem;
 import com.syncspace.document.api.DocumentDtos.TrashPage;
 import com.syncspace.document.api.DocumentDtos.UpdateDocumentRequest;
+import com.syncspace.document.domain.BuiltInTemplate;
+import com.syncspace.document.domain.ContentSourceType;
 import com.syncspace.document.domain.Document;
 import com.syncspace.document.domain.DocumentAccess;
 import com.syncspace.document.domain.DocumentTree;
@@ -29,8 +34,8 @@ import com.syncspace.document.domain.Positions;
 import com.syncspace.document.repository.DocumentPermissionRepository;
 import com.syncspace.document.repository.DocumentRepository;
 import com.syncspace.workspace.access.DeniedActionRecorder;
-import com.syncspace.workspace.access.WorkspaceAccess;
 import com.syncspace.workspace.access.WorkspaceAccess.AccessContext;
+import com.syncspace.workspace.access.WorkspaceAccess;
 import com.syncspace.workspace.access.WorkspacePermission;
 import jakarta.persistence.EntityManager;
 import java.nio.charset.StandardCharsets;
@@ -41,6 +46,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -49,6 +55,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.ToIntFunction;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -123,6 +130,29 @@ public class DocumentService {
 
     @Transactional
     public Created create(UUID workspaceId, CreateDocumentRequest req, RequestContext ctx) {
+        return createFrom(workspaceId, req, null, ctx);
+    }
+
+    /**
+     * Where a new page's content comes from (M8), and what else must happen in its transaction.
+     *
+     * @param sourceId      a workspace template or the page copied (null for a built-in template)
+     * @param key           a built-in template's key
+     * @param asTemplate    the new document is a workspace template ("Save as template")
+     * @param inTransaction runs after the document row exists, in the same transaction (records the
+     *                      copied files); returns how many files it copied, for the audit log
+     */
+    public record Source(ContentSourceType type, UUID sourceId, String key, boolean asTemplate,
+            ToIntFunction<Document> inTransaction) {}
+
+    /**
+     * Creates a page, optionally from a {@link Source}. The source is re-checked here, in the same
+     * transaction: the caller must still be able to read it (VIEW), and a template must be a
+     * template. A copy of a PRIVATE source is PRIVATE (decision 4 of M8): asking for WORKSPACE is
+     * refused. Grants are never copied.
+     */
+    @Transactional
+    public Created createFrom(UUID workspaceId, CreateDocumentRequest req, Source source, RequestContext ctx) {
         AccessContext a = access.require(workspaceId, WorkspacePermission.VIEW);
         UUID id = req.id() != null ? req.id() : Ids.newId();
         if (id.version() != 7) throw DocumentErrors.invalidId();
@@ -131,6 +161,16 @@ public class DocumentService {
         // Idempotent retry: the same user repeating a create with the same id in the same workspace.
         Optional<Document> existing = documents.findById(id);
         if (existing.isPresent()) return repeatedCreate(a, existing.get());
+
+        boolean asTemplate = source != null && source.asTemplate();
+        Document from = null;
+        if (source != null && source.sourceId() != null) {
+            from = documents.findInWorkspace(workspaceId, source.sourceId())
+                    .filter(s -> !s.isInTrash() && accessTo(a, s).canRead())
+                    .orElseThrow(DocumentErrors::notFound);
+            if ((source.type() == ContentSourceType.TEMPLATE) != from.isTemplate()) throw DocumentErrors.notFound();
+        }
+        if (asTemplate && req.parentId() != null) throw DocumentErrors.templateNotInTree();
 
         Document parent = null;
         if (req.parentId() != null) {
@@ -148,11 +188,21 @@ public class DocumentService {
 
         DocumentVisibility visibility = req.visibility() != null ? req.visibility()
                 : parent != null ? parent.getVisibility() : DocumentVisibility.WORKSPACE;
-        String position = positionFor(workspaceId, req.parentId(), id, null, null);
+        if (from != null && from.getVisibility() == DocumentVisibility.PRIVATE) {
+            // A copy of a private page stays private; its owner can share it afterwards.
+            if (req.visibility() == DocumentVisibility.WORKSPACE) throw DocumentErrors.privateSource();
+            visibility = DocumentVisibility.PRIVATE;
+        }
+        // A duplicate goes right after the page it copies when they share a parent.
+        UUID after = source != null && source.type() == ContentSourceType.DUPLICATE && !asTemplate && from != null
+                && Objects.equals(from.getParentId(), req.parentId()) ? from.getId() : null;
+        String position = positionFor(workspaceId, req.parentId(), id, after, null);
         Instant now = clock.instant();
         Document d;
         try {
-            d = Document.create(id, workspaceId, req.parentId(), a.userId(), req.title(), visibility, false, position, now);
+            d = Document.create(id, workspaceId, req.parentId(), a.userId(), titleFor(req, source, from), visibility,
+                    asTemplate, position, now);
+            if (source != null) d.startFrom(source.type(), source.sourceId(), source.key());
         } catch (IllegalArgumentException e) {
             throw new ApiException(org.springframework.http.HttpStatus.BAD_REQUEST, "INVALID_DOCUMENT", e.getMessage());
         }
@@ -162,12 +212,32 @@ public class DocumentService {
         } catch (jakarta.persistence.PersistenceException | DataIntegrityViolationException e) {
             throw DocumentErrors.idConflict(); // the id was taken in another workspace concurrently
         }
+        int copiedFiles = source != null && source.inTransaction() != null ? source.inTransaction().applyAsInt(d) : 0;
         Map<String, Object> meta = new HashMap<>();
         meta.put("visibility", visibility.name());
         if (req.parentId() != null) meta.put("parentId", req.parentId().toString());
+        if (source != null) {
+            meta.put("source", source.type().name());
+            if (source.sourceId() != null) meta.put("sourceId", source.sourceId().toString());
+            if (source.key() != null) meta.put("templateKey", source.key());
+            if (asTemplate) meta.put("template", true);
+            meta.put("filesCopied", copiedFiles);
+        }
         audit.record(AuditEvent.inWorkspace("document.created", workspaceId, a.userId(), ctx.ipHash())
                 .on("DOCUMENT", id).with(meta));
         return new Created(detail(a, d), true);
+    }
+
+    /** The title asked for, or: "Copy of …" for a duplicate, the template's own title otherwise. */
+    private static String titleFor(CreateDocumentRequest req, Source source, Document from) {
+        if (req.title() != null || source == null) return req.title();
+        String base = switch (source.type()) {
+            case BUILT_IN_TEMPLATE -> BuiltInTemplate.byKey(source.key()).map(t -> t.title).orElse("");
+            case TEMPLATE -> from.getTitle();
+            case DUPLICATE -> source.asTemplate() ? from.getTitle() : "Copy of " + from.getTitle().strip();
+        };
+        String t = base.strip();
+        return t.length() > Document.TITLE_MAX ? t.substring(0, Document.TITLE_MAX).strip() : t;
     }
 
     private Created repeatedCreate(AccessContext a, Document d) {
@@ -180,6 +250,12 @@ public class DocumentService {
     }
 
     // ------------------------------------------------------------------------------- read
+
+    /** Whether any document (any workspace, live or not) has this id: for idempotent retries. */
+    @Transactional(readOnly = true)
+    public boolean exists(UUID documentId) {
+        return documents.existsById(documentId);
+    }
 
     @Transactional(readOnly = true)
     public DocumentDetail get(UUID workspaceId, UUID documentId) {
@@ -219,6 +295,38 @@ public class DocumentService {
         String next = more ? encodeCursor(rows.get(rows.size() - 1).position(), rows.get(rows.size() - 1).id().toString())
                 : null;
         return new DocumentPage(items, next);
+    }
+
+    // ------------------------------------------------------------------------------- templates (M8)
+
+    /** Most workspace templates listed (they are few; a workspace with more sees the newest). */
+    public static final int TEMPLATE_LIMIT = 200;
+
+    /**
+     * Built-in templates, and the workspace templates the caller can read: WORKSPACE ones, their own
+     * PRIVATE ones, and those shared with them. Admins don't see others' private templates.
+     */
+    @Transactional(readOnly = true)
+    public TemplateList templates(UUID workspaceId) {
+        AccessContext a = access.require(workspaceId, WorkspacePermission.VIEW);
+        MapSqlParameterSource p = new MapSqlParameterSource().addValue("ws", workspaceId).addValue("me", a.userId())
+                .addValue("limit", TEMPLATE_LIMIT);
+        List<TemplateSummary> items = new ArrayList<>();
+        sql.query("select d.id, d.title, d.icon_emoji, d.visibility, d.owner_id, d.updated_at, d.version, " + GRANT
+                + " from documents d where d.workspace_id = :ws and d.is_template and d.deleted_at is null and "
+                + VISIBLE + " order by d.updated_at desc, d.id limit :limit", p, rs -> {
+                    UUID owner = rs.getObject("owner_id", UUID.class);
+                    DocumentVisibility vis = DocumentVisibility.valueOf(rs.getString("visibility"));
+                    DocumentAccess acc = DocumentAccessPolicy.access(a.role(), a.userId(),
+                            new DocumentFacts(owner, vis, false), grantFrom(rs));
+                    if (!acc.canRead()) return; // backstop: SQL and policy must agree
+                    items.add(new TemplateSummary(rs.getObject("id", UUID.class), rs.getString("title"),
+                            rs.getString("icon_emoji"), vis, acc, owner, rs.getTimestamp("updated_at").toInstant(),
+                            rs.getLong("version")));
+                });
+        List<BuiltInTemplateSummary> builtIn = Arrays.stream(BuiltInTemplate.values())
+                .map(t -> new BuiltInTemplateSummary(t.key, t.title, t.description)).toList();
+        return new TemplateList(builtIn, items);
     }
 
     // ------------------------------------------------------------------------------- update

@@ -498,6 +498,10 @@ class AttachmentIntegrationTest extends DocumentApiTestBase {
                 throw new UnsupportedOperationException();
             }
 
+            public void copy(String s, String t) {
+                throw new UnsupportedOperationException();
+            }
+
             public void delete(String k) {
                 throw new IllegalStateException("storage down");
             }

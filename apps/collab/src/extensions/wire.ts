@@ -26,6 +26,14 @@ class Reader {
     throw new RangeError('varUint too long');
   }
 
+  bytes(): Uint8Array {
+    const len = this.varUint();
+    if (this.pos + len > this.buf.length) throw new RangeError('truncated');
+    const out = this.buf.subarray(this.pos, this.pos + len);
+    this.pos += len;
+    return out;
+  }
+
   skipVarString(): void {
     const len = this.varUint();
     if (this.pos + len > this.buf.length) throw new RangeError('truncated');
@@ -48,4 +56,18 @@ export function isDocumentWrite(message: Uint8Array): boolean {
   } catch {
     return true;
   }
+}
+
+/**
+ * The Yjs update a document write carries (sync step 2 or update), or null when the message is
+ * not a document write. Throws if it can't be parsed (the caller refuses the message).
+ */
+export function documentUpdateOf(message: Uint8Array): Uint8Array | null {
+  const r = new Reader(message);
+  r.skipVarString();
+  const type = r.varUint();
+  if (type !== SYNC && type !== SYNC_REPLY) return null;
+  const sync = r.varUint();
+  if (sync !== SYNC_STEP_2 && sync !== SYNC_UPDATE) return null;
+  return r.bytes();
 }

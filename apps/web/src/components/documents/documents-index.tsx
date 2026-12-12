@@ -1,8 +1,8 @@
 'use client';
 
-import { Clock, FileText, Lock, Plus, Trash2 } from 'lucide-react';
+import { Clock, FileText, LayoutTemplate, Lock, Plus, Trash2 } from 'lucide-react';
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -15,7 +15,7 @@ import { useChildren, useRecentDocuments } from '@/lib/documents/hooks';
 import { canCreateTopLevel } from '@/lib/documents/tree';
 import { relativeTime } from '@/lib/workspaces/model';
 import { DocIcon, PrivateMark, untitled } from './doc-icon';
-import { pageHref, useCreatePage } from './page-dialogs';
+import { pageHref, TemplatePickerDialog, useCreatePage } from './page-dialogs';
 
 /** The workspace's pages: what you opened lately and every top-level page you can see. */
 export function DocumentsIndex() {
@@ -25,6 +25,7 @@ export function DocumentsIndex() {
   const root = useChildren(ws.id, null);
   const top = root.data?.pages.flatMap((p) => p.items) ?? [];
   const admin = ws.role === 'OWNER' || ws.role === 'ADMIN';
+  const [picking, setPicking] = useState(false);
 
   return (
     <div>
@@ -33,6 +34,12 @@ export function DocumentsIndex() {
         description="Pages are shared with the workspace unless they are private."
         actions={
           <>
+            <Link
+              href={`/w/${ws.slug}/documents/templates`}
+              className={buttonVariants({ variant: 'secondary' })}
+            >
+              <LayoutTemplate aria-hidden="true" /> Templates
+            </Link>
             <Link
               href={`/w/${ws.slug}/documents/trash`}
               className={buttonVariants({ variant: 'secondary' })}
@@ -48,13 +55,19 @@ export function DocumentsIndex() {
               </Link>
             )}
             {canCreateTopLevel(ws.role) && (
-              <Button onClick={() => create.create(null)} loading={create.pending}>
-                <Plus aria-hidden="true" /> New page
-              </Button>
+              <>
+                <Button variant="secondary" onClick={() => setPicking(true)}>
+                  <LayoutTemplate aria-hidden="true" /> From template
+                </Button>
+                <Button onClick={() => create.create(null)} loading={create.pending}>
+                  <Plus aria-hidden="true" /> New page
+                </Button>
+              </>
             )}
           </>
         }
       />
+      {picking && <TemplatePickerDialog ws={ws} parentId={null} open onOpenChange={setPicking} />}
 
       <div className="space-y-8">
         {(recent.data?.items.length ?? 0) > 0 && (

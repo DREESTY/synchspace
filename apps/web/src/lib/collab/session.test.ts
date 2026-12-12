@@ -157,6 +157,13 @@ describe('CollabSession', () => {
     expect(inner(s).socket.shouldConnect).toBe(false);
   });
 
+  it('reports a change refused by the content rules as not saveable, without retrying', () => {
+    const s = open();
+    inner(s).onRefused('invalid-content');
+    expect(s.getSnapshot()).toMatchObject({ status: 'cannot-save', why: 'invalid-content' });
+    expect(inner(s).socket.shouldConnect).toBe(false);
+  });
+
   it('counts local changes as unsaved until a persisted acknowledgement covers them', () => {
     const s = open();
     const doc = inner(s).doc;

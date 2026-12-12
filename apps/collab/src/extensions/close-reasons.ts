@@ -16,6 +16,8 @@ export const CLOSE_CODES = {
   'document-deleted': 4404,
   /** An update, or the document, exceeds the configured size limit. */
   'too-large': 4413,
+  /** An update broke the content rules (M8): it was not applied, stored or relayed. */
+  'invalid-content': 4422,
   /** The backend or the database could not answer; try again later. */
   unavailable: 4503,
 } as const;

@@ -75,6 +75,7 @@ export function createCollabApp(config: Config, deps: CollabDeps = {}): CollabAp
   });
   const persistence = new Persistence({
     store: new DocumentStore(pool),
+    authorizer,
     logger,
     metrics,
     compactAfterUpdates: config.COLLAB_COMPACT_AFTER_UPDATES,

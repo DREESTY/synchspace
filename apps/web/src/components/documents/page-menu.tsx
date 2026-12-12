@@ -3,8 +3,10 @@
 import {
   ArrowDown,
   ArrowUp,
+  Copy,
   FilePlus,
   FolderInput,
+  LayoutTemplate,
   MoreHorizontal,
   Pencil,
   Share2,
@@ -15,9 +17,17 @@ import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/compo
 import type { WorkspaceDetail } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth/auth-context';
 import { cn } from '@/lib/cn';
-import { canDelete, canEdit } from '@/lib/documents/tree';
+import { canCreateTopLevel, canDelete, canEdit } from '@/lib/documents/tree';
 import { untitled } from './doc-icon';
-import { MoveDialog, RenameDialog, TrashDialog, useCreatePage, type PageRef } from './page-dialogs';
+import {
+  MoveDialog,
+  RenameDialog,
+  SaveAsTemplateDialog,
+  TemplatePickerDialog,
+  TrashDialog,
+  useCreatePage,
+  type PageRef,
+} from './page-dialogs';
 import { ShareDialog } from './share-dialog';
 
 /**
@@ -32,6 +42,7 @@ export function PageMenu({
   onMoveDown,
   onTrashed,
   triggerClassName,
+  template = false,
 }: {
   ws: WorkspaceDetail;
   page: PageRef;
@@ -39,12 +50,21 @@ export function PageMenu({
   onMoveDown?: (() => void) | undefined;
   onTrashed?: () => void;
   triggerClassName?: string;
+  /** A workspace template (M8): not in the tree, so no tree actions. */
+  template?: boolean;
 }) {
   const { user } = useAuth();
-  const [dialog, setDialog] = useState<'rename' | 'move' | 'trash' | 'share' | null>(null);
+  const [dialog, setDialog] = useState<
+    'rename' | 'move' | 'trash' | 'share' | 'template' | 'save-template' | null
+  >(null);
   const create = useCreatePage(ws);
   const editable = canEdit(page.access);
+  const inTree = !template;
   const deletable = canDelete(ws.role, page.ownerId, user?.id);
+  // A duplicate goes next to the page: creating there needs EDIT on the parent (top level: the
+  // role). Approximated here (a page you can edit usually sits under one you can); the API decides.
+  const parentId = page.parentId ?? null;
+  const duplicable = inTree && (parentId ? editable : canCreateTopLevel(ws.role));
   const title = untitled(page.title);
   const close = (o: boolean) => !o && setDialog(null);
 
@@ -61,9 +81,27 @@ export function PageMenu({
           <MoreHorizontal className="size-4" aria-hidden="true" />
         </MenuTrigger>
         <MenuContent align="start">
-          {editable && (
+          {editable && inTree && (
             <MenuItem icon={<FilePlus />} onSelect={() => create.create(page.id)}>
               Add sub-page
+            </MenuItem>
+          )}
+          {editable && inTree && (
+            <MenuItem icon={<LayoutTemplate />} onSelect={() => setDialog('template')}>
+              Add sub-page from template…
+            </MenuItem>
+          )}
+          {duplicable && (
+            <MenuItem
+              icon={<Copy />}
+              onSelect={() => create.create(parentId, { duplicateOf: page.id })}
+            >
+              Duplicate
+            </MenuItem>
+          )}
+          {inTree && canCreateTopLevel(ws.role) && (
+            <MenuItem icon={<LayoutTemplate />} onSelect={() => setDialog('save-template')}>
+              Save as template…
             </MenuItem>
           )}
           {editable && (
@@ -71,17 +109,17 @@ export function PageMenu({
               Rename
             </MenuItem>
           )}
-          {editable && (
+          {editable && inTree && (
             <MenuItem icon={<FolderInput />} onSelect={() => setDialog('move')}>
               Move to…
             </MenuItem>
           )}
-          {editable && onMoveUp && (
+          {editable && inTree && onMoveUp && (
             <MenuItem icon={<ArrowUp />} onSelect={onMoveUp}>
               Move up
             </MenuItem>
           )}
-          {editable && onMoveDown && (
+          {editable && inTree && onMoveDown && (
             <MenuItem icon={<ArrowDown />} onSelect={onMoveDown}>
               Move down
             </MenuItem>
@@ -101,6 +139,12 @@ export function PageMenu({
       </Menu>
       {dialog === 'rename' && <RenameDialog ws={ws} page={page} open onOpenChange={close} />}
       {dialog === 'move' && <MoveDialog ws={ws} page={page} open onOpenChange={close} />}
+      {dialog === 'template' && (
+        <TemplatePickerDialog ws={ws} parentId={page.id} open onOpenChange={close} />
+      )}
+      {dialog === 'save-template' && (
+        <SaveAsTemplateDialog ws={ws} page={page} open onOpenChange={close} />
+      )}
       {dialog === 'share' && (
         <ShareDialog ws={ws} documentId={page.id} title={title} open onOpenChange={close} />
       )}

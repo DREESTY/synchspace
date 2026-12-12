@@ -137,6 +137,49 @@ export class DocumentStore {
     });
   }
 
+  /**
+   * Gives a page its first content (M8), only if it has none: under the exclusive lock, so of two
+   * servers (or two attempts) initialising the same page, one writes and the other finds it done.
+   * Returns whether this call wrote it.
+   */
+  async initialize(documentId: string, update: Uint8Array): Promise<boolean> {
+    return this.inTransaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+        LOCK_CLASS,
+        documentId,
+      ]);
+      const existing = await client.query(
+        `SELECT 1 FROM document_snapshots WHERE document_id = $1
+         UNION ALL SELECT 1 FROM document_updates WHERE document_id = $1 LIMIT 1`,
+        [documentId],
+      );
+      if (existing.rows.length > 0) return false;
+      await client.query('INSERT INTO document_updates (document_id, "update") VALUES ($1, $2)', [
+        documentId,
+        Buffer.from(update.buffer, update.byteOffset, update.byteLength),
+      ]);
+      return true;
+    });
+  }
+
+  /**
+   * Keeps a copy of a page's stored state the first time it is found to break the content rules
+   * (V11 `document_content_backups`; later calls keep the first copy). `problems` holds categories
+   * and counts only. Returns whether this call stored it.
+   */
+  async backupOnce(
+    documentId: string,
+    state: Uint8Array,
+    problems: Record<string, number>,
+  ): Promise<boolean> {
+    const r = await this.pool.query(
+      `INSERT INTO document_content_backups (document_id, state, problems) VALUES ($1, $2, $3)
+       ON CONFLICT (document_id) DO NOTHING`,
+      [documentId, Buffer.from(state), JSON.stringify(problems)],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
   private async inTransaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     let failure: Error | undefined;

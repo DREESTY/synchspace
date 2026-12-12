@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { DocumentStore } from '../../src/persistence/store.js';
-import { sleep, TestClient, waitFor } from '../support/client.js';
+import { sleep, TestClient, waitFor, contentString, contentText } from '../support/client.js';
 import {
   admin,
   COLLAB_URL,
@@ -63,7 +63,7 @@ async function storedText(documentId: string): Promise<string> {
     const stored = await new DocumentStore(pool).load(documentId);
     const doc = new Y.Doc();
     for (const u of stored.updates) Y.applyUpdate(doc, u);
-    return doc.getText('content').toString();
+    return contentString(doc);
   } finally {
     await pool.end();
   }
@@ -223,7 +223,7 @@ describe('persistence', () => {
       expected += `${i};`;
       await a.waitPersisted();
     }
-    a.doc.getText('content').delete(0, 3); // deleted content is collected in the snapshot
+    contentText(a.doc).delete(0, 3); // deleted content is collected in the snapshot
     expected = expected.slice(3);
     await a.waitPersisted();
     await waitFor(() => s.app.metrics.compactions >= 2, 5_000, 'compactions');

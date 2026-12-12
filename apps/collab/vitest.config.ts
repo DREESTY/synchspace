@@ -5,6 +5,9 @@ export default defineConfig({
   resolve: {
     // Resolve the shared package from source so tests don't depend on a prior build.
     alias: {
+      '@syncspace/shared/editor': fileURLToPath(
+        new URL('../../packages/shared/src/editor/index.ts', import.meta.url),
+      ),
       '@syncspace/shared': fileURLToPath(
         new URL('../../packages/shared/src/index.ts', import.meta.url),
       ),

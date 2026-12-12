@@ -2,7 +2,7 @@
 import { Extension, type AnyExtension } from '@tiptap/core';
 import { CodeBlock } from '@tiptap/extension-code-block';
 import { Highlight } from '@tiptap/extension-highlight';
-import { TaskItem, TaskList } from '@tiptap/extension-list';
+import { OrderedList, TaskItem, TaskList } from '@tiptap/extension-list';
 import { TextAlign } from '@tiptap/extension-text-align';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { Link } from '@tiptap/extension-link';
@@ -120,6 +120,46 @@ export const SafeHighlight = Highlight.extend({
 /** A code block language: one short identifier (`ts`, `c++`, `objective-c`), nothing else. */
 const LANGUAGE = /^[a-z0-9][a-z0-9+#._-]{0,31}$/i;
 
+/** The language if it is one short identifier, else null. */
+export function codeLanguageOf(value: unknown): string | null {
+  return typeof value === 'string' && LANGUAGE.test(value) ? value : null;
+}
+
+/** Ordered-list numbering styles HTML defines. */
+export const LIST_TYPES = ['1', 'a', 'A', 'i', 'I'] as const;
+
+/**
+ * Ordered list whose pasted `start` and `type` are normalised (M8): TipTap keeps any pasted
+ * `type` and can produce `NaN` from `start="x"`, which the server's content rules refuse.
+ */
+export const SafeOrderedList = OrderedList.extend({
+  addAttributes() {
+    const parent = (this.parent?.() ?? {}) as Record<
+      string,
+      { default?: unknown; parseHTML?: (element: HTMLElement) => unknown }
+    >;
+    return {
+      ...parent,
+      start: {
+        ...parent.start,
+        default: 1,
+        parseHTML: (element: HTMLElement) => {
+          const n = parent.start?.parseHTML?.(element);
+          return typeof n === 'number' && Number.isSafeInteger(n) ? n : 1;
+        },
+      },
+      type: {
+        ...parent.type,
+        default: null,
+        parseHTML: (element: HTMLElement) => {
+          const t = parent.type?.parseHTML?.(element);
+          return (LIST_TYPES as readonly unknown[]).includes(t) ? t : null;
+        },
+      },
+    };
+  },
+});
+
 /**
  * Code block whose language is checked when parsed and when rendered. It becomes the class
  * `language-…`; unchecked, a value with spaces (written into the Yjs document by a modified
@@ -159,12 +199,14 @@ export function documentExtensions(): AnyExtension[] {
       undoRedo: false,
       link: false,
       codeBlock: false, // SafeCodeBlock below
+      orderedList: false, // SafeOrderedList below
       // The Collaboration extension owns the document; the trailing empty paragraph would be a
       // write every client makes on open (and a conflict source).
       trailingNode: false,
     }),
     SafeLink,
     SafeCodeBlock,
+    SafeOrderedList,
     TaskList,
     TaskItem.configure({ nested: true }),
     TextStyle,

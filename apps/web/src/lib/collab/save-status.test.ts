@@ -40,6 +40,8 @@ describe('deriveStatus', () => {
   it("says changes can't be saved when they never will be: too large, or view only now", () => {
     expect(status({ tooLarge: true })).toBe('cannot-save');
     expect(status({ tooLarge: true, online: false })).toBe('cannot-save');
+    expect(status({ invalidContent: true, pending: 1 })).toBe('cannot-save');
+    expect(status({ invalidContent: true, online: false })).toBe('cannot-save');
     expect(status({ readOnly: true, pending: 2 })).toBe('cannot-save');
     expect(status({ readOnly: true, pending: 2, online: false })).toBe('cannot-save');
     expect(status({ readOnly: true, pending: 0 })).toBe('saved'); // a reader with nothing pending
@@ -67,7 +69,7 @@ describe('describeStatus', () => {
   });
 
   it('never suggests that changes which cannot be saved will be', () => {
-    for (const why of ['too-large', 'read-only'] as const) {
+    for (const why of ['too-large', 'invalid-content', 'read-only'] as const) {
       const { label, detail } = describeStatus('cannot-save', 3, undefined, why);
       expect(label).toBe('Not saved');
       expect(detail).toMatch(/3 changes couldn't be saved and won't be/);
@@ -75,6 +77,9 @@ describe('describeStatus', () => {
     }
     expect(describeStatus('cannot-save', 1, undefined, 'read-only').detail).toMatch(/view only/);
     expect(describeStatus('cannot-save', 1, undefined, 'too-large').detail).toMatch(/size limit/);
+    expect(describeStatus('cannot-save', 1, undefined, 'invalid-content').detail).toMatch(
+      /refused a change.*Reload the page/,
+    );
   });
 
   it('explains why a page was closed', () => {

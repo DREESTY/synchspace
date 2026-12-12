@@ -11,6 +11,11 @@ import * as Y from 'yjs';
 import { CLOSE_CODES, refusal } from '../extensions/close-reasons.js';
 import type { Metrics } from '../metrics.js';
 import { parseRoomName } from '../rooms.js';
+import { documentContentModel, type ContentModel } from '@syncspace/shared/editor';
+import { type Authorizer, BackendUnavailableError } from '../auth/authorizer.js';
+import { checkStoredState, problemCount } from '../content/check-stored.js';
+import { buildInitialUpdate } from '../content/initial-content.js';
+import { sessionOf } from '../extensions/access-control.js';
 import { type DocumentStore, isForeignKeyViolation } from './store.js';
 
 /** Transaction origin of updates replayed from the database (never appended again). */
@@ -18,6 +23,10 @@ const LOADED = Symbol('syncspace-persistence-load');
 
 export interface PersistenceOptions {
   store: DocumentStore;
+  /** Asks the backend where a never-opened page's first content comes from (M8). */
+  authorizer: Pick<Authorizer, 'initialContent'>;
+  /** The content rules (default: the shared document schema's). */
+  contentModel?: ContentModel;
   logger: Logger;
   metrics: Metrics;
   compactAfterUpdates: number;
@@ -86,9 +95,12 @@ export class Persistence implements Extension {
   private readonly retryInitialMs: number;
   private readonly retryMaxMs: number;
 
+  private readonly model: ContentModel;
+
   constructor(private readonly opts: PersistenceOptions) {
     this.retryInitialMs = opts.retryInitialMs ?? 1_000;
     this.retryMaxMs = opts.retryMaxMs ?? 30_000;
+    this.model = opts.contentModel ?? documentContentModel();
   }
 
   /** Updates of a loaded document not yet committed (tests and diagnostics). */
@@ -96,13 +108,21 @@ export class Persistence implements Extension {
     return this.states.get(documentName)?.pending.length ?? 0;
   }
 
-  async onLoadDocument({ document, documentName }: onLoadDocumentPayload): Promise<void> {
+  async onLoadDocument({ document, documentName, context }: onLoadDocumentPayload): Promise<void> {
     const room = parseRoomName(documentName);
     if (!room) throw refusal('not-found');
     let stored;
     try {
       stored = await this.opts.store.load(room.documentId);
+      if (stored.updates.length === 0) {
+        // Never opened: a page from a template or a copy gets its first content now (M8).
+        if (await this.initialize(room, context))
+          stored = await this.opts.store.load(room.documentId);
+      } else {
+        await this.checkStored(room.documentId, stored.updates);
+      }
     } catch (e) {
+      if (isRefusal(e)) throw e;
       this.opts.logger.error(
         { documentId: room.documentId, err: (e as Error).message },
         'document load failed',
@@ -161,6 +181,87 @@ export class Persistence implements Extension {
     }
     clearTimeout(st.retryTimer);
     this.states.delete(documentName);
+  }
+
+  // ---- first content and old content (M8) ----------------------------------------------------
+
+  /**
+   * Writes a never-opened page's first content, if it has a source. The backend re-checks the
+   * opener's token and whether the page's creator may still read the source. Returns whether the
+   * page now has stored state to load (written here or, concurrently, by another server).
+   */
+  private async initialize(
+    room: { workspaceId: string; documentId: string },
+    context: unknown,
+  ): Promise<boolean> {
+    const s = sessionOf(context);
+    if (!s) throw refusal('unauthenticated');
+    let answer;
+    try {
+      answer = await this.opts.authorizer.initialContent({
+        workspaceId: room.workspaceId,
+        documentId: room.documentId,
+        accessToken: s.token,
+      });
+    } catch (e) {
+      this.opts.metrics.initializeFailures++;
+      if (e instanceof BackendUnavailableError) {
+        this.opts.logger.warn(
+          { documentId: room.documentId, err: e.message },
+          'initial content unavailable',
+        );
+        throw refusal('unavailable');
+      }
+      throw e;
+    }
+    if (answer.kind === 'unauthenticated') throw refusal('unauthenticated');
+    if (answer.kind === 'not_found') throw refusal('not-found');
+    if (answer.steps[0]?.type === 'NONE') return false;
+    const result = await buildInitialUpdate(
+      answer.steps,
+      async (id) => (await this.opts.store.load(id)).updates,
+      this.model,
+      this.opts.maxDocumentBytes,
+    );
+    if ('empty' in result) {
+      this.opts.logger.info(
+        { documentId: room.documentId, source: answer.steps[0]?.type, because: result.empty },
+        'page starts empty',
+      );
+      return false;
+    }
+    const wrote = await this.opts.store.initialize(room.documentId, result.update);
+    if (wrote) {
+      this.opts.metrics.initialized++;
+      this.opts.logger.info(
+        {
+          documentId: room.documentId,
+          source: answer.steps[0]?.type,
+          bytes: result.update.byteLength,
+        },
+        'page initialized',
+      );
+    }
+    return true;
+  }
+
+  /**
+   * Content stored before M8 is never rewritten. If it breaks the rules, a copy of the stored state
+   * is kept (once) before anyone can change it, since editors drop what they can't display.
+   */
+  private async checkStored(documentId: string, updates: Uint8Array[]): Promise<void> {
+    const problems = checkStoredState(updates, this.model);
+    if (problemCount(problems) === 0) return;
+    this.opts.metrics.nonConformingLoads++;
+    const backedUp = await this.opts.store.backupOnce(
+      documentId,
+      Y.mergeUpdates(updates),
+      problems,
+    );
+    this.opts.logger.warn(
+      { documentId, problems, backedUp },
+      'stored content breaks the content rules (kept as is; backup taken)',
+    );
   }
 
   // ---- internals -----------------------------------------------------------------------------
@@ -270,4 +371,10 @@ export class Persistence implements Extension {
       connection.close({ code: CLOSE_CODES['document-deleted'], reason: 'document-deleted' });
     }
   }
+}
+
+function isRefusal(e: unknown): boolean {
+  return (
+    typeof e === 'object' && e !== null && 'reason' in e && 'code' in e && !(e instanceof Error)
+  );
 }

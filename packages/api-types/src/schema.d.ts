@@ -153,7 +153,7 @@ export interface paths {
         /** Child pages you can see, in order (top-level pages without parentId); keyset-paginated */
         get: operations["children"];
         put?: never;
-        /** Create a page (201); repeating a create with the same client id returns it (200) */
+        /** Create a page (201), blank, from a template or as a copy of a page; repeating a create with the same client id returns it (200) */
         post: operations["create_2"];
         delete?: never;
         options?: never;
@@ -206,6 +206,23 @@ export interface paths {
         put?: never;
         /** Hand the page to another member who can edit (its owner, or workspace OWNER/ADMIN) */
         post: operations["transfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/save-as-template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save a copy of a page as a workspace template (201); the page is unchanged */
+        post: operations["saveAsTemplate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -660,6 +677,23 @@ export interface paths {
         patch: operations["update_2"];
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Built-in templates and the workspace templates you can read */
+        get: operations["list_2"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{id}/storage": {
         parameters: {
             query?: never;
@@ -685,7 +719,7 @@ export interface paths {
             cookie?: never;
         };
         /** Members, searchable and filterable by role; keyset-paginated */
-        get: operations["list_2"];
+        get: operations["list_3"];
         put?: never;
         post?: never;
         delete?: never;
@@ -702,7 +736,7 @@ export interface paths {
             cookie?: never;
         };
         /** The page's attachments, oldest first (VIEW) */
-        get: operations["list_3"];
+        get: operations["list_4"];
         put?: never;
         post?: never;
         delete?: never;
@@ -822,7 +856,7 @@ export interface paths {
             cookie?: never;
         };
         /** Audit history (owner and admins): filter by actor, actions, category, target, date range */
-        get: operations["list_4"];
+        get: operations["list_5"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1147,10 +1181,22 @@ export interface components {
             parentId?: string;
             title?: string;
             /**
-             * @description Default: the parent's visibility, or WORKSPACE at the top level
+             * @description Default: the parent's visibility, or WORKSPACE at the top level. A copy of a PRIVATE page or template is PRIVATE (WORKSPACE is refused: 400 PRIVATE_SOURCE)
              * @enum {string}
              */
             visibility?: "PRIVATE" | "WORKSPACE";
+            /** @description Start from a built-in template (GET /templates). At most one source */
+            templateKey?: string;
+            /**
+             * Format: uuid
+             * @description Start from a workspace template you can read; its files are copied
+             */
+            templateId?: string;
+            /**
+             * Format: uuid
+             * @description Copy this page (not its sub-pages, never its sharing); its files are copied. Default title "Copy of …", placed right after it
+             */
+            duplicateOf?: string;
         };
         DocumentDetail: {
             /** Format: uuid */
@@ -1212,6 +1258,15 @@ export interface components {
             ownerId?: string;
             /** Format: int64 */
             version?: number;
+        };
+        SaveAsTemplateRequest: {
+            /**
+             * Format: uuid
+             * @description Optional client-generated UUIDv7 for the template (safe to retry)
+             */
+            id?: string;
+            /** @description Default: the page's title */
+            title?: string;
         };
         MoveDocumentRequest: {
             /**
@@ -1502,6 +1557,36 @@ export interface components {
             deletedAt?: string;
             /** Format: date-time */
             purgeAfter?: string;
+        };
+        BuiltInTemplateSummary: {
+            key?: string;
+            title?: string;
+            description?: string;
+        };
+        TemplateList: {
+            /** @description Always available, in this order */
+            builtIn?: components["schemas"]["BuiltInTemplateSummary"][];
+            /** @description Workspace templates you can read, most recently changed first */
+            workspace?: components["schemas"]["TemplateSummary"][];
+        };
+        TemplateSummary: {
+            /** Format: uuid */
+            id?: string;
+            title?: string;
+            iconEmoji?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            /**
+             * @description Your effective access
+             * @enum {string}
+             */
+            access?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** Format: uuid */
+            ownerId?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: int64 */
+            version?: number;
         };
         StorageUsage: {
             /** Format: int64 */
@@ -2080,6 +2165,33 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["TransferResult"];
+                };
+            };
+        };
+    };
+    saveAsTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveAsTemplateRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentDetail"];
                 };
             };
         };
@@ -2881,6 +2993,28 @@ export interface operations {
             };
         };
     };
+    list_2: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["TemplateList"];
+                };
+            };
+        };
+    };
     storage: {
         parameters: {
             query?: never;
@@ -2903,7 +3037,7 @@ export interface operations {
             };
         };
     };
-    list_2: {
+    list_3: {
         parameters: {
             query?: {
                 query?: string;
@@ -2931,7 +3065,7 @@ export interface operations {
             };
         };
     };
-    list_3: {
+    list_4: {
         parameters: {
             query?: never;
             header?: never;
@@ -3122,7 +3256,7 @@ export interface operations {
             };
         };
     };
-    list_4: {
+    list_5: {
         parameters: {
             query?: {
                 actorId?: string;

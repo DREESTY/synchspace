@@ -19,6 +19,48 @@ const AUTH_OK = 2;
 export type ClientState = 'connecting' | 'authenticated' | 'denied' | 'closed';
 
 /**
+ * The text the tests type into. Since M8 the server accepts only the editor's own format, so this
+ * is the text of one paragraph of the `default` fragment. Every client creates that paragraph from
+ * the same seed (same Yjs ids: client 1), so they all share it and edits merge exactly as they
+ * would in one shared text.
+ */
+const SEED_CLIENT = 1;
+const SEED = (() => {
+  const d = new Y.Doc();
+  d.clientID = SEED_CLIENT;
+  const p = new Y.XmlElement('paragraph');
+  p.insert(0, [new Y.XmlText()]);
+  d.getXmlFragment('default').insert(0, [p]);
+  return Y.encodeStateAsUpdate(d);
+})();
+
+function seeded(doc: Y.Doc): Y.XmlText | undefined {
+  if (!doc.store.clients.has(SEED_CLIENT)) return undefined;
+  for (const n of doc.getXmlFragment('default').toArray()) {
+    if (n instanceof Y.XmlElement && n._item?.id.client === SEED_CLIENT) {
+      const t = n.get(0);
+      if (t instanceof Y.XmlText) return t;
+    }
+  }
+  return undefined;
+}
+
+/** The shared test text of `doc`, created (in the current transaction, if any) when missing. */
+export function contentText(doc: Y.Doc): Y.XmlText {
+  let t = seeded(doc);
+  if (!t) {
+    doc.transact(() => Y.applyUpdate(doc, SEED));
+    t = seeded(doc)!;
+  }
+  return t;
+}
+
+/** The shared test text of `doc` ('' if nobody typed yet). Reads only. */
+export function contentString(doc: Y.Doc): string {
+  return seeded(doc)?.toString() ?? '';
+}
+
+/**
  * A minimal Hocuspocus protocol client over Node's WebSocket, so tests control every message
  * (send an update at an exact moment, ignore a close, answer or ignore token requests). It speaks
  * the same protocol as @hocuspocus/provider: auth, Yjs sync steps 1/2 and updates, stateless.
@@ -112,13 +154,14 @@ export class TestClient {
     return this.state === 'authenticated';
   }
 
-  /** Inserts text at the start (the default) or at `index` of the shared `content` text. */
+  /** Inserts text at the start (the default) or at `index` of the shared test text. */
   type(text: string, index = 0): void {
-    this.doc.getText('content').insert(index, text);
+    // One transaction: the seed (if new) and the text go out as one update.
+    this.doc.transact(() => contentText(this.doc).insert(index, text));
   }
 
   text(): string {
-    return this.doc.getText('content').toString();
+    return contentString(this.doc);
   }
 
   /** Adds a paragraph at the start of the editor's document fragment (as the web editor stores it). */
@@ -126,6 +169,17 @@ export class TestClient {
     const p = new Y.XmlElement('paragraph');
     p.insert(0, [new Y.XmlText(text)]);
     this.doc.getXmlFragment(field).insert(0, [p]);
+  }
+
+  /**
+   * Adds any element, with any attributes, at the start of the editor's fragment: what a modified
+   * client could write (the server's content rules decide whether it is accepted).
+   */
+  insertElement(nodeName: string, attributes: Record<string, string> = {}, text = ''): void {
+    const el = new Y.XmlElement(nodeName);
+    for (const [k, v] of Object.entries(attributes)) el.setAttribute(k, v);
+    if (text) el.insert(0, [new Y.XmlText(text)]);
+    this.doc.getXmlFragment('default').insert(0, [el]);
   }
 
   /** The editor document's plain text, one line per top-level block. */
@@ -139,6 +193,19 @@ export class TestClient {
   /** Sends an arbitrary Yjs update as this client (as if typed), bypassing the local doc. */
   sendUpdate(update: Uint8Array): void {
     this.sendSync((enc) => syncProtocol.writeUpdate(enc, update));
+  }
+
+  /** Sends an arbitrary update as a sync step 2 (the reply to the server's state vector). */
+  sendSyncStep2(update: Uint8Array): void {
+    this.sendSync((enc) => {
+      encoding.writeVarUint(enc, syncProtocol.messageYjsSyncStep2);
+      encoding.writeVarUint8Array(enc, update);
+    });
+  }
+
+  /** Sends raw bytes after the room name (a malformed message, say). */
+  sendBytes(bytes: Uint8Array): void {
+    this.sendRaw((enc) => encoding.writeUint8Array(enc, bytes));
   }
 
   /**

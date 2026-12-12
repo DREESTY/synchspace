@@ -16,11 +16,22 @@ export class Metrics {
   persistFailures = 0;
   compactions = 0;
   compactionFailures = 0;
+  /** Updates refused by the content rules (M8), by rule. */
+  invalidUpdates: Record<string, number> = {};
+  /** Pages loaded whose stored content predates and breaks the content rules. */
+  nonConformingLoads = 0;
+  /** Pages given their first content from a template or a copy. */
+  initialized = 0;
+  initializeFailures = 0;
   private persistMsTotal = 0;
   lastPersistMs = 0;
 
   refused(reason: string): void {
     this.connectionsRefused[reason] = (this.connectionsRefused[reason] ?? 0) + 1;
+  }
+
+  invalidUpdate(rule: string): void {
+    this.invalidUpdates[rule] = (this.invalidUpdates[rule] ?? 0) + 1;
   }
 
   closed(reason: string): void {
@@ -52,6 +63,10 @@ export class Metrics {
       persistMsLast: Math.round(this.lastPersistMs * 10) / 10,
       compactions: this.compactions,
       compactionFailures: this.compactionFailures,
+      invalidUpdates: { ...this.invalidUpdates },
+      nonConformingLoads: this.nonConformingLoads,
+      initialized: this.initialized,
+      initializeFailures: this.initializeFailures,
     };
   }
 }

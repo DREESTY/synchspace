@@ -9,6 +9,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   resolve: {
     alias: {
+      '@syncspace/shared/editor': fileURLToPath(
+        new URL('../../packages/shared/src/editor/index.ts', import.meta.url),
+      ),
       '@syncspace/shared': fileURLToPath(
         new URL('../../packages/shared/src/index.ts', import.meta.url),
       ),

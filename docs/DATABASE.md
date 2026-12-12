@@ -114,6 +114,16 @@ Images and PDFs on pages. The bytes live in object storage (MinIO/S3, private bu
 
 **Quota.** Workspace usage = attachment sizes + declared sizes of unexpired pending attachment uploads. Starting an upload takes `pg_advisory_xact_lock` on the workspace before counting, so concurrent starts can't both pass the last free space (tested). Same lock for the per-page count (500).
 
+### Templates and copies (implemented in Phase 4 M8, V11)
+
+| Table | Change | Constraints / indexes |
+|---|---|---|
+| documents | + content_source_type `BUILT_IN_TEMPLATE/TEMPLATE/DUPLICATE` null, content_source_id UUID null, content_source_key VARCHAR(64) null. Set once at creation (`updatable = false`), never changed | `documents_content_source_chk`: no type → no id and no key; `BUILT_IN_TEMPLATE` → a key and no id; `TEMPLATE`/`DUPLICATE` → an id (never the page's own) and no key (written as a `CASE`, so a NULL type can't slip past through three-valued logic: caught by a test). No FK on `content_source_id`: the source may be purged later, and the page then simply starts empty. `documents_templates_idx` (workspace_id, updated_at desc) for live templates |
+| attachments | + source_attachment_id UUID null (the file this one was copied from) | `attachments_copy_uq` unique(document_id, source_attachment_id) where not null: a page holds at most one copy of each file, even under retries. No FK: the original may be deleted, the copy stays |
+| document_content_backups (new) | document_id PK → documents ON DELETE CASCADE, state BYTEA, problems JSONB (counts by category, no content), created_at | The first stored state of a pre-M8 page found not to fit the content rules (ARCHITECTURE §4c), kept once (`ON CONFLICT DO NOTHING`). `syncspace_app` has **no** access (REVOKE ALL), so it is as private as the page content; `syncspace_collab` may SELECT and INSERT only |
+
+Existing rows keep NULL sources (blank pages); nothing is rewritten. Upgrading a V10 database to V11 is tested (`MigrationUpgradeIntegrationTest.m7DatabaseUpgradesToContentSources`).
+
 ### Content (later phases)
 | Table | Key columns | Constraints / indexes |
 |---|---|---|
@@ -153,7 +163,7 @@ Images and PDFs on pages. The bytes live in object storage (MinIO/S3, private bu
 
 ## Database roles
 - `syncspace_app` (Spring): DML on all tables except UPDATE/DELETE on `audit_logs`, and **no privileges at all** on `document_snapshots`/`document_updates` (V8 revokes the default grants; purges reach them through ON DELETE CASCADE).
-- `syncspace_collab` (Hocuspocus): DML on `document_snapshots`, `document_updates` (V8); SELECT on the columns `documents(id, workspace_id, deleted_at)` only, never titles, owners, visibility or grants (V8); INSERT on `document_revisions` (Phase 7).
+- `syncspace_collab` (Hocuspocus): DML on `document_snapshots`, `document_updates` (V8); SELECT and INSERT on `document_content_backups` (V11); SELECT on the columns `documents(id, workspace_id, deleted_at)` only, never titles, owners, visibility or grants (V8); INSERT on `document_revisions` (Phase 7).
 - `syncspace_migrator` (Flyway): DDL.
 
 ## Transaction boundaries (examples)

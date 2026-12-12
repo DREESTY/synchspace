@@ -532,6 +532,16 @@ Order follows dependency and value: schema → API → permissions → collabora
 9. **E2E:** create from a built-in template → the structure appears for two users; save as template → it appears in the picker for another member; duplicate preserves formatting and images; a raw client's invalid update leaves the page unchanged for a browser user and the raw client is told it was not saved.
 10. **Definition of done:** suites green; schema validation active for every write path (client updates, templates, duplicates); docs updated (API_DOCUMENTATION close reasons, ARCHITECTURE collab section).
 
+**M8 as built (2026-12-13).** Owner decisions taken before implementation: (1) "Save as template" makes a separate template copy and leaves the page unchanged; (2) built-in templates are identified by stable keys (`content_source_key`); (3) files are copied when the page is created, content is written at first open; (4) a copy of a PRIVATE source is PRIVATE; (5) pre-M8 content is not rewritten or revalidated automatically; (6) duplicate copies one page, without sub-pages; (7) `@tiptap/y-tiptap` 3.3.2 in collab (the binding the web editor already uses), not `y-prosemirror`. Differences from the plan above:
+- **API:** save as template is `POST /documents/{docId}/save-as-template` (a new template, so no "unmark"); templates are renamed with `PATCH /documents/{id}` and deleted through the trash like pages; `GET /templates` lists built-ins and readable workspace templates. Create takes `templateKey` (built-in), `templateId` or `duplicateOf`.
+- **Database:** V11 also adds `content_source_key`, `attachments.source_attachment_id` (unique per page) and `document_content_backups` (legacy pages, below).
+- **Content of copies** is rebuilt, not merged: the source's state is read as ProseMirror JSON, cleaned with the content rules, its file ids pointed at the copies, and written as a new Yjs state. A raw merge would have carried over anything a pre-M8 client wrote, and the original's file ids.
+- **Access at first open:** the collab server re-asks the backend (`/internal/collab/initial-content`), which re-checks the opener and whether the page's creator can still read each source. Not allowed → the page starts empty.
+- **Validation** checks what each update adds (place, node, mark, attribute, value), with explicit rules for every attribute of every node and mark, including the two attachment nodes; deletions are always allowed. Close reason `invalid-content` (4422).
+- **Legacy pages** are served unchanged; the first non-conforming state is kept once in `document_content_backups`, counted and logged without content; editors may delete what doesn't fit; adding to it is refused.
+- **Web:** "From template" on the Pages index and "Add sub-page from template…" in the page menu (a picker with Blank, the four built-ins and readable workspace templates); "Duplicate" and "Save as template…" in the page menu; a Templates page (use, rename, trash, empty state); templates open like pages, with a Template badge and no tree actions.
+
+
 ### M9 — Integration, end-to-end, CI and phase QA
 
 1. **Objective:** prove Phase 4 end to end and close the gate.

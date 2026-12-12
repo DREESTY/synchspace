@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { REVOCATION_CHANNEL } from '../../src/extensions/revocation-events.js';
 import { DocumentStore } from '../../src/persistence/store.js';
-import { sleep, TestClient, waitFor } from '../support/client.js';
+import { sleep, TestClient, waitFor, contentString } from '../support/client.js';
 import { admin, COLLAB_URL, fixture, newId, REDIS_URL, type Fixture } from '../support/db.js';
 import { FakeBackend } from '../support/fake-backend.js';
 import { startCollab, type Started } from '../support/harness.js';
@@ -77,12 +77,8 @@ function userOf(c: TestClient): string {
 }
 
 function serverText(s: Started, f: Fixture): string {
-  return (
-    s.app.server.hocuspocus.documents
-      .get(s.room(f.workspaceId, f.documentId))
-      ?.getText('content')
-      .toString() ?? ''
-  );
+  const d = s.app.server.hocuspocus.documents.get(s.room(f.workspaceId, f.documentId));
+  return d ? contentString(d) : '';
 }
 
 async function storedText(documentId: string): Promise<string> {
@@ -91,7 +87,7 @@ async function storedText(documentId: string): Promise<string> {
     const stored = await new DocumentStore(pool).load(documentId);
     const doc = new Y.Doc();
     for (const u of stored.updates) Y.applyUpdate(doc, u);
-    return doc.getText('content').toString();
+    return contentString(doc);
   } finally {
     await pool.end();
   }

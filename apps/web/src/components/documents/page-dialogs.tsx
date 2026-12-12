@@ -1,22 +1,26 @@
 'use client';
 
-import { ArrowUpToLine, ChevronRight } from 'lucide-react';
+import { ArrowUpToLine, ChevronRight, LayoutTemplate } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog } from '@/components/ui/dialog';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import type { DocumentSummary, WorkspaceDetail } from '@/lib/api/types';
 import { cn } from '@/lib/cn';
 import { documentErrorMessage } from '@/lib/documents/errors';
 import {
   newDocumentId,
+  type PageSource,
   useChildren,
   useCreateDocument,
+  useSaveAsTemplate,
+  useTemplates,
   useTrashDocument,
   useUpdateDocument,
 } from '@/lib/documents/hooks';
@@ -42,28 +46,250 @@ export function asSummary(p: PageRef): DocumentSummary {
 
 // ---- create ------------------------------------------------------------------------------------
 
-/** Creates a page (at the top level or under `parentId`) and opens it. */
+/**
+ * Creates a page (at the top level or under `parentId`), blank or from a template or as a copy of
+ * a page (M8), and opens it. The server copies the content when the page is first opened.
+ */
 export function useCreatePage(ws: WorkspaceDetail) {
   const create = useCreateDocument(ws.id);
   const router = useRouter();
   const { toast } = useToast();
   return {
     pending: create.isPending,
-    create: (parentId: string | null) => {
+    create: (parentId: string | null, source?: PageSource, onDone?: () => void) => {
       create.mutate(
-        { id: newDocumentId(), ...(parentId ? { parentId } : {}) },
+        { id: newDocumentId(), ...(parentId ? { parentId } : {}), ...(source ? { source } : {}) },
         {
-          onSuccess: (doc) => router.push(pageHref(ws, doc.id)),
+          onSuccess: (doc) => {
+            onDone?.();
+            router.push(pageHref(ws, doc.id));
+          },
           onError: (e) =>
             toast({
               tone: 'error',
-              title: "Couldn't create the page",
+              title:
+                source && 'duplicateOf' in source
+                  ? "Couldn't duplicate the page"
+                  : "Couldn't create the page",
               description: documentErrorMessage(e),
             }),
         },
       );
     },
   };
+}
+
+// ---- templates (M8) ----------------------------------------------------------------------------
+
+/**
+ * "New page from a template": the built-in templates and the workspace's own (those you can read),
+ * or a blank page. Creates the page at the top level or under `parentId`, then opens it.
+ */
+export function TemplatePickerDialog({
+  ws,
+  parentId,
+  open,
+  onOpenChange,
+}: {
+  ws: WorkspaceDetail;
+  parentId: string | null;
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+}) {
+  const templates = useTemplates(ws.id, open);
+  const create = useCreatePage(ws);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const pick = (key: string, source?: PageSource) => {
+    setChosen(key);
+    create.create(parentId, source, () => onOpenChange(false));
+  };
+  const workspace = templates.data?.workspace ?? [];
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      busy={create.pending}
+      title={parentId ? 'New sub-page from a template' : 'New page from a template'}
+      description="The new page starts with a copy of the template. Changing it later doesn't change the template."
+      className="max-w-xl"
+    >
+      {templates.error ? (
+        <Alert tone="error">{documentErrorMessage(templates.error)}</Alert>
+      ) : templates.isPending ? (
+        <LoadingRegion label="Loading templates">
+          <Skeleton className="h-40" />
+        </LoadingRegion>
+      ) : (
+        <div className="space-y-4">
+          <TemplateGroup label="Built in">
+            <TemplateOption
+              title="Blank page"
+              description="Start from nothing."
+              busy={create.pending && chosen === 'blank'}
+              disabled={create.pending}
+              onChoose={() => pick('blank')}
+            />
+            {templates.data!.builtIn.map((t) => (
+              <TemplateOption
+                key={t.key}
+                title={t.title}
+                description={t.description}
+                busy={create.pending && chosen === t.key}
+                disabled={create.pending}
+                onChoose={() => pick(t.key, { templateKey: t.key })}
+              />
+            ))}
+          </TemplateGroup>
+          <TemplateGroup label="This workspace">
+            {workspace.length === 0 ? (
+              <p className="px-1 text-sm text-muted-foreground">
+                No workspace templates yet. Use “Save as template” on any page.
+              </p>
+            ) : (
+              workspace.map((t) => (
+                <TemplateOption
+                  key={t.id}
+                  title={untitled(t.title)}
+                  description={
+                    t.visibility === 'PRIVATE' ? 'Private template' : 'Workspace template'
+                  }
+                  icon={<DocIcon emoji={t.iconEmoji} />}
+                  busy={create.pending && chosen === t.id}
+                  disabled={create.pending}
+                  onChoose={() => pick(t.id, { templateId: t.id })}
+                />
+              ))
+            )}
+          </TemplateGroup>
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+function TemplateGroup({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <section aria-label={label}>
+      <h3 className="mb-2 text-xs font-medium text-muted-foreground">{label}</h3>
+      <ul className="grid gap-2 sm:grid-cols-2">{children}</ul>
+    </section>
+  );
+}
+
+function TemplateOption({
+  title,
+  description,
+  icon,
+  busy,
+  disabled,
+  onChoose,
+}: {
+  title: string;
+  description: string;
+  icon?: ReactNode;
+  busy: boolean;
+  disabled: boolean;
+  onChoose: () => void;
+}) {
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onChoose}
+        disabled={disabled}
+        aria-busy={busy}
+        className="flex h-full w-full items-start gap-2 rounded-lg border border-border bg-surface p-3 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+      >
+        {icon ?? (
+          <LayoutTemplate className="mt-0.5 size-4 text-muted-foreground" aria-hidden="true" />
+        )}
+        <span className="min-w-0">
+          <span className="block font-medium">{title}</span>
+          <span className="block text-xs text-muted-foreground">{description}</span>
+        </span>
+      </button>
+    </li>
+  );
+}
+
+/** "Save as template": a new workspace template with a copy of the page (the page is unchanged). */
+export function SaveAsTemplateDialog({
+  ws,
+  page,
+  open,
+  onOpenChange,
+}: {
+  ws: WorkspaceDetail;
+  page: PageRef;
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+}) {
+  const save = useSaveAsTemplate(ws.id);
+  const { toast } = useToast();
+  const [title, setTitle] = useState(page.title);
+  // Chosen once per dialog: a retry re-sends it and gets the same template.
+  const [id, setId] = useState(newDocumentId);
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        if (o) {
+          setTitle(page.title);
+          setId(newDocumentId());
+        }
+        save.reset();
+        onOpenChange(o);
+      }}
+      busy={save.isPending}
+      title="Save as template"
+      description={
+        page.visibility === 'PRIVATE'
+          ? 'The template gets a copy of this page and its files. It is private, like the page.'
+          : 'The template gets a copy of this page and its files. Everyone in the workspace can use it.'
+      }
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={save.isPending}>
+            Cancel
+          </Button>
+          <Button type="submit" form="save-template" loading={save.isPending}>
+            Save template
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="save-template"
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate(
+            { pageId: page.id, id, title: title.trim() },
+            {
+              onSuccess: () => {
+                onOpenChange(false);
+                toast({
+                  tone: 'success',
+                  title: 'Saved as a template',
+                  description: 'Find it under New page from a template, or in Templates.',
+                });
+              },
+            },
+          );
+        }}
+      >
+        {save.error && <Alert tone="error">{documentErrorMessage(save.error)}</Alert>}
+        <Field label="Template name">
+          <Input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={200}
+            autoFocus
+          />
+        </Field>
+      </form>
+    </Dialog>
+  );
 }
 
 // ---- rename ------------------------------------------------------------------------------------

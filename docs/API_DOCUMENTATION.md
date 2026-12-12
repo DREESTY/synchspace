@@ -119,7 +119,7 @@ All under `/workspaces/{id}/documents`, bearer token. Authorization: `WorkspaceA
 
 | Method | Path | Access | Notes |
 |---|---|---|---|
-| POST | /documents | top level: OWNER/ADMIN/EDITOR; child: EDIT on the parent | `{id?, parentId?, title?, visibility?}` → 201 `DocumentDetail`. `id` is an optional client-generated **UUIDv7** (400 `INVALID_DOCUMENT_ID` otherwise): repeating a create with the same id by the same user in the same workspace returns **200** with the page's current state and creates nothing; any other use of that id → 409 `DOCUMENT_ID_CONFLICT`; a repeat after the page was trashed → 409 `DOCUMENT_IN_TRASH`. `visibility` defaults to the parent's (WORKSPACE at the top level). Appended after the last sibling. 404 `PARENT_NOT_FOUND`, 400 `DOCUMENT_DEPTH_LIMIT` (10 levels), 400 `TEMPLATE_NOT_IN_TREE`, 429 (600/h per user, counted after the idempotency check) |
+| POST | /documents | top level: OWNER/ADMIN/EDITOR; child: EDIT on the parent | `{id?, parentId?, title?, visibility?, templateKey? \| templateId? \| duplicateOf?}` → 201 `DocumentDetail` (sources: see *Templates and copies* below). `id` is an optional client-generated **UUIDv7** (400 `INVALID_DOCUMENT_ID` otherwise): repeating a create with the same id by the same user in the same workspace returns **200** with the page's current state and creates nothing; any other use of that id → 409 `DOCUMENT_ID_CONFLICT`; a repeat after the page was trashed → 409 `DOCUMENT_IN_TRASH`. `visibility` defaults to the parent's (WORKSPACE at the top level). Appended after the last sibling. 404 `PARENT_NOT_FOUND`, 400 `DOCUMENT_DEPTH_LIMIT` (10 levels), 400 `TEMPLATE_NOT_IN_TREE`, 429 (600/h per user, counted after the idempotency check) |
 | GET | /documents?parentId=&cursor=&limit= | VIEW on the parent | Children the caller can see, in order: `{items: DocumentSummary[], nextCursor}`; top-level pages without `parentId`. `hasChildren` counts only children the caller can see. Keyset-paginated (limit 1–100, default 50); 400 `INVALID_CURSOR` |
 | GET | /documents/{docId} | VIEW | `DocumentDetail`: metadata, your `access`, `canTrash`, `hasChildren`, `path[]` (ancestors you can see, top level first; hidden ones are left out) |
 | PATCH | /documents/{docId} | EDIT | `{title?, iconEmoji?, version}`; null keeps a field, `iconEmoji: ""` removes the icon. 409 `VERSION_CONFLICT` |
@@ -137,7 +137,7 @@ Concurrency: create, move, trash, restore and delete take a per-workspace lock (
 
 Trashed pages are purged automatically after 30 days (`document.purged` with `reason: retention`); purging a workspace deletes its pages.
 
-Audit (no titles are ever recorded): `document.created {visibility, parentId?}`, `document.updated {fields}`, `document.moved {fromParentId, toParentId}` (reordering among the same siblings is not audited), `document.trashed {count}`, `document.restored {count, toTopLevel}`, `document.purged {count, reason?}`, `document.action_denied {action, documentId?}`.
+Audit (no titles are ever recorded): `document.created {visibility, parentId?, source?…}` (M8: see *Templates and copies*), `document.updated {fields}`, `document.moved {fromParentId, toParentId}` (reordering among the same siblings is not audited), `document.trashed {count}`, `document.restored {count, toTopLevel}`, `document.purged {count, reason?}`, `document.action_denied {action, documentId?}`.
 
 ### Sharing (implemented in Phase 4 M3)
 Same rules as above: a page you can't read is 404 `DOCUMENT_NOT_FOUND`. Sharing needs MANAGE: the owner (not when capped as a VIEWER), and workspace OWNER/ADMIN on WORKSPACE pages; otherwise 403 `DOCUMENT_FORBIDDEN`, audited.
@@ -177,6 +177,26 @@ Limits (configurable): 10 MB a file (`ATTACHMENT_MAX_BYTES`), 1 GB a workspace (
 Audit: `attachment.uploaded {documentId, type, bytes}`, `attachment.deleted {documentId, type, bytes}`. File names are not logged: on private pages they are content, and admins can read the audit log.
 
 **Deployment requirement:** storage must be served from a different origin than the app (e.g. `files.example.com`), as MinIO is in development. "Open" shows a PDF or image in a new tab on that origin, never inside the app; the app never embeds PDFs. No malware scanning is done; PDF contents are not inspected beyond the header and trailer.
+
+### Templates and copies (implemented in Phase 4 M8)
+A page can start blank, from a **built-in template**, from a **workspace template**, or as a **copy of a page** (duplicate). The backend records where the content comes from on the new page (`content_source_*`, DATABASE.md V11) and copies the files right away; the collaboration server writes the content into the page the **first time it is opened** (ARCHITECTURE §4b). Workspace templates are pages with `template: true`: outside the page tree, opened and edited like any page, renamed with `PATCH /documents/{docId}`, deleted with `/trash` (and restored, or deleted for good, from the trash).
+
+| Method | Path | Access | Notes |
+|---|---|---|---|
+| GET | /workspaces/{id}/templates | workspace member | `{builtIn: [{key, title, description}], workspace: TemplateSummary[]}`, `Cache-Control: no-store`. Built-ins always, in this order: `meeting-notes`, `project-brief`, `decision-record`, `weekly-plan` (stable keys, never renamed). Workspace templates you can **read** (the same rules as pages: a PRIVATE template only by its owner and those it is shared with, never by admins), most recently changed first, at most 200. `TemplateSummary`: `{id, title, iconEmoji?, visibility, access, ownerId, updatedAt, version}` |
+| POST | /documents `{templateKey}` | as a blank page | Starts from a built-in template; title defaults to the template's. 404 `TEMPLATE_NOT_FOUND` for an unknown key |
+| POST | /documents `{templateId}` | as a blank page, plus VIEW on the template | Starts from a workspace template; title defaults to the template's; its files are copied. A template you can't read, a trashed one, or a page that isn't a template → 404 `DOCUMENT_NOT_FOUND` (the same answer as "missing") |
+| POST | /documents `{duplicateOf}` | as a blank page, plus VIEW on the page | A copy of one page: not its sub-pages, **never its sharing** (grants are not copied). Title "Copy of …" by default. Placed right after the original when created under the same parent (the web app always does); otherwise at the end. A template can't be duplicated this way (404: use `templateId`) |
+| POST | /documents/{docId}/save-as-template | OWNER/ADMIN/EDITOR, plus VIEW on the page | `{id?, title?}` → 201 `DocumentDetail` of a **new** template holding a copy of the page's content and files; the page itself is unchanged. Title defaults to the page's. Safe to retry with the same `id`. A template can't be saved as a template (404) |
+
+Rules for every create with a source (at most one of `templateKey`, `templateId`, `duplicateOf`: 400 `INVALID_SOURCE` otherwise):
+- **Visibility.** A copy of a PRIVATE page or template is PRIVATE. Asking for `visibility: WORKSPACE` is refused (400 `PRIVATE_SOURCE`); make the copy, then share it. A copy of a WORKSPACE source follows the usual default.
+- **Files.** Each of the source's files is copied to a **new object** under a new key, with its own attachment row (`source_attachment_id` records the original). Original and copy never share a key: deleting either leaves the other intact. The page limit (409 `TOO_MANY_ATTACHMENTS`) and the workspace quota (413 `QUOTA_EXCEEDED`) are checked **before** anything is copied, and the quota again under the workspace's quota lock when the copies are recorded. A copy that fails or is refused part-way deletes what it copied; a crash leaves the objects in the deletion queue, which removes them within the hour.
+- **Retries.** Repeating a create with the same client `id` copies nothing again and returns the page (200).
+- **Content.** Not copied by this call. When the new page is first opened, the collaboration server asks the backend again whether the page's **creator** can still read the source (and whether it is still live and still a template where one is needed); if not, the page starts empty. The content is rebuilt through the editor schema and the content rules, never copied byte for byte, and its file references point at the copies. A copy of a never-opened copy follows the chain (at most 4 steps).
+- **Rate limit:** 120 copies (duplicates, templates with files, save as template) per user per hour, 429.
+
+Audit: `document.created` carries the source: `{visibility, parentId?, source: BUILT_IN_TEMPLATE|TEMPLATE|DUPLICATE, templateKey?, sourceId?, template: true?, filesCopied?}`.
 
 ## Revisions
 | GET | /documents/{id}/revisions |
@@ -219,6 +239,7 @@ Its own security chain on `/internal/**`, separate from the public API:
 | Method | Path | Body → response |
 |---|---|---|
 | POST | /internal/collab/authorize | `{workspaceId, documentId, accessToken, purpose: CONNECT\|RECHECK}` → 200 `{userId, sessionId, workspaceId, documentId, access: VIEW\|COMMENT\|EDIT\|MANAGE, readOnly, tokenExpiresAt}`, `Cache-Control: no-store` |
+| POST | /internal/collab/initial-content | `{workspaceId, documentId, accessToken}` → 200 `{steps: [{documentId, type: NONE\|BUILT_IN_TEMPLATE\|TEMPLATE\|DUPLICATE, templateKey?, sourceId?, allowed, attachments: {originalId: copyId}}]}`, `Cache-Control: no-store` (M8). Asked by the collab server when it opens a page with no stored state. The opener's token and access are checked first, exactly as a RECHECK `authorize` (401/404 the same way). Then the page's source chain, newest first, at most 4 steps: each step says where its content comes from, and `allowed` is true only if the source is live, is (or isn't) a template as recorded, and **the page's creator** is still an active member who can read it. `attachments` maps the source's files to this page's copies. Null fields are left out |
 
 What the backend checks:
 - The access token is checked exactly as by the API: signature, issuer, audience, expiry, live session, current token version. A failure is 401 `INVALID_ACCESS_TOKEN`.
@@ -246,7 +267,8 @@ Later (Phase 5 and later): indexing and revision endpoints between collab and ba
 - **Auth:** the Hocuspocus auth message carries the access token. The token function must return the latest token on every reconnect and when the server asks for one (about 60 s before `exp`). A refreshed token must be for the same user.
 - **Readiness:** the server sends the document only after authorization; wait for the provider's `synced`.
 - **Access levels:** VIEW and COMMENT are read-only. Their document updates are dropped, and SyncStatus answers `false`.
-- **Content:** the web editor (Phase 4 M6) keeps the page body in the Y.XmlFragment `default`, in the schema of `@syncspace/shared/editor` (`documentExtensions()`). Other fields are ignored by the editor.
+- **Content:** the web editor (Phase 4 M6) keeps the page body in the Y.XmlFragment `default`, in the schema of `@syncspace/shared/editor` (`documentExtensions()`), as `@tiptap/y-tiptap` writes it.
+- **Content rules (M8):** the server checks **every** document update from a writer (sync step 2 and updates alike) before it is applied, stored or relayed (ARCHITECTURE §4c). It refuses an update that adds: a shared type other than the `default` fragment, or anything else at the document's top level; an element the schema doesn't have, or one in a place the schema doesn't allow (text directly in the fragment, a list item outside a list…); an attribute an element doesn't have, or a value outside its rule (links: `http`, `https`, `mailto` and relative only; colours: the palettes only; image `width`/`align`, heading `level`, code `language`, list `start`/`type`, task `checked`, attachment ids: their exact formats; no `style`, `class`, `on*` or HTML anywhere); a mark the schema doesn't have, on an element that doesn't take it, or with bad attributes; nesting deeper than 40; malformed bytes. Deleting anything is always allowed. A refused update closes the connection with `invalid-content`: nothing of it is applied, stored or relayed, and no `persisted` acknowledgement covers it. Pages stored before M8 are served as they are (§4c).
 - **Presence (awareness, M6):** every connection, read-only ones included, may publish awareness. The server rewrites each entry before relaying it:
   - `user` becomes `{id, color?}`: `id` is always the connection's verified user id (whatever the client sent); `color` is kept only if it is `#rrggbb`;
   - `cursor` is kept only if it is `null` or exactly `{anchor, head}`, each a Yjs relative position in JSON form (`{type?, tname?, item?, assoc?}`; `type`/`item` null or exactly `{client, clock}` as non-negative integers; `tname` a string of at most 64 characters; `assoc` an integer), at most 1 KB in all; otherwise it is dropped (`isCaretCursor` in `@syncspace/shared`). Receiving editors decode cursors without guarding, so a malformed one would break them;
@@ -272,8 +294,9 @@ Closing: the server sends a CLOSE message with one of these reason strings, then
 | `not-found` | 4404 | stop; the page is missing or not yours |
 | `document-deleted` | 4404 | stop |
 | `too-large` | 4413 | the update or the document is over the limit (1 MB / 5 MB) |
+| `invalid-content` | 4422 | stop; an update broke the content rules (M8) and would be refused again. The web app shows "Not saved" and asks for a reload |
 | `unavailable` | 4503 | the backend or database is unreachable; retry with backoff |
 
 A refusal at connect arrives as an auth PermissionDenied message with the same reason string.
 
-Health: `GET /health` (Postgres and Redis probes) and `GET /metrics` (counters: connections, refusals by reason, stores, failures, compactions, revocation events).
+Health: `GET /health` (Postgres and Redis probes) and `GET /metrics` (counters: connections, refusals by reason, stores, failures, compactions, revocation events; M8: `invalidUpdates` by rule, `nonConformingLoads`, `initialized`, `initializeFailures`). Logs of refused updates name the rule and the page, never content.

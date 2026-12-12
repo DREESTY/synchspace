@@ -38,6 +38,9 @@ importers:
       '@syncspace/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@tiptap/y-tiptap':
+        specifier: 3.3.2
+        version: 3.3.2(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.44.3)(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
       ioredis:
         specifier: ^5.6.1
         version: 5.11.1

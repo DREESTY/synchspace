@@ -154,7 +154,8 @@ class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
         var result = Flyway.configure().dataSource(url(db), "syncspace_migrator", MIGRATOR_PW)
                 .locations("classpath:db/migration").load().migrate();
         assertThat(result.success).isTrue();
-        assertThat(result.targetSchemaVersion).isEqualTo("10"); // V8 documents, V9 visits, V10 attachments
+        // V8 documents, V9 visits, V10 attachments, V11 content sources
+        assertThat(result.targetSchemaVersion).isEqualTo("11");
 
         UUID doc = Ids.newId();
         try (Connection c = DriverManager.getConnection(url(db), "syncspace_app", APP_PW); Statement s = c.createStatement()) {
@@ -216,7 +217,7 @@ class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
         var result = Flyway.configure().dataSource(url(db), "syncspace_migrator", MIGRATOR_PW)
                 .locations("classpath:db/migration").load().migrate();
         assertThat(result.success).isTrue();
-        assertThat(result.targetSchemaVersion).isEqualTo("10");
+        assertThat(result.targetSchemaVersion).isEqualTo("11"); // V10 attachments, V11 content sources
 
         UUID upload = Ids.newId();
         UUID att = Ids.newId();
@@ -249,6 +250,108 @@ class MigrationUpgradeIntegrationTest extends IntegrationTestBase {
         try (Connection c = DriverManager.getConnection(url(db), "syncspace_collab", COLLAB_PW);
                 Statement s = c.createStatement()) {
             assertThatThrownBy(() -> s.executeQuery("select * from attachments"))
+                    .hasMessageContaining("permission denied");
+        }
+    }
+
+    /**
+     * Phase 4's V11 applied to an M7 database (V1–V10) with a page and an attachment: both are kept
+     * as they were (no content source), the source columns only accept consistent values, an
+     * attachment copy can be recorded once per page, and the legacy-content backups are the collab
+     * role's alone.
+     */
+    @Test
+    void m7DatabaseUpgradesToContentSources() throws Exception {
+        String db = "syncspace_upgrade_v11";
+        createDatabase(db);
+        Flyway.configure().dataSource(url(db), "syncspace_migrator", MIGRATOR_PW)
+                .locations("classpath:db/migration").target("10").load().migrate();
+
+        UUID owner = Ids.newId();
+        UUID ws = Ids.newId();
+        UUID doc = Ids.newId();
+        UUID upload = Ids.newId();
+        UUID att = Ids.newId();
+        try (Connection c = DriverManager.getConnection(url(db), "syncspace_app", APP_PW); Statement s = c.createStatement()) {
+            c.setAutoCommit(false);
+            s.executeUpdate("insert into users (id, email, username, password_hash, status) values ('" + owner + "', '"
+                    + owner + "@example.com', 'u" + owner.toString().replace("-", "").substring(20) + "', 'x', 'ACTIVE')");
+            s.executeUpdate("insert into workspaces (id, name, slug, owner_id, created_by) values ('" + ws
+                    + "', 'M7', 'm-seven', '" + owner + "', '" + owner + "')");
+            s.executeUpdate("insert into workspace_memberships (workspace_id, user_id, role) values ('" + ws + "', '"
+                    + owner + "', 'OWNER')");
+            s.executeUpdate("insert into documents (id, workspace_id, title, owner_id, created_by, visibility, position)"
+                    + " values ('" + doc + "', '" + ws + "', 'Old page', '" + owner + "', '" + owner + "', 'WORKSPACE', 'V')");
+            s.executeUpdate("insert into attachments (id, workspace_id, document_id, upload_id, uploader_id, object_key,"
+                    + " filename, mime_type, size_bytes, sha256) values ('" + att + "', '" + ws + "', '" + doc + "', '"
+                    + upload + "', '" + owner + "', 'ws/" + ws + "/att/a', 'a.pdf', 'application/pdf', 5, '"
+                    + "a".repeat(64) + "')");
+            c.commit();
+        }
+
+        var result = Flyway.configure().dataSource(url(db), "syncspace_migrator", MIGRATOR_PW)
+                .locations("classpath:db/migration").load().migrate();
+        assertThat(result.success).isTrue();
+        assertThat(result.targetSchemaVersion).isEqualTo("11");
+
+        try (Connection c = DriverManager.getConnection(url(db), "syncspace_app", APP_PW); Statement s = c.createStatement()) {
+            try (ResultSet rs = s.executeQuery("select title, content_source_type, content_source_id, content_source_key"
+                    + " from documents where id = '" + doc + "'")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo("Old page");
+                assertThat(rs.getString(2)).isNull();
+                assertThat(rs.getString(3)).isNull();
+                assertThat(rs.getString(4)).isNull();
+            }
+            try (ResultSet rs = s.executeQuery("select source_attachment_id, object_key from attachments where id = '" + att + "'")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isNull();
+                assertThat(rs.getString(2)).isEqualTo("ws/" + ws + "/att/a");
+            }
+            String insert = "insert into documents (id, workspace_id, title, owner_id, created_by, visibility, position,"
+                    + " content_source_type, content_source_id, content_source_key) values ('%s', '" + ws + "', 'New', '"
+                    + owner + "', '" + owner + "', 'WORKSPACE', 'W', %s)";
+            // Consistent sources are accepted…
+            s.executeUpdate(insert.formatted(Ids.newId(), "'BUILT_IN_TEMPLATE', null, 'meeting-notes'"));
+            UUID copy = Ids.newId();
+            s.executeUpdate(insert.formatted(copy, "'DUPLICATE', '" + doc + "', null"));
+            // …inconsistent ones are not.
+            for (String bad : new String[] {"'BUILT_IN_TEMPLATE', '" + doc + "', 'meeting-notes'",
+                    "'BUILT_IN_TEMPLATE', null, null", "'TEMPLATE', null, null", "'DUPLICATE', '" + doc + "', 'k'",
+                    "'OTHER', '" + doc + "', null", "null, '" + doc + "', null"}) {
+                assertThatThrownBy(() -> s.executeUpdate(insert.formatted(Ids.newId(), bad)))
+                        .as(bad).hasMessageContaining("documents_content_source_chk");
+            }
+            UUID self = Ids.newId();
+            assertThatThrownBy(() -> s.executeUpdate(insert.formatted(self, "'DUPLICATE', '" + self + "', null")))
+                    .hasMessageContaining("documents_content_source_chk");
+            // A file is copied to a page at most once.
+            String copyFile = "insert into attachments (id, workspace_id, document_id, upload_id, uploader_id, object_key,"
+                    + " filename, mime_type, size_bytes, sha256, source_attachment_id) values ('%s', '" + ws + "', '"
+                    + copy + "', '%s', '" + owner + "', '%s', 'a.pdf', 'application/pdf', 5, '" + "a".repeat(64)
+                    + "', '" + att + "')";
+            s.executeUpdate(copyFile.formatted(Ids.newId(), Ids.newId(), "ws/" + ws + "/att/b"));
+            assertThatThrownBy(() -> s.executeUpdate(copyFile.formatted(Ids.newId(), Ids.newId(), "ws/" + ws + "/att/c")))
+                    .hasMessageContaining("attachments_copy_uq");
+            // Legacy-content backups: not the application's.
+            assertThatThrownBy(() -> s.executeQuery("select * from document_content_backups"))
+                    .hasMessageContaining("permission denied");
+        }
+        try (Connection c = DriverManager.getConnection(url(db), "syncspace_collab", COLLAB_PW);
+                Statement s = c.createStatement()) {
+            s.executeUpdate("insert into document_content_backups (document_id, state, problems) values ('" + doc
+                    + "', '\\x01', '{\"unknown-node\": 1}')");
+            try (ResultSet rs = s.executeQuery("select problems::text from document_content_backups")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).contains("unknown-node");
+            }
+            // Insert and read only: a backup can't be changed or removed by the collab server.
+            assertThatThrownBy(() -> s.executeUpdate("delete from document_content_backups"))
+                    .hasMessageContaining("permission denied");
+            assertThatThrownBy(() -> s.executeUpdate("update document_content_backups set state = ''"))
+                    .hasMessageContaining("permission denied");
+            // Still no access to the application's tables, nor to the new source columns.
+            assertThatThrownBy(() -> s.executeQuery("select content_source_id from documents"))
                     .hasMessageContaining("permission denied");
         }
     }

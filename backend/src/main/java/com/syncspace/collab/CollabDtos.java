@@ -42,4 +42,31 @@ public final class CollabDtos {
             String access,
             boolean readOnly,
             Instant tokenExpiresAt) {}
+
+    /** {@code POST /internal/collab/initial-content}: asked once, when a page with no stored state is opened. */
+    public record InitialContentRequest(
+            @NotNull UUID workspaceId,
+            @NotNull UUID documentId,
+            @NotBlank @Size(max = 8192) String accessToken) {}
+
+    /**
+     * Where a page's first content comes from. {@code steps[0]} is the page's own source; when that
+     * source is a page that was never opened (no stored state), {@code steps[1]} is that page's
+     * source, and so on (at most {@link CollabAuthorizationService#MAX_SOURCE_CHAIN}).
+     */
+    public record InitialContent(java.util.List<SourceStep> steps) {}
+
+    /**
+     * @param type        NONE, BUILT_IN_TEMPLATE, TEMPLATE or DUPLICATE
+     * @param allowed     false when the content must not be copied (the source is gone or in the
+     *     trash, or whoever created the page can no longer read it): the page starts empty
+     * @param attachments the source's attachment ids mapped to the page's own copies
+     */
+    public record SourceStep(
+            UUID documentId,
+            String type,
+            String templateKey,
+            UUID sourceId,
+            boolean allowed,
+            java.util.Map<UUID, UUID> attachments) {}
 }

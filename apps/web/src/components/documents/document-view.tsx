@@ -117,6 +117,7 @@ export function DocumentView({ documentId }: { documentId: string }) {
                 'Workspace'
               )}
             </Badge>
+            {d.template && <Badge tone="primary">Template</Badge>}
             <Badge tone="primary">{ACCESS_LABEL[d.access]}</Badge>
             <span>Updated {formatDateTime(d.updatedAt)}</span>
           </p>
@@ -128,8 +129,11 @@ export function DocumentView({ documentId }: { documentId: string }) {
           <PageMenu
             ws={ws}
             page={d}
+            template={d.template}
             triggerClassName="size-8 border border-border"
-            onTrashed={() => router.push(`/w/${ws.slug}/documents`)}
+            onTrashed={() =>
+              router.push(`/w/${ws.slug}/documents${d.template ? '/templates' : ''}`)
+            }
           />
         </div>
       </header>
@@ -139,43 +143,45 @@ export function DocumentView({ documentId }: { documentId: string }) {
         <AttachmentsPanel />
       </AttachmentsProvider>
 
-      <section className="mt-8 border-t border-border pt-6" aria-labelledby="subpages">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 id="subpages" className="text-sm font-medium text-muted-foreground">
-            Sub-pages
-          </h2>
-          {canEdit(d.access) && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => create.create(d.id)}
-              loading={create.pending}
-            >
-              <FilePlus aria-hidden="true" /> Add sub-page
-            </Button>
+      {!d.template && (
+        <section className="mt-8 border-t border-border pt-6" aria-labelledby="subpages">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 id="subpages" className="text-sm font-medium text-muted-foreground">
+              Sub-pages
+            </h2>
+            {canEdit(d.access) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => create.create(d.id)}
+                loading={create.pending}
+              >
+                <FilePlus aria-hidden="true" /> Add sub-page
+              </Button>
+            )}
+          </div>
+          {kids.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              {d.hasChildren ? 'Loading…' : 'No sub-pages.'}
+            </p>
+          ) : (
+            <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
+              {kids.map((k) => (
+                <li key={k.id}>
+                  <Link
+                    href={pageHref(ws, k.id)}
+                    className="flex items-center gap-3 px-4 py-2.5 text-sm hover:bg-muted"
+                  >
+                    <DocIcon emoji={k.iconEmoji} />
+                    <span className="min-w-0 flex-1 truncate">{untitled(k.title)}</span>
+                    {k.visibility === 'PRIVATE' && <PrivateMark />}
+                  </Link>
+                </li>
+              ))}
+            </ul>
           )}
-        </div>
-        {kids.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            {d.hasChildren ? 'Loading…' : 'No sub-pages.'}
-          </p>
-        ) : (
-          <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
-            {kids.map((k) => (
-              <li key={k.id}>
-                <Link
-                  href={pageHref(ws, k.id)}
-                  className="flex items-center gap-3 px-4 py-2.5 text-sm hover:bg-muted"
-                >
-                  <DocIcon emoji={k.iconEmoji} />
-                  <span className="min-w-0 flex-1 truncate">{untitled(k.title)}</span>
-                  {k.visibility === 'PRIVATE' && <PrivateMark />}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+        </section>
+      )}
 
       {sharing && (
         <ShareDialog ws={ws} documentId={d.id} title={title} open onOpenChange={setSharing} />

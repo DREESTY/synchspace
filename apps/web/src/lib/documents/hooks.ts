@@ -25,6 +25,7 @@ export const docKeys = {
   recent: (ws: string) => ['documents', ws, 'recent'] as const,
   access: (ws: string, id: string) => ['documents', ws, 'access', id] as const,
   privateList: (ws: string) => ['documents', ws, 'private'] as const,
+  templates: (ws: string) => ['documents', ws, 'templates'] as const,
 };
 
 /**
@@ -87,6 +88,8 @@ export interface CreateDocumentVars {
   parentId?: string | null;
   title?: string;
   visibility?: DocumentVisibility;
+  /** Where the content comes from (M8): at most one. The server copies it on first open. */
+  source?: PageSource;
 }
 
 export { newDocumentId } from './ids';
@@ -100,6 +103,30 @@ export function useCreateDocument(ws: string) {
         ...(v.parentId ? { parentId: v.parentId } : {}),
         ...(v.title !== undefined ? { title: v.title } : {}),
         ...(v.visibility ? { visibility: v.visibility } : {}),
+        ...(v.source ?? {}),
+      }),
+    onSuccess: (doc) => refresh(qc, ws, doc),
+  });
+}
+
+/** A built-in template, a workspace template, or a page to copy. */
+export type PageSource = { templateKey: string } | { templateId: string } | { duplicateOf: string };
+
+export function useTemplates(ws: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: docKeys.templates(ws ?? ''),
+    queryFn: () => documentApi.templates(ws!),
+    enabled: !!ws && enabled,
+  });
+}
+
+export function useSaveAsTemplate(ws: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { pageId: string; id: string; title?: string }) =>
+      documentApi.saveAsTemplate(ws, v.pageId, {
+        id: v.id,
+        ...(v.title ? { title: v.title } : {}),
       }),
     onSuccess: (doc) => refresh(qc, ws, doc),
   });

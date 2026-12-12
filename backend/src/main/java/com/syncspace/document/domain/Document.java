@@ -77,6 +77,17 @@ public class Document {
     @Column(name = "trash_root_id")
     private UUID trashRootId;
 
+    /** Where the initial content comes from (V11); set only when created from a template or copied. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "content_source_type", length = 24, updatable = false)
+    private ContentSourceType contentSourceType;
+
+    @Column(name = "content_source_id", updatable = false)
+    private UUID contentSourceId;
+
+    @Column(name = "content_source_key", length = 64, updatable = false)
+    private String contentSourceKey;
+
     @Version
     private long version;
 
@@ -108,6 +119,22 @@ public class Document {
         d.createdAt = now;
         d.updatedAt = now;
         return d;
+    }
+
+    /**
+     * Records where this new page's content comes from: a built-in template's key, or the id of a
+     * workspace template or of the page it copies. The collab server fills it in on first open.
+     */
+    public void startFrom(ContentSourceType type, UUID sourceId, String sourceKey) {
+        Objects.requireNonNull(type, "type");
+        if ((type == ContentSourceType.BUILT_IN_TEMPLATE) != (sourceKey != null)
+                || (type == ContentSourceType.BUILT_IN_TEMPLATE) == (sourceId != null)) {
+            throw new IllegalArgumentException("a built-in template has a key, other sources an id");
+        }
+        if (id.equals(sourceId)) throw new IllegalArgumentException("a document can't be its own source");
+        this.contentSourceType = type;
+        this.contentSourceId = sourceId;
+        this.contentSourceKey = sourceKey;
     }
 
     /** Titles are trimmed; blank means "Untitled" in the UI and is stored as ''. */
@@ -211,6 +238,9 @@ public class Document {
     public UUID getLastEditorId() { return lastEditorId; }
     public DocumentVisibility getVisibility() { return visibility; }
     public boolean isTemplate() { return template; }
+    public ContentSourceType getContentSourceType() { return contentSourceType; }
+    public UUID getContentSourceId() { return contentSourceId; }
+    public String getContentSourceKey() { return contentSourceKey; }
     public String getPosition() { return position; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }

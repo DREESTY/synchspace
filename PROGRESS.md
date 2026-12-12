@@ -684,6 +684,59 @@ Independent review of M7 before M8; no new features. Findings and outcome:
 - **For M8:** duplication must copy objects to new keys; the server-side schema should accept the two attachment nodes with exactly their current attributes and value ranges (see `docs/PHASE_4_PLAN.md`, "M7 review").
 - **Verified (2026-12-12):** format, lint, typecheck exit 0; JS unit 331/331 (shared 62, collab 18, web 251); builds OK; collab integration 51/51; backend `mvnw verify` 427/427 (4 new: 2 integration, 2 `CheckGateTest`; the concurrent-confirm test was strengthened); Playwright e2e 54/54 (real stack, Edge). Before the fixes, both new integration tests failed on the old code, and a probe confirmed the replayed bytes were served. All steps passed on the first full run.
 
+### M8 — templates, duplication and server-side content rules
+- **Templates:**
+  - Four built-ins: Meeting notes, Project brief, Decision record and Weekly plan. They live in `packages/shared` as ProseMirror JSON with stable keys, and the backend's `BuiltInTemplate` keys are checked against them by a test.
+  - Workspace templates are pages outside the tree.
+  - **Save as template** makes a separate copy, so the page is unchanged.
+  - Templates are listed (readable ones only), renamed, trashed, restored and deleted like pages.
+  - A Templates page; "From template" on Pages and "Add sub-page from template…" in the page menu; a Template badge on template pages, which also offer no tree actions.
+- **Duplicate:** one page ("Copy of …", placed right after the original), without its sub-pages and never with its sharing.
+- **How content gets there:**
+  - The backend records the source on the new page (V11 `content_source_*`) and copies its files to new objects.
+  - The collab server writes the content the first time the page is opened, server-side and exactly once, under the document lock.
+  - Before writing, it asks the backend again whether the opener may open the page and whether the page's creator can still read each source. If not, the page starts empty.
+  - Content is rebuilt through the schema and the content rules, with file ids pointed at the copies; it is never merged byte for byte.
+- **Files of copies:**
+  - Every copy has its own row (`source_attachment_id`) and its own key, so deleting either side never affects the other.
+  - Count and quota are checked before copying, and the quota again under the quota lock when recording.
+  - Keys are queued for deletion before they are written. Anything not recorded is deleted at once; a crash is cleaned by the queue.
+  - Retries with the same id copy nothing twice.
+- **Permissions:**
+  - A copy of a PRIVATE source is PRIVATE; asking for WORKSPACE is refused (`PRIVATE_SOURCE`).
+  - Private templates are invisible to everyone who can't read them, admins included. Using one, or duplicating a page, needs read access, and the answer for "missing" and "not yours" is the same.
+  - Grants are never copied. Templates and duplicates are audited in `document.created` with their source.
+  - Rate limit: 120 copies per user per hour.
+- **Server-side content rules (collab):**
+  - Every update from a writer is checked before it is applied, stored or relayed: shared types, nodes and where they sit, marks, every attribute against an explicit rule (links, colours, alignment, levels, languages, list start/type, task state, image and file attachment ids, alt, width, align), nesting depth, and malformed bytes. Deletions are always allowed.
+  - A refused update closes the connection with `invalid-content` (4422). It is never applied, stored, relayed or acknowledged; it is counted by rule and logged without content.
+  - The web app shows "Not saved" and asks for a reload.
+  - Every editor extension must have rules, or a test fails. The same list rules now also guard ordered-list paste in the browser (`SafeOrderedList`).
+- **Pages from before M8:**
+  - Served exactly as stored, never rewritten.
+  - The first non-conforming state is kept once in `document_content_backups`, which only the collab role can read; problems are recorded as counts, and logs and metrics carry no content.
+  - Editors can delete what doesn't fit; adding more of it is refused. Validation of new updates is never relaxed.
+- **Found and fixed during M8:**
+  - The V11 CHECK first let a NULL source type through with an id (three-valued logic). It is now a `CASE`; caught by a test.
+  - The collab server rejected the backend's initial-content answer because the backend leaves null fields out. The fake backend in the integration tests sent explicit nulls, so only the e2e run caught it. The parser now accepts omitted fields, and the fake backend omits nulls like the real one.
+  - Mutation testing showed that the quota **recheck** at recording time had no test. A test now fills the quota between copying and recording.
+- **Test fixtures:** the collab integration tests wrote a `Y.Text('content')`, which the server now refuses as a foreign shared type. They now write editor-format paragraphs (`TestClient.type`/`text`). Their assertions are unchanged; no test was removed.
+- **Tests:**
+  - shared `content-rules.test.ts` (56): rules cover the schema, honest content passes (also after a Yjs round trip), hostile attributes and marks, sanitise and remap, templates valid;
+  - collab `content.test.ts` (49): y-tiptap clients, concurrent and offline merges, inferred attribute keys, 36 hostile cases, legacy counts;
+  - collab integration `content.test.ts` (15, real Postgres and Redis): raw updates and sync step 2 refused and not applied, stored, relayed or acknowledged; malformed bytes; concurrent and offline edits kept; built-in template once; copy cleaned and files remapped; source chain; not allowed → empty; two servers initialise once; backend down → `unavailable` then fine; outsiders; legacy backup once and deletions accepted;
+  - backend `TemplateIntegrationTest` (14): direct API access matrix, private isolation for owner, admin, other editor and viewer, duplicate placement without grants, idempotent retries, a row and key per file, failure mid-copy and refusal after copy leave no files, quota before copy and at recording, initial-content mapping, chain, and refusal after revocation, trash or removal of the creator; `MigrationUpgradeIntegrationTest` +1 (V11 on an M7 database);
+  - web `templates.test.tsx` (8) and two save-status tests for `invalid-content`;
+  - e2e `templates.spec.ts` (4, real stack): a built-in template in the browser; save as template, use it as a colleague, and duplicate, with images shown, four distinct attachment ids and content pointing at them, surviving the original's trash; private template isolation through the API and the collab server; hostile raw updates refused while a browser's page stays intact.
+- **Mutation checks** (each change made, the tests run, the code restored): dropping the mark-value check, the inferred attribute key, the whole server-side check, the "only if empty" initialisation guard, the null-tolerant parsing, the creator-can-read check, the quota precheck, the quota recheck and the private-copy rule. All nine were caught by failing tests: the recheck only after its new test was added.
+- **Not done, stated plainly:**
+  - pages from before M8 that break the rules are kept and backed up, not repaired (an operator can restore from the backup);
+  - the validator checks what each update adds, not ProseMirror content expressions on the merged result (for example "a list is never empty"), because concurrent valid edits can briefly break those; the editor repairs them;
+  - a page created from a source that has since become unreadable starts empty, without telling its creator why;
+  - copying is limited to one page; sub-pages are not copied (decision 6);
+  - built-in templates have no localisation.
+- **Verified (2026-12-13):** format, lint, typecheck exit 0; JS unit 445/445 (shared 118, collab 67, web 260); builds OK; collab integration 66/66; backend `mvnw clean verify` 442/442 (15 new); Playwright e2e 58/58 (real stack, Edge; 4 new). The first full run failed format (the new e2e spec, unformatted) and 4 backend tests. Those 4 were not a code fault: the mutation script restored a source file with an older timestamp, so Maven kept the mutant's compiled class. The script now touches restored files, the regression builds the backend with `clean`, the tree was checked for mutant text, and the whole suite was rerun from the start.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -709,5 +762,6 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 M8 (templates, duplication and server-side schema validation), after the owner approves it to start.
-- Phase 4 M8 now includes server-side schema validation of every client update (owner-approved 2026-12-12).
+- Phase 4 M8 is implemented and committed locally (not pushed), awaiting the owner's review.
+- Phase 4 M9 (integration, end-to-end, CI and phase QA), after the owner approves it to start.
+- Separate security follow-up (Phase 3, not part of Phase 4): workspace avatar uploads can be swapped after validation, like M7's attachments were; apply the same fix.

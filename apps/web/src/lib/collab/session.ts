@@ -85,7 +85,7 @@ export function hasUnsavedChanges(): boolean {
  *   through `refreshSession()` (one refresh in flight, Web Locks across tabs) before it expires,
  *   when the server asks, and after `unauthenticated`/`token-expired`.
  * - **Closing:** after `access-revoked`, `not-found` or `document-deleted` it stops for good (no
- *   silent reconnect); after `too-large` it stops too (resending would be refused again).
+ *   silent reconnect); after `too-large` and `invalid-content` it stops too (resending would be refused again).
  *   Otherwise it reconnects with backoff, and at once when the browser comes back online.
  * - **Saving:** see `AckTracker` and `deriveStatus`.
  * - **Read-only:** from the server's answer (`readonly` scope, `access` messages), not from what
@@ -109,6 +109,7 @@ export class CollabSession {
   private closed: TerminalCloseReason | undefined;
   private signedOut = false;
   private tooLarge = false;
+  private invalidContent = false;
   private stopped = false;
   private forceRefresh = false;
   private authFailures = 0;
@@ -314,6 +315,8 @@ export class CollabSession {
       }
     } else if (reason === 'too-large') {
       this.stop({ tooLarge: true });
+    } else if (reason === 'invalid-content') {
+      this.stop({ invalidContent: true });
     }
     // 'unavailable' and socket-level closes: the provider reconnects with backoff.
     this.update();
@@ -334,10 +337,16 @@ export class CollabSession {
     }
   }
 
-  private stop(why: { closed?: TerminalCloseReason; signedOut?: boolean; tooLarge?: boolean }) {
+  private stop(why: {
+    closed?: TerminalCloseReason;
+    signedOut?: boolean;
+    tooLarge?: boolean;
+    invalidContent?: boolean;
+  }) {
     if (why.closed) this.closed = why.closed;
     if (why.signedOut) this.signedOut = true;
     if (why.tooLarge) this.tooLarge = true;
+    if (why.invalidContent) this.invalidContent = true;
     this.stopped = true;
     this.connected = false;
     this.socket.disconnect();
@@ -355,6 +364,7 @@ export class CollabSession {
       closed: this.closed,
       signedOut: this.signedOut,
       tooLarge: this.tooLarge,
+      invalidContent: this.invalidContent,
       readOnly: this.loaded && this.readOnly,
     });
     return {
@@ -364,7 +374,14 @@ export class CollabSession {
       readOnly: this.readOnly || !this.loaded || this.stopped,
       loaded: this.loaded,
       closed: this.closed,
-      why: status !== 'cannot-save' ? undefined : this.tooLarge ? 'too-large' : 'read-only',
+      why:
+        status !== 'cannot-save'
+          ? undefined
+          : this.tooLarge
+            ? 'too-large'
+            : this.invalidContent
+              ? 'invalid-content'
+              : 'read-only',
     };
   }
 

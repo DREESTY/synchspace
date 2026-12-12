@@ -20,8 +20,42 @@ public final class DocumentDtos {
                     + " DOCUMENT_ID_CONFLICT") UUID id,
             @Schema(description = "Parent page (EDIT required); omit for a top-level page") UUID parentId,
             @Size(max = 200) String title,
-            @Schema(description = "Default: the parent's visibility, or WORKSPACE at the top level")
-            DocumentVisibility visibility) {}
+            @Schema(description = "Default: the parent's visibility, or WORKSPACE at the top level. A copy of a"
+                    + " PRIVATE page or template is PRIVATE (WORKSPACE is refused: 400 PRIVATE_SOURCE)")
+            DocumentVisibility visibility,
+            @Schema(description = "Start from a built-in template (GET /templates). At most one source")
+            @Size(max = 64) String templateKey,
+            @Schema(description = "Start from a workspace template you can read; its files are copied")
+            UUID templateId,
+            @Schema(description = "Copy this page (not its sub-pages, never its sharing); its files are copied."
+                    + " Default title \"Copy of …\", placed right after it") UUID duplicateOf) {
+
+        /** A plain create, as before M8. */
+        public CreateDocumentRequest(UUID id, UUID parentId, String title, DocumentVisibility visibility) {
+            this(id, parentId, title, visibility, null, null, null);
+        }
+    }
+
+    public record SaveAsTemplateRequest(
+            @Schema(description = "Optional client-generated UUIDv7 for the template (safe to retry)") UUID id,
+            @Schema(description = "Default: the page's title") @Size(max = 200) String title) {}
+
+    public record BuiltInTemplateSummary(String key, String title, String description) {}
+
+    public record TemplateSummary(
+            UUID id,
+            String title,
+            String iconEmoji,
+            DocumentVisibility visibility,
+            @Schema(description = "Your effective access") DocumentAccess access,
+            UUID ownerId,
+            Instant updatedAt,
+            long version) {}
+
+    public record TemplateList(
+            @Schema(description = "Always available, in this order") List<BuiltInTemplateSummary> builtIn,
+            @Schema(description = "Workspace templates you can read, most recently changed first")
+            List<TemplateSummary> workspace) {}
 
     public record UpdateDocumentRequest(
             @Schema(description = "Omit to keep; '' for untitled") @Size(max = 200) String title,

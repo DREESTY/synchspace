@@ -2,7 +2,7 @@ import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { DocumentStore } from '../../src/persistence/store.js';
-import { sleep, TestClient, waitFor } from '../support/client.js';
+import { sleep, TestClient, waitFor, contentString, contentText } from '../support/client.js';
 import { admin, COLLAB_URL, fixture, newId, updateRows, type Fixture } from '../support/db.js';
 import { FakeBackend } from '../support/fake-backend.js';
 import { startCollab, type Started } from '../support/harness.js';
@@ -55,17 +55,15 @@ async function storedText(documentId: string): Promise<string> {
     const stored = await new DocumentStore(pool).load(documentId);
     const doc = new Y.Doc();
     for (const u of stored.updates) Y.applyUpdate(doc, u);
-    return doc.getText('content').toString();
+    return contentString(doc);
   } finally {
     await pool.end();
   }
 }
 
 function serverText(s: Started, f: Fixture): string | undefined {
-  return s.app.server.hocuspocus.documents
-    .get(s.room(f.workspaceId, f.documentId))
-    ?.getText('content')
-    .toString();
+  const d = s.app.server.hocuspocus.documents.get(s.room(f.workspaceId, f.documentId));
+  return d ? contentString(d) : undefined;
 }
 
 describe('collaboration', () => {
@@ -141,7 +139,7 @@ describe('collaboration', () => {
       // Still a reader: edits by others keep arriving (its own refused text stays only in its copy).
       editor.type('!', editor.text().length);
       await waitFor(() => reader.text().endsWith('original!'), 5_000, 'edit reaches reader');
-      editor.doc.getText('content').delete(editor.text().length - 1, 1);
+      contentText(editor.doc).delete(editor.text().length - 1, 1);
       await editor.waitPersisted();
     }
     expect(await storedText(f.documentId)).toBe('original');
@@ -155,7 +153,7 @@ describe('collaboration', () => {
     a.type('small');
     await a.waitPersisted();
     const big = new Y.Doc();
-    big.getText('content').insert(0, 'x'.repeat(4096));
+    contentText(big).insert(0, 'x'.repeat(4096));
     a.sendUpdate(Y.encodeStateAsUpdate(big));
     expect(await a.waitClosed()).toBe('too-large');
     await sleep(200);

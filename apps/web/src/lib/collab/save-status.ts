@@ -36,12 +36,17 @@ export interface StatusInput {
   signedOut: boolean;
   /** A change was refused as too large: retrying would refuse it again. */
   tooLarge: boolean;
+  /**
+   * A change was refused by the server's content rules (M8, close 4422): this editor wrote
+   * something no honest editor writes, so resending it would be refused again.
+   */
+  invalidContent?: boolean;
   /** The server treats the loaded connection as read-only (VIEW, COMMENT, or downgraded). */
   readOnly: boolean;
 }
 
 /** Why changes can't be saved, when the status is `cannot-save`. */
-export type CannotSaveReason = 'too-large' | 'read-only';
+export type CannotSaveReason = 'too-large' | 'invalid-content' | 'read-only';
 
 /** Statuses in which unsaved changes may still reach the server (keep the tab open). */
 export function canStillSave(status: SaveStatus): boolean {
@@ -51,7 +56,7 @@ export function canStillSave(status: SaveStatus): boolean {
 export function deriveStatus(i: StatusInput): SaveStatus {
   if (i.closed) return 'lost-access';
   if (i.signedOut) return 'signed-out';
-  if (i.tooLarge) return 'cannot-save';
+  if (i.tooLarge || i.invalidContent) return 'cannot-save';
   // Writes of a read-only connection are dropped: waiting changes will not be saved.
   if (i.readOnly && i.pending > 0) return 'cannot-save';
   if (!i.online) return 'offline';
@@ -100,9 +105,14 @@ export function describeStatus(
       const lost = pending
         ? `${changes} couldn't be saved and won't be. Copy anything you need before leaving this page.`
         : 'Changes here are not saved.';
-      return why === 'too-large'
-        ? { label: 'Not saved', detail: `The page is over its size limit. ${lost}` }
-        : { label: 'Not saved', detail: `Your access changed to view only. ${lost}` };
+      if (why === 'too-large')
+        return { label: 'Not saved', detail: `The page is over its size limit. ${lost}` };
+      if (why === 'invalid-content')
+        return {
+          label: 'Not saved',
+          detail: `The server refused a change it can't store safely. Reload the page to keep editing. ${lost}`,
+        };
+      return { label: 'Not saved', detail: `Your access changed to view only. ${lost}` };
     }
     case 'lost-access':
       return closed === 'document-deleted'

@@ -10,6 +10,8 @@ import type {
   DocumentPage,
   MoveDocumentInput,
   RecentList,
+  SaveAsTemplateInput,
+  TemplateList,
   TrashPage,
   UpdateDocumentInput,
 } from '../api/types';
@@ -47,6 +49,14 @@ export const documentApi = {
     api<TrashPage>(`${docs(ws)}/trash${qs({ cursor: f.cursor, limit: f.limit })}`),
   recent: (ws: string) => api<RecentList>(`${docs(ws)}/recent`),
   recordVisit: (ws: string, id: string) => api<void>(`${doc(ws, id)}/visits`, { method: 'POST' }),
+
+  // ---- templates and copies (M8)
+  /** Built-in templates and the workspace templates you can read. */
+  templates: (ws: string) =>
+    api<TemplateList>(`/api/v1/workspaces/${encodeURIComponent(ws)}/templates`),
+  /** A new workspace template with a copy of the page (the page is unchanged). */
+  saveAsTemplate: (ws: string, id: string, body: SaveAsTemplateInput) =>
+    api<DocumentDetail>(`${doc(ws, id)}/save-as-template`, { body }),
 
   // ---- sharing (M3)
   /** Visibility, owner and your access; `grants` only if you may share. */

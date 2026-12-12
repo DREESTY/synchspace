@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { SourceStep } from '../../src/auth/authorizer.js';
 
 export const ISSUER = 'https://syncspace.test';
 export const AUDIENCE = 'syncspace-test';
@@ -59,6 +60,11 @@ export class FakeBackend {
   gate: Promise<void> | undefined;
   /** Runs before each answer is computed (after the gate), with the call's index. */
   beforeAnswer: ((call: AuthorizeCall, index: number) => void) | undefined;
+  /** Content sources per page (M8); a page without one answers a single NONE step. */
+  readonly sources = new Map<string, SourceStep[]>();
+  readonly initialContentCalls: { documentId: string; userId: string | undefined }[] = [];
+  /** 'down': initial-content answers 503. */
+  initialContentDown = false;
 
   async start(): Promise<void> {
     this.server = createServer((req, res) => void this.handle(req, res));
@@ -140,6 +146,42 @@ export class FakeBackend {
           alg: 'RS256',
         })),
       });
+    }
+    if (req.method === 'POST' && req.url === '/internal/collab/initial-content') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      if (req.headers['x-collab-service-token'] !== SERVICE_TOKEN) {
+        return send(401, { code: 'UNAUTHENTICATED' });
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as {
+        workspaceId: string;
+        documentId: string;
+        accessToken: string;
+      };
+      const claims = decode(body.accessToken);
+      this.initialContentCalls.push({ documentId: body.documentId, userId: claims?.sub });
+      if (this.initialContentDown) return send(503, { code: 'UNAVAILABLE' });
+      if (!claims || claims.exp * 1000 < Date.now() || this.revokedSessions.has(claims.sid)) {
+        return send(401, { code: 'INVALID_ACCESS_TOKEN' });
+      }
+      const access = this.access.get(`${claims.sub}:${body.documentId}`);
+      if (!access || this.documents.get(body.documentId) !== body.workspaceId) {
+        return send(404, { code: 'DOCUMENT_NOT_FOUND' });
+      }
+      const steps = this.sources.get(body.documentId) ?? [
+        {
+          documentId: body.documentId,
+          type: 'NONE',
+          templateKey: null,
+          sourceId: null,
+          allowed: false,
+          attachments: {},
+        },
+      ];
+      // Like the backend (default-property-inclusion: non_null): null fields are left out.
+      const omitNulls = (s: SourceStep) =>
+        Object.fromEntries(Object.entries(s).filter(([, v]) => v !== null));
+      return send(200, { steps: steps.map(omitNulls) });
     }
     if (req.method === 'POST' && req.url === '/internal/collab/authorize') {
       const chunks: Buffer[] = [];

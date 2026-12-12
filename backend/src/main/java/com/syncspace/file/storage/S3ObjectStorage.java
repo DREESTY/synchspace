@@ -9,6 +9,7 @@ import java.util.Optional;
 import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
@@ -90,6 +91,12 @@ public class S3ObjectStorage implements ObjectStorage {
     public void put(String key, byte[] data, String contentType) {
         client.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType)
                 .contentLength((long) data.length).build(), RequestBody.fromBytes(data));
+    }
+
+    @Override
+    public void copy(String sourceKey, String targetKey) {
+        client.copyObject(CopyObjectRequest.builder().sourceBucket(bucket).sourceKey(sourceKey)
+                .destinationBucket(bucket).destinationKey(targetKey).build());
     }
 
     @Override

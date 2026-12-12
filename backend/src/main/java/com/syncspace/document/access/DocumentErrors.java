@@ -65,6 +65,20 @@ public final class DocumentErrors {
         return new ApiException(HttpStatus.BAD_REQUEST, "TEMPLATE_NOT_IN_TREE", "Templates can't be nested.");
     }
 
+    public static ApiException privateSource() {
+        return new ApiException(HttpStatus.BAD_REQUEST, "PRIVATE_SOURCE",
+                "A copy of a private page starts private. Its owner can share it afterwards.");
+    }
+
+    public static ApiException unknownTemplate() {
+        return new ApiException(HttpStatus.NOT_FOUND, "TEMPLATE_NOT_FOUND", "Template not found.");
+    }
+
+    public static ApiException oneSource() {
+        return new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SOURCE",
+                "Give at most one of templateKey, templateId and duplicateOf.");
+    }
+
     public static ApiException invalidCursor() {
         return new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CURSOR", "The page cursor is invalid.");
     }

@@ -17,11 +17,13 @@ import {
 } from '../auth/authorizer.js';
 import type { JwksCache } from '../auth/jwks.js';
 import { TokenError, verifyAccessToken, type AccessClaims } from '../auth/jwt.js';
+import { documentContentModel, type ContentModel } from '@syncspace/shared/editor';
+import { type Rejection, validateUpdate } from '../content/validate-update.js';
 import type { Metrics } from '../metrics.js';
 import { parseRoomName } from '../rooms.js';
 import { CLOSE_CODES, type CloseReason, refusal } from './close-reasons.js';
 import { affects, type RevocationEvent } from './revocation-events.js';
-import { isDocumentWrite } from './wire.js';
+import { documentUpdateOf, isDocumentWrite } from './wire.js';
 
 export interface AccessControlOptions {
   authorizer: Authorizer;
@@ -42,6 +44,8 @@ export interface AccessControlOptions {
   writeLeaseMs?: number;
   /** While the revocation channel is not trusted, re-check every connection this often (0: off). */
   degradedRecheckIntervalMs?: number;
+  /** The content rules updates are checked against (default: the shared document schema's). */
+  contentModel?: ContentModel;
 }
 
 type Heartbeat = Extract<RevocationEvent, { scope: 'HEARTBEAT' }>;
@@ -130,7 +134,12 @@ export class AccessControl implements Extension {
   private degradedSweepAt = 0;
   private warnedDegraded = false;
 
-  constructor(private readonly opts: AccessControlOptions) {}
+  private readonly model: ContentModel;
+
+  constructor(private readonly opts: AccessControlOptions) {
+    // Built at start: throws if the schema has a node, mark or attribute without a rule.
+    this.model = opts.contentModel ?? documentContentModel();
+  }
 
   start(): void {
     if (this.opts.recheckIntervalMs > 0 && !this.sweep) {
@@ -229,6 +238,30 @@ export class AccessControl implements Extension {
       if (s.closed) break;
     }
     if (s.closed) throw refusal(s.closed);
+    // The content rules (M8), last: only for a write that is otherwise allowed.
+    let update: Uint8Array | null;
+    try {
+      update = documentUpdateOf(data.update);
+    } catch {
+      update = null;
+      this.refuseContent(s, 'malformed');
+    }
+    if (update) {
+      const verdict = validateUpdate(data.document, update, this.model);
+      if (!verdict.ok) this.refuseContent(s, verdict.reason);
+    }
+  }
+
+  /** Closes the connection: the update is not applied, stored, relayed or acknowledged. */
+  private refuseContent(s: RoomSession, reason: Rejection): never {
+    this.opts.metrics.invalidUpdate(reason);
+    // Category only, never content.
+    this.opts.logger.warn(
+      { userId: s.userId, documentId: s.documentId, rule: reason },
+      'update refused: content rules',
+    );
+    this.end(s, 'invalid-content');
+    throw refusal('invalid-content');
   }
 
   async onDisconnect(data: onDisconnectPayload): Promise<void> {

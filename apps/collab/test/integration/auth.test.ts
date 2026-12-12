@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { JwksCache } from '../../src/auth/jwks.js';
-import { sleep, TestClient, waitFor } from '../support/client.js';
+import { sleep, TestClient, waitFor, contentString } from '../support/client.js';
 import { admin, fixture, newId, type Fixture } from '../support/db.js';
 import { FakeBackend } from '../support/fake-backend.js';
 import { startCollab, type Started } from '../support/harness.js';
@@ -226,7 +226,10 @@ describe('authentication', () => {
     c.type('late');
     await sleep(200);
     expect(
-      s.app.server.hocuspocus.documents.get(room(s, f))?.getText('content').toString() ?? '',
+      (() => {
+        const d = s.app.server.hocuspocus.documents.get(room(s, f));
+        return d ? contentString(d) : '';
+      })(),
     ).toBe('');
   });
 

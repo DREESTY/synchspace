@@ -7,8 +7,10 @@ import com.syncspace.document.api.DocumentDtos.DocumentDetail;
 import com.syncspace.document.api.DocumentDtos.DocumentPage;
 import com.syncspace.document.api.DocumentDtos.MoveDocumentRequest;
 import com.syncspace.document.api.DocumentDtos.RecentList;
+import com.syncspace.document.api.DocumentDtos.SaveAsTemplateRequest;
 import com.syncspace.document.api.DocumentDtos.TrashPage;
 import com.syncspace.document.api.DocumentDtos.UpdateDocumentRequest;
+import com.syncspace.document.service.DocumentCopyService;
 import com.syncspace.document.service.DocumentService;
 import com.syncspace.document.service.DocumentService.Created;
 import io.swagger.v3.oas.annotations.Operation;
@@ -39,10 +41,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class DocumentController {
 
     private final DocumentService documents;
+    private final DocumentCopyService copies;
     private final ClientInfo clientInfo;
 
-    public DocumentController(DocumentService documents, ClientInfo clientInfo) {
+    public DocumentController(DocumentService documents, DocumentCopyService copies, ClientInfo clientInfo) {
         this.documents = documents;
+        this.copies = copies;
         this.clientInfo = clientInfo;
     }
 
@@ -52,10 +56,20 @@ public class DocumentController {
 
     @PostMapping
     @PreAuthorize("@workspaceAccess.check(#id, 'VIEW')")
-    @Operation(summary = "Create a page (201); repeating a create with the same client id returns it (200)")
+    @Operation(summary = "Create a page (201), blank, from a template or as a copy of a page; repeating a create"
+            + " with the same client id returns it (200)")
     public ResponseEntity<DocumentDetail> create(@PathVariable UUID id, @Valid @RequestBody CreateDocumentRequest body,
             HttpServletRequest request) {
-        Created c = documents.create(id, body, ctx(request));
+        Created c = copies.create(id, body, ctx(request));
+        return ResponseEntity.status(c.created() ? HttpStatus.CREATED : HttpStatus.OK).body(c.document());
+    }
+
+    @PostMapping("/{docId}/save-as-template")
+    @PreAuthorize("@workspaceAccess.check(#id, 'VIEW')")
+    @Operation(summary = "Save a copy of a page as a workspace template (201); the page is unchanged")
+    public ResponseEntity<DocumentDetail> saveAsTemplate(@PathVariable UUID id, @PathVariable UUID docId,
+            @Valid @RequestBody SaveAsTemplateRequest body, HttpServletRequest request) {
+        Created c = copies.saveAsTemplate(id, docId, body, ctx(request));
         return ResponseEntity.status(c.created() ? HttpStatus.CREATED : HttpStatus.OK).body(c.document());
     }
 

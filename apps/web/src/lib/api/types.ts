@@ -105,6 +105,10 @@ export type DocumentDetail = Omit<
   'path'
 > & { path: DocumentPathItem[] };
 export type DocumentSummary = Strict<Schemas['DocumentSummary'], 'parentId' | 'iconEmoji'>;
+export type BuiltInTemplate = Strict<Schemas['BuiltInTemplateSummary']>;
+export type WorkspaceTemplate = Strict<Schemas['TemplateSummary'], 'iconEmoji'>;
+export type TemplateList = { builtIn: BuiltInTemplate[]; workspace: WorkspaceTemplate[] };
+export type SaveAsTemplateInput = Schemas['SaveAsTemplateRequest'];
 export type DocumentPage = { items: DocumentSummary[]; nextCursor?: string };
 export type TrashItem = Strict<Schemas['TrashItem'], 'iconEmoji'>;
 export type TrashPage = { items: TrashItem[]; nextCursor?: string };

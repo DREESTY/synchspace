@@ -2,6 +2,8 @@ package com.syncspace.collab;
 
 import com.syncspace.collab.CollabDtos.CollabAuthorization;
 import com.syncspace.collab.CollabDtos.CollabAuthorizeRequest;
+import com.syncspace.collab.CollabDtos.InitialContent;
+import com.syncspace.collab.CollabDtos.InitialContentRequest;
 import io.swagger.v3.oas.annotations.Hidden;
 import jakarta.validation.Valid;
 import org.springframework.http.CacheControl;
@@ -24,6 +26,15 @@ class CollabInternalController {
 
     CollabInternalController(CollabAuthorizationService service) {
         this.service = service;
+    }
+
+    /**
+     * Where a never-opened page's first content comes from (M8). The caller's token is checked
+     * exactly like {@code /authorize}; access to the source is checked for whoever created the page.
+     */
+    @PostMapping("/initial-content")
+    ResponseEntity<InitialContent> initialContent(@Valid @RequestBody InitialContentRequest body) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.initialContent(body));
     }
 
     /** 200 with the access level; 401 INVALID_ACCESS_TOKEN; 404 DOCUMENT_NOT_FOUND for every refusal. */

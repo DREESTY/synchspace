@@ -42,6 +42,12 @@ public interface ObjectStorage {
      */
     void put(String key, byte[] data, String contentType);
 
+    /**
+     * Copies an object to a new key inside the store (no bytes pass through the server), keeping
+     * its content type. Used to give a duplicated page its own files.
+     */
+    void copy(String sourceKey, String targetKey);
+
     void delete(String key);
 
     final class TooLargeException extends RuntimeException {

@@ -196,15 +196,8 @@ public class AttachmentService {
                          + (select count(*) from storage_uploads where purpose = ? and document_id = ?
                               and confirmed_at is null and expires_at > ?)""",
                     Long.class, documentId, PURPOSE, documentId, Timestamp.from(now));
-            if (onPage != null && onPage >= props.maxPerDocument()) {
-                throw new ApiException(HttpStatus.CONFLICT, "TOO_MANY_ATTACHMENTS",
-                        "This page has the most attachments it can hold (" + props.maxPerDocument() + ").");
-            }
-            if (usedBytes(workspaceId) + req.size() > props.workspaceQuotaBytes()) {
-                throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "QUOTA_EXCEEDED",
-                        "This workspace has used its file storage (" + mb(props.workspaceQuotaBytes())
-                                + "). Delete files you no longer need, or ask an admin.");
-            }
+            if (onPage != null && onPage >= props.maxPerDocument()) throw tooManyAttachments();
+            if (usedBytes(workspaceId) + req.size() > props.workspaceQuotaBytes()) throw quotaExceeded();
             UUID uploadId = Ids.newId();
             String key = "ws/" + workspaceId + "/att/" + Ids.newId();
             PresignedUpload p = storageCall(() -> storage.presignUpload(key, type.mimeType, req.size(),
@@ -388,6 +381,83 @@ public class AttachmentService {
         });
     }
 
+    // ------------------------------------------------------------------------------- copying (M8)
+
+    /** A file of a page being copied: its source, and the id and storage key its copy gets. */
+    public record CopiedFile(UUID sourceId, UUID id, String key, String filename, String mimeType, long size,
+            String sha256, Integer width, Integer height) {}
+
+    /**
+     * Copies every file of {@code sourceDocumentId} to a new storage key (a server-side copy), for a
+     * page being duplicated. Nothing is recorded yet: {@link #recordCopies} does that in the new
+     * page's transaction. Each new key is queued for deletion before it is written, so a failure or
+     * crash at any point leaves no untracked object; the caller discards the copies if the page is
+     * not created. Limits are checked first, so nothing is copied that couldn't be kept.
+     */
+    public List<CopiedFile> copyFiles(UUID workspaceId, UUID sourceDocumentId) {
+        record Source(UUID id, String key, String filename, String mime, long size, String sha256, Integer width,
+                Integer height) {}
+        List<Source> sources = readTx.execute(s -> jdbc.query("""
+                select id, object_key, filename, mime_type, size_bytes, sha256, width, height from attachments
+                 where workspace_id = ? and document_id = ? order by created_at, id""",
+                (rs, i) -> new Source((UUID) rs.getObject(1), rs.getString(2), rs.getString(3), rs.getString(4),
+                        rs.getLong(5), rs.getString(6), (Integer) rs.getObject(7), (Integer) rs.getObject(8)),
+                workspaceId, sourceDocumentId));
+        if (sources == null || sources.isEmpty()) return List.of();
+        long total = sources.stream().mapToLong(Source::size).sum();
+        if (sources.size() > props.maxPerDocument()) throw tooManyAttachments();
+        Long used = readTx.execute(s -> usedBytes(workspaceId));
+        if (used != null && used + total > props.workspaceQuotaBytes()) throw quotaExceeded();
+
+        List<CopiedFile> copies = new java.util.ArrayList<>();
+        try {
+            for (Source src : sources) {
+                String key = "ws/" + workspaceId + "/att/" + Ids.newId();
+                jdbc.update("insert into storage_deletions (object_key, next_try_at) values (?, ?)", key,
+                        Timestamp.from(clock.instant().plus(STRAY_OBJECT_GRACE)));
+                storageCall(() -> {
+                    storage.copy(src.key(), key);
+                    return null;
+                });
+                copies.add(new CopiedFile(src.id(), Ids.newId(), key, src.filename(), src.mime(), src.size(),
+                        src.sha256(), src.width(), src.height()));
+            }
+        } catch (RuntimeException e) {
+            discardCopies(copies);
+            throw e;
+        }
+        return copies;
+    }
+
+    /**
+     * Records copied files as attachments of the new page, inside the caller's transaction (the one
+     * that creates the page): the quota is checked again under the workspace's quota lock, then the
+     * rows are inserted and their keys taken off the deletion queue. If that transaction rolls back,
+     * the queue entries come back with it and the copies are deleted.
+     */
+    public void recordCopies(UUID workspaceId, UUID documentId, UUID userId, List<CopiedFile> files) {
+        if (files.isEmpty()) return;
+        lockQuota(workspaceId);
+        long total = files.stream().mapToLong(CopiedFile::size).sum();
+        if (usedBytes(workspaceId) + total > props.workspaceQuotaBytes()) throw quotaExceeded();
+        Timestamp now = Timestamp.from(clock.instant());
+        for (CopiedFile f : files) {
+            jdbc.update("""
+                    insert into attachments (id, workspace_id, document_id, upload_id, uploader_id, object_key, filename,
+                                             mime_type, size_bytes, sha256, width, height, created_at,
+                                             source_attachment_id)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", f.id(), workspaceId, documentId, Ids.newId(),
+                    userId, f.key(), f.filename(), f.mimeType(), f.size(), f.sha256(), f.width(), f.height(), now,
+                    f.sourceId());
+            jdbc.update("delete from storage_deletions where object_key = ?", f.key());
+        }
+    }
+
+    /** Deletes copies that won't be recorded (best effort; their queue entries are the backstop). */
+    public void discardCopies(List<CopiedFile> files) {
+        files.forEach(f -> deleteQuietly(f.key()));
+    }
+
     // ------------------------------------------------------------------------------- helpers
 
     /**
@@ -546,6 +616,17 @@ public class AttachmentService {
     private ApiException tooLarge() {
         return new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE",
                 "Files can be at most " + mb(props.maxBytes()) + ".");
+    }
+
+    private ApiException tooManyAttachments() {
+        return new ApiException(HttpStatus.CONFLICT, "TOO_MANY_ATTACHMENTS",
+                "This page has the most attachments it can hold (" + props.maxPerDocument() + ").");
+    }
+
+    private ApiException quotaExceeded() {
+        return new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "QUOTA_EXCEEDED",
+                "This workspace has used its file storage (" + mb(props.workspaceQuotaBytes())
+                        + "). Delete files you no longer need, or ask an admin.");
     }
 
     private static ApiException invalid(String message) {
