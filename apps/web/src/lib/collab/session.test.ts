@@ -1,5 +1,10 @@
+import { Editor } from '@tiptap/core';
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protocols/awareness';
 import * as Y from 'yjs';
+import { documentExtensions } from '@syncspace/shared/editor';
 
 const auth = vi.hoisted(() => ({
   token: { token: 'access-1', expiresAt: Date.now() + 15 * 60_000 } as {
@@ -18,7 +23,7 @@ vi.mock('../auth/session', () => ({
   subscribe: () => () => {},
 }));
 
-import { CONNECT_TIMEOUT_MS, CollabSession } from './session';
+import { CONNECT_TIMEOUT_MS, CollabSession, hasUnsavedChanges } from './session';
 
 /** A WebSocket that connects nowhere: each instance is recorded, none ever opens. */
 class SilentSocket {
@@ -145,10 +150,10 @@ describe('CollabSession', () => {
     expect(s.getSnapshot().status).toBe('signed-out');
   });
 
-  it('reports a too-large refusal as an error, without retrying', () => {
+  it('reports a too-large refusal as not saveable, without retrying', () => {
     const s = open();
     inner(s).onRefused('too-large');
-    expect(s.getSnapshot().status).toBe('error');
+    expect(s.getSnapshot()).toMatchObject({ status: 'cannot-save', why: 'too-large' });
     expect(inner(s).socket.shouldConnect).toBe(false);
   });
 
@@ -166,5 +171,117 @@ describe('CollabSession', () => {
     expect(s.getSnapshot().pending).toBe(1);
     inner(s).onStateless(JSON.stringify({ type: 'persisted', snapshot }));
     expect(s.getSnapshot().pending).toBe(0);
+  });
+
+  it("neutralises a peer cursor the editor can't decode, so other people's changes still arrive", async () => {
+    const s = open();
+    const doc = inner(s).doc;
+    const editor = new Editor({
+      element: document.body.appendChild(document.createElement('div')),
+      extensions: [
+        ...documentExtensions(),
+        Collaboration.configure({ document: doc, field: 'default' }),
+        CollaborationCaret.configure({ provider: s.provider, user: { id: 'u1' } }),
+      ],
+    });
+    try {
+      editor.commands.insertContent('mine');
+      const colleague = new Y.Doc();
+      Y.applyUpdate(colleague, Y.encodeStateAsUpdate(doc));
+
+      // A peer (a reader would do) publishes a cursor no editor can decode.
+      const peerDoc = new Y.Doc();
+      const peer = new Awareness(peerDoc);
+      peer.setLocalState({ user: { id: 'mallory' }, cursor: { anchor: null, head: null } });
+      applyAwarenessUpdate(
+        s.provider.awareness!,
+        encodeAwarenessUpdate(peer, [peerDoc.clientID]),
+        'remote',
+      );
+      expect(s.provider.awareness!.getStates().get(peerDoc.clientID)?.cursor).toBeNull();
+
+      // A colleague's paragraph arrives (as the provider applies it), then I type.
+      const p = new Y.XmlElement('paragraph');
+      p.insert(0, [new Y.XmlText('theirs')]);
+      colleague.getXmlFragment('default').push([p]);
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(colleague, Y.encodeStateVector(doc)), s.provider);
+      expect(editor.getText()).toContain('theirs');
+      editor.commands.insertContentAt(1, 'X');
+      expect(doc.getXmlFragment('default').toString()).toContain('theirs');
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  describe('unsaved changes', () => {
+    const type = (s: CollabSession, text = 'hi') =>
+      inner(s)
+        .doc.getXmlFragment('default')
+        .insert(0, [new Y.XmlText(text)]);
+    const ack = (s: CollabSession) => {
+      const server = new Y.Doc({ gc: false });
+      Y.applyUpdate(server, Y.encodeStateAsUpdate(inner(s).doc));
+      inner(s).onStateless(
+        JSON.stringify({
+          type: 'persisted',
+          snapshot: btoa(String.fromCharCode(...Y.encodeSnapshot(Y.snapshot(server)))),
+        }),
+      );
+    };
+    const internals = (s: CollabSession) =>
+      s as unknown as { loaded: boolean; readOnly: boolean; update(): void };
+
+    it('closing a page with nothing pending ends its connection at once', async () => {
+      const s = open();
+      await vi.waitFor(() => expect(SilentSocket.all).toHaveLength(1));
+      s.release();
+      expect(inner(s).socket.shouldConnect).toBe(false);
+      expect(hasUnsavedChanges()).toBe(false);
+    });
+
+    it('closing a page with changes on their way keeps them going until the server confirms them', async () => {
+      const s = open();
+      await vi.waitFor(() => expect(SilentSocket.all).toHaveLength(1));
+      s.provider.awareness!.setLocalStateField('cursor', null);
+      type(s);
+      expect(hasUnsavedChanges()).toBe(true);
+
+      s.release(); // e.g. offline, then a click on another page in the sidebar
+      expect(inner(s).socket.shouldConnect).toBe(true); // still connected / reconnecting
+      expect(hasUnsavedChanges()).toBe(true); // sign-out still warns
+      expect(s.provider.awareness!.getLocalState()).toBeNull(); // no longer shown as present
+
+      ack(s);
+      await vi.waitFor(() => expect(inner(s).socket.shouldConnect).toBe(false));
+      expect(hasUnsavedChanges()).toBe(false);
+    });
+
+    it("doesn't count changes that can never be saved, and lets their page go", async () => {
+      const s = open();
+      type(s);
+      inner(s).onRefused('access-revoked');
+      expect(s.getSnapshot().pending).toBe(1); // shown as lost on the page
+      expect(hasUnsavedChanges()).toBe(false);
+      s.release();
+      expect(inner(s).socket.shouldConnect).toBe(false);
+    });
+
+    it('shows changes made before a downgrade to view only as not saved, not as saving', () => {
+      const s = open();
+      const i = internals(s);
+      i.loaded = true;
+      i.readOnly = false;
+      type(s);
+      i.update();
+      expect(s.getSnapshot().status).toBe('connecting');
+      expect(hasUnsavedChanges()).toBe(true);
+      inner(s).onStateless(JSON.stringify({ type: 'access', access: 'VIEW', readOnly: true }));
+      expect(s.getSnapshot()).toMatchObject({
+        status: 'cannot-save',
+        why: 'read-only',
+        pending: 1,
+      });
+      expect(hasUnsavedChanges()).toBe(false);
+    });
   });
 });

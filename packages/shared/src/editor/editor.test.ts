@@ -304,4 +304,59 @@ describe('document schema', () => {
     expect(spec('highlight')[1]).not.toHaveProperty('data-color');
     expect(JSON.stringify(spec('highlight'))).not.toContain('position');
   });
+
+  // Content also arrives from other clients through Yjs, where nothing parsed it: every attribute
+  // is re-checked when rendered. This walks the whole schema, so a new extension is covered too.
+  it('renders no attribute of any node or mark into styles, classes, handlers or unsafe links', () => {
+    const hostile = [
+      'x fixed inset-0 z-50',
+      'left; position:fixed; background:url(https://evil.example/t)',
+      'javascript:alert(1)',
+      '" onmouseover="alert(1)',
+      '<img src=x onerror=alert(1)>',
+    ];
+    const attrsOf = (spec: unknown, out: Record<string, unknown>[] = []) => {
+      if (!Array.isArray(spec)) return out;
+      const [, maybeAttrs, ...rest] = spec as unknown[];
+      const children = [...rest];
+      if (maybeAttrs && typeof maybeAttrs === 'object' && !Array.isArray(maybeAttrs)) {
+        out.push(maybeAttrs as Record<string, unknown>);
+      } else children.unshift(maybeAttrs);
+      for (const c of children) attrsOf(c, out);
+      return out;
+    };
+    const check = (where: string, spec: unknown) => {
+      for (const attrs of attrsOf(spec)) {
+        for (const [key, value] of Object.entries(attrs)) {
+          if (value === null || value === undefined) continue;
+          const v = String(value);
+          expect(key.toLowerCase().startsWith('on'), `${where}: ${key}`).toBe(false);
+          expect(['src', 'srcset', 'srcdoc', 'formaction'], `${where}: ${key}`).not.toContain(key);
+          if (key === 'style')
+            expect(v, where).toMatch(/^text-align: (left|center|right|justify)$/);
+          if (key === 'class') expect(v, where).toMatch(/^language-[a-z0-9][a-z0-9+#._-]*$/i);
+          if (key === 'href') expect(safeHref(v), where).toBe(v);
+        }
+      }
+    };
+    let checked = 0;
+    for (const type of Object.values(schema.nodes)) {
+      if (!type.spec.toDOM) continue;
+      for (const name of Object.keys(type.spec.attrs ?? {})) {
+        for (const h of hostile) {
+          check(`${type.name}.${name}=${h}`, type.spec.toDOM(type.create({ [name]: h })));
+          checked++;
+        }
+      }
+    }
+    for (const type of Object.values(schema.marks)) {
+      for (const name of Object.keys(type.spec.attrs ?? {})) {
+        for (const h of hostile) {
+          check(`${type.name}.${name}=${h}`, type.spec.toDOM!(type.create({ [name]: h }), true));
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(20); // codeBlock, heading, lists, link, colours, alignment…
+  });
 });

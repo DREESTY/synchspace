@@ -98,6 +98,30 @@ async function storedText(documentId: string): Promise<string> {
 }
 
 describe('revocation', () => {
+  it("removes a revoked user's presence for everyone else", async () => {
+    const f = await fixture();
+    const s = await start();
+    await subscribed();
+    const owner = await join(s, f, 'EDIT');
+    const grantee = await join(s, f, 'EDIT');
+    grantee.sendPresence([{ clock: 1, state: { user: {}, cursor: null } }]);
+    await owner.waitPresence((p) => !!p.get(grantee.doc.clientID), 'grantee presence');
+
+    backend.setAccess(userOf(grantee), f.documentId, null);
+    await publish({
+      scope: 'GRANT',
+      workspaceId: f.workspaceId,
+      documentId: f.documentId,
+      userId: userOf(grantee),
+    });
+    expect(await grantee.waitClosed(1_000)).toBe('access-revoked');
+    await owner.waitPresence(
+      (p) => p.get(grantee.doc.clientID) === null,
+      'presence removed',
+      2_000,
+    );
+  });
+
   it('closes a connection within a second of its grant being revoked', async () => {
     const f = await fixture();
     const s = await start();

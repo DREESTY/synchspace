@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveStatus, describeStatus, type StatusInput } from './save-status';
+import { canStillSave, deriveStatus, describeStatus, type StatusInput } from './save-status';
 
 const base: StatusInput = {
   online: true,
@@ -10,6 +10,7 @@ const base: StatusInput = {
   closed: undefined,
   signedOut: false,
   tooLarge: false,
+  readOnly: false,
 };
 const status = (o: Partial<StatusInput>) => deriveStatus({ ...base, ...o });
 
@@ -31,10 +32,23 @@ describe('deriveStatus', () => {
     expect(status({ online: false, pending: 3, connected: false })).toBe('offline');
   });
 
-  it('turns a stalled save or a too-large refusal into an error', () => {
+  it('calls a stalled save an error (still retrying)', () => {
     expect(status({ pending: 2, stalled: true })).toBe('error');
-    expect(status({ tooLarge: true })).toBe('error');
-    expect(status({ tooLarge: true, online: false })).toBe('error');
+    expect(canStillSave('error')).toBe(true);
+  });
+
+  it("says changes can't be saved when they never will be: too large, or view only now", () => {
+    expect(status({ tooLarge: true })).toBe('cannot-save');
+    expect(status({ tooLarge: true, online: false })).toBe('cannot-save');
+    expect(status({ readOnly: true, pending: 2 })).toBe('cannot-save');
+    expect(status({ readOnly: true, pending: 2, online: false })).toBe('cannot-save');
+    expect(status({ readOnly: true, pending: 0 })).toBe('saved'); // a reader with nothing pending
+    for (const s of ['cannot-save', 'lost-access', 'signed-out', 'saved'] as const) {
+      expect(canStillSave(s)).toBe(false);
+    }
+    for (const s of ['connecting', 'saving', 'offline', 'reconnecting'] as const) {
+      expect(canStillSave(s)).toBe(true);
+    }
   });
 
   it('puts a closed page and a signed-out session above everything else', () => {
@@ -50,6 +64,17 @@ describe('describeStatus', () => {
     expect(describeStatus('offline', 3).detail).toMatch(/3 changes not saved yet/);
     expect(describeStatus('reconnecting', 2).detail).toMatch(/Keep this tab open/);
     expect(describeStatus('saved', 0).label).toBe('Saved');
+  });
+
+  it('never suggests that changes which cannot be saved will be', () => {
+    for (const why of ['too-large', 'read-only'] as const) {
+      const { label, detail } = describeStatus('cannot-save', 3, undefined, why);
+      expect(label).toBe('Not saved');
+      expect(detail).toMatch(/3 changes couldn't be saved and won't be/);
+      expect(detail).not.toMatch(/retrying|keep this tab open|once reconnected|back online/i);
+    }
+    expect(describeStatus('cannot-save', 1, undefined, 'read-only').detail).toMatch(/view only/);
+    expect(describeStatus('cannot-save', 1, undefined, 'too-large').detail).toMatch(/size limit/);
   });
 
   it('explains why a page was closed', () => {

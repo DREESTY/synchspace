@@ -1,9 +1,12 @@
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
+import { isCaretCursor } from '@syncspace/shared';
 import * as Y from 'yjs';
 import { refreshSession, subscribe as onAuthBroadcast } from '../auth/session';
 import { getAccessToken, isExpiring } from '../auth/token-store';
 import { AckTracker } from './ack-tracker';
 import {
+  canStillSave,
+  type CannotSaveReason,
   deriveStatus,
   type SaveStatus,
   TERMINAL_CLOSE_REASONS,
@@ -47,6 +50,8 @@ export interface CollabSnapshot {
   /** The current page content has arrived at least once. */
   loaded: boolean;
   closed: TerminalCloseReason | undefined;
+  /** Why changes can't be saved, when the status is `cannot-save`. */
+  why: CannotSaveReason | undefined;
 }
 
 export interface CollabSessionOptions {
@@ -62,9 +67,13 @@ export interface CollabSessionOptions {
 
 const live = new Set<CollabSession>();
 
-/** Some open page holds changes the server hasn't confirmed (sign-out and tab-close guard). */
+/**
+ * Some page (open, or closed with changes still on their way) holds changes the server hasn't
+ * confirmed and still could: the sign-out guard. Changes that can never be saved (access lost,
+ * view only, too large, signed out) don't count: staying wouldn't save them, and the page says so.
+ */
 export function hasUnsavedChanges(): boolean {
-  for (const s of live) if (s.getSnapshot().pending > 0) return true;
+  for (const s of live) if (s.holdsSaveableChanges()) return true;
   return false;
 }
 
@@ -106,6 +115,8 @@ export class CollabSession {
   /** One refusal arrives up to three times (auth answer, CLOSE message, socket close). */
   private refusalCounted = false;
   private connectingSince: number | undefined;
+  private released = false;
+  private destroyed = false;
   private online = typeof navigator === 'undefined' ? true : navigator.onLine;
 
   constructor(opts: CollabSessionOptions) {
@@ -157,6 +168,20 @@ export class CollabSession {
     // A provider given its own socket doesn't attach by itself.
     this.provider.attach();
     this.provider.setAwarenessField('user', { id: opts.userId, color: opts.color });
+    // Defence in depth behind the server's filter: a peer cursor the editor can't decode would
+    // break its cursor plugin and, with it, remote changes (see @syncspace/shared presence.ts).
+    // Registered before the editor's own listener, so it sees the state already cleaned.
+    const awareness = this.provider.awareness;
+    if (awareness) {
+      const clean = ({ added, updated }: { added: number[]; updated: number[] }) => {
+        for (const id of [...added, ...updated]) {
+          const state = awareness.getStates().get(id);
+          if (state && 'cursor' in state && !isCaretCursor(state.cursor)) state.cursor = null;
+        }
+      };
+      awareness.on('change', clean);
+      this.cleanups.push(() => awareness.off('change', clean));
+    }
     this.tracker = new AckTracker(this.doc, this.provider, () => this.update());
     this.snapshot = this.compute();
     live.add(this);
@@ -181,7 +206,7 @@ export class CollabSession {
       }, 1000);
       // Closing the tab with unconfirmed changes loses them: let the browser ask first.
       const beforeUnload = (e: BeforeUnloadEvent) => {
-        if (this.tracker.count > 0 && !this.closed) {
+        if (this.holdsSaveableChanges()) {
           e.preventDefault();
           e.returnValue = '';
         }
@@ -210,7 +235,31 @@ export class CollabSession {
 
   getSnapshot = (): CollabSnapshot => this.snapshot;
 
+  /** Unconfirmed changes that may still be saved if this session keeps going. */
+  holdsSaveableChanges(): boolean {
+    return this.snapshot.pending > 0 && canStillSave(this.snapshot.status);
+  }
+
+  /**
+   * The page is going away (in-app navigation). With changes still on their way, the connection
+   * stays up in the background, without presence, until the server confirms them, they become
+   * unsaveable, or the tab closes (the leave-page warning and the sign-out guard still apply).
+   * Otherwise it is destroyed at once. Destroying it with changes pending would drop them
+   * silently: client-side navigation fires no `beforeunload`.
+   */
+  release(): void {
+    if (this.released) return;
+    this.released = true;
+    if (!this.holdsSaveableChanges()) return this.destroy();
+    this.provider.awareness?.setLocalState(null);
+    this.subscribe(() => {
+      if (!this.holdsSaveableChanges()) queueMicrotask(() => this.destroy());
+    });
+  }
+
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
     live.delete(this);
     for (const c of this.cleanups) c();
     this.tracker.destroy();
@@ -306,6 +355,7 @@ export class CollabSession {
       closed: this.closed,
       signedOut: this.signedOut,
       tooLarge: this.tooLarge,
+      readOnly: this.loaded && this.readOnly,
     });
     return {
       status,
@@ -314,6 +364,7 @@ export class CollabSession {
       readOnly: this.readOnly || !this.loaded || this.stopped,
       loaded: this.loaded,
       closed: this.closed,
+      why: status !== 'cannot-save' ? undefined : this.tooLarge ? 'too-large' : 'read-only',
     };
   }
 

@@ -229,9 +229,10 @@ Later (Phase 5 and later): indexing and revision endpoints between collab and ba
 - **Content:** the web editor (Phase 4 M6) keeps the page body in the Y.XmlFragment `default`, in the schema of `@syncspace/shared/editor` (`documentExtensions()`). Other fields are ignored by the editor.
 - **Presence (awareness, M6):** every connection, read-only ones included, may publish awareness. The server rewrites each entry before relaying it:
   - `user` becomes `{id, color?}`: `id` is always the connection's verified user id (whatever the client sent); `color` is kept only if it is `#rrggbb`;
-  - `cursor` is kept only as exactly `{anchor, head}` (Yjs relative positions) and at most 1 KB, otherwise dropped;
+  - `cursor` is kept only if it is `null` or exactly `{anchor, head}`, each a Yjs relative position in JSON form (`{type?, tname?, item?, assoc?}`; `type`/`item` null or exactly `{client, clock}` as non-negative integers; `tname` a string of at most 64 characters; `assoc` an integer), at most 1 KB in all; otherwise it is dropped (`isCaretCursor` in `@syncspace/shared`). Receiving editors decode cursors without guarding, so a malformed one would break them;
   - every other field is dropped;
-  - a connection may only set or remove the awareness client ids it introduced first; entries for another open connection's client ids are discarded.
+  - a connection may only set or remove the awareness client ids it introduced first; entries for another open connection's client ids are discarded;
+  - a connection may introduce at most 4 awareness client ids per page (`MAX_CLIENTS_PER_CONNECTION`); further ones are dropped.
 
   Names and avatars are not part of awareness: clients look the user id up in the workspace member list.
 

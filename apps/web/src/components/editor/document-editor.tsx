@@ -65,7 +65,8 @@ export default function DocumentEditor({
     });
     setSession(s);
     return () => {
-      s.destroy();
+      // Not destroy(): changes still on their way keep the connection until they are confirmed.
+      s.release();
       setSession(null);
     };
     // A new session per page and user; `connection` is fixed for a test.
@@ -90,6 +91,7 @@ const NO_SNAPSHOT: CollabSnapshot = {
   readOnly: true,
   loaded: false,
   closed: undefined,
+  why: undefined,
 };
 
 function BoundEditor({
@@ -217,6 +219,8 @@ function BoundEditor({
         {closed === 'document-deleted'
           ? 'Someone deleted it for good.'
           : 'The owner or an admin changed who can open it. Its content is no longer shown or updated here.'}
+        {snap.pending > 0 &&
+          ` ${snap.pending} change${snap.pending === 1 ? '' : 's'} you made couldn't be saved.`}
       </EmptyState>
     );
   }
@@ -230,7 +234,12 @@ function BoundEditor({
           <div className="flex-1" />
         )}
         <PresenceBar people={people} nameOf={nameOf} meId={userId} />
-        <SaveIndicator status={snap.status} pending={snap.pending} closed={snap.closed} />
+        <SaveIndicator
+          status={snap.status}
+          pending={snap.pending}
+          closed={snap.closed}
+          why={snap.why}
+        />
       </div>
 
       {snap.loaded && snap.readOnly && snap.status !== 'signed-out' && (

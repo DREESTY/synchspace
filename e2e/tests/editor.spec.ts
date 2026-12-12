@@ -299,6 +299,48 @@ test('losing the connection keeps changes until the server confirms them, and se
   await expect(body(page)).toHaveText('Before. During. Offline.');
 });
 
+test('changes waiting for a lost connection survive moving to another page, and are saved on reconnect', async ({
+  page,
+  newPerson,
+}) => {
+  const owner = await newPerson('Olivia Owner');
+  const ws = await createWorkspace(owner.api);
+  const doc = await ok<Doc>(await owner.api.post(docs(ws.id), { title: 'Draft' }), 201);
+  await ok<Doc>(await owner.api.post(docs(ws.id), { title: 'Elsewhere' }), 201);
+
+  let cut = false;
+  const live = new Set<WebSocketRoute>();
+  await page.routeWebSocket(/ws:\/\/localhost:1234/, (ws) => {
+    if (cut) return void ws.close();
+    live.add(ws);
+    ws.connectToServer();
+  });
+  await browserSignIn(page, owner.email, `/w/${ws.slug}/d/${doc.id}`);
+  await expect(status(page)).toHaveAttribute('data-status', 'saved');
+
+  cut = true;
+  for (const r of live) await r.close();
+  live.clear();
+  // The collab connection is down (the page itself still loads: HTTP is fine).
+  await expect(status(page)).toHaveAttribute('data-status', 'reconnecting');
+  await body(page).click();
+  await page.keyboard.type('Written on the train.');
+
+  // In-app navigation: no beforeunload, the editor unmounts. The changes must not go with it.
+  await page
+    .getByRole('tree', { name: 'Pages' })
+    .getByRole('treeitem', { name: 'Elsewhere' })
+    .getByRole('link')
+    .click();
+  await expect(page.getByRole('textbox', { name: 'Page title' })).toHaveValue('Elsewhere');
+  const o0 = await raw(owner.api, ws.id, doc.id);
+  expect(o0.paragraphs()).toEqual([]); // not saved yet: nothing reached the server
+
+  cut = false; // the earlier page's connection retries in the background and gets through
+  const o = await raw(owner.api, ws.id, doc.id);
+  await expect.poll(() => o.paragraphs(), { timeout: 40_000 }).toEqual(['Written on the train.']);
+});
+
 test('the collaboration server restarting mid-session loses nothing', async ({
   page,
   newPerson,

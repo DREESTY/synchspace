@@ -449,7 +449,7 @@ What it guarantees, and what it costs:
 
 **Redis down.** Editing and acknowledgements continue, since they need only Postgres, under the write lease above. The subscriber reconnects by itself and re-checks every connection when it does. Shutdown does not wait on a half-open Redis connection (QUIT is given 1 s).
 
-**Presence (M6).** Awareness is rewritten by the server (`extensions/presence.ts`) before it is relayed: `user.id` is stamped with the connection's verified user, the colour must be `#rrggbb`, the cursor must be exactly `{anchor, head}` and small, and anything else is dropped. A connection can neither overwrite nor remove another open connection's awareness entries. Clients show names from the member list, never from awareness, so one member cannot appear as another.
+**Presence (M6).** Awareness is rewritten by the server (`extensions/presence.ts`) before it is relayed: `user.id` is stamped with the connection's verified user, the colour must be `#rrggbb`, the cursor must be exactly `{anchor, head}` of well-formed Yjs relative positions (`isCaretCursor`, shared with the web client, which also nulls any cursor that fails it before the editor sees it), and anything else is dropped. A connection can neither overwrite nor remove another open connection's awareness entries, and may introduce at most 4 client ids per page. Clients show names from the member list, never from awareness, so one member cannot appear as another.
 
 **Not yet (later milestones).** There is one instance with no cross-instance fan-out (Phase 11). Revision snapshots come in Phase 5.
 

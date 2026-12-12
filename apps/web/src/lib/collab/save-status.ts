@@ -10,7 +10,8 @@ export type SaveStatus =
   | 'saved' // connected; every local change acknowledged as committed
   | 'offline' // the browser reports no network
   | 'reconnecting' // was connected, the connection dropped; retrying
-  | 'error' // changes can't be saved right now (stalled, or refused as too large)
+  | 'error' // connected, but changes have waited too long; still retrying
+  | 'cannot-save' // some changes here will never be saved (too large, or view-only now)
   | 'lost-access' // the server closed the page for us (access revoked, deleted)
   | 'signed-out'; // the session ended; the server won't take changes until sign-in
 
@@ -35,12 +36,24 @@ export interface StatusInput {
   signedOut: boolean;
   /** A change was refused as too large: retrying would refuse it again. */
   tooLarge: boolean;
+  /** The server treats the loaded connection as read-only (VIEW, COMMENT, or downgraded). */
+  readOnly: boolean;
+}
+
+/** Why changes can't be saved, when the status is `cannot-save`. */
+export type CannotSaveReason = 'too-large' | 'read-only';
+
+/** Statuses in which unsaved changes may still reach the server (keep the tab open). */
+export function canStillSave(status: SaveStatus): boolean {
+  return ['connecting', 'saving', 'offline', 'reconnecting', 'error'].includes(status);
 }
 
 export function deriveStatus(i: StatusInput): SaveStatus {
   if (i.closed) return 'lost-access';
   if (i.signedOut) return 'signed-out';
-  if (i.tooLarge) return 'error';
+  if (i.tooLarge) return 'cannot-save';
+  // Writes of a read-only connection are dropped: waiting changes will not be saved.
+  if (i.readOnly && i.pending > 0) return 'cannot-save';
   if (!i.online) return 'offline';
   if (!i.connected) return i.everConnected ? 'reconnecting' : 'connecting';
   if (i.pending > 0) return i.stalled ? 'error' : 'saving';
@@ -52,6 +65,7 @@ export function describeStatus(
   status: SaveStatus,
   pending: number,
   closed?: TerminalCloseReason,
+  why?: CannotSaveReason,
 ): { label: string; detail: string } {
   const changes = `${pending} change${pending === 1 ? '' : 's'}`;
   switch (status) {
@@ -82,6 +96,14 @@ export function describeStatus(
           ? `${changes} not saved yet. Still retrying; keep this tab open.`
           : 'Something went wrong while saving.',
       };
+    case 'cannot-save': {
+      const lost = pending
+        ? `${changes} couldn't be saved and won't be. Copy anything you need before leaving this page.`
+        : 'Changes here are not saved.';
+      return why === 'too-large'
+        ? { label: 'Not saved', detail: `The page is over its size limit. ${lost}` }
+        : { label: 'Not saved', detail: `Your access changed to view only. ${lost}` };
+    }
     case 'lost-access':
       return closed === 'document-deleted'
         ? { label: 'Page deleted', detail: 'This page was deleted.' }

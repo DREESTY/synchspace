@@ -3,10 +3,14 @@ import type {
   Extension,
   onDisconnectPayload,
 } from '@hocuspocus/server';
+import { isCaretCursor, isPresenceColor } from '@syncspace/shared';
 import { sessionOf, type RoomSession } from './access-control.js';
 
-/** Fields a client may publish in its presence state; everything else is dropped. */
-const COLOR = /^#[0-9a-f]{6}$/i;
+/**
+ * Yjs client ids one connection may hold in a room. A tab uses one; a few allow for a document
+ * re-created in the same connection. More would let one person flood everyone with carets.
+ */
+export const MAX_CLIENTS_PER_CONNECTION = 4;
 
 /**
  * Presence (Yjs awareness) that other people can trust.
@@ -37,6 +41,10 @@ export class Presence implements Extension {
         data.states.delete(clientId);
         continue;
       }
+      if (owner !== s && this.held(room, s) >= MAX_CLIENTS_PER_CONNECTION) {
+        data.states.delete(clientId);
+        continue;
+      }
       room.set(clientId, s);
       data.states.set(clientId, stamp(s, state));
     }
@@ -55,6 +63,12 @@ export class Presence implements Extension {
     if (room.size === 0) this.owners.delete(data.documentName);
   }
 
+  private held(room: Map<number, RoomSession>, s: RoomSession): number {
+    let n = 0;
+    for (const owner of room.values()) if (owner === s) n++;
+    return n;
+  }
+
   private room(name: string): Map<number, RoomSession> {
     let room = this.owners.get(name);
     if (!room) {
@@ -67,24 +81,9 @@ export class Presence implements Extension {
 
 function stamp(s: RoomSession, state: Record<string, unknown>): Record<string, unknown> {
   const claimed = state.user as { color?: unknown } | undefined;
-  const color =
-    typeof claimed?.color === 'string' && COLOR.test(claimed.color) ? claimed.color : undefined;
+  const color = isPresenceColor(claimed?.color) ? claimed.color : undefined;
   return {
     user: { id: s.userId, ...(color ? { color } : {}) },
-    ...(isCursor(state.cursor) ? { cursor: state.cursor } : {}),
+    ...(isCaretCursor(state.cursor) ? { cursor: state.cursor } : {}),
   };
-}
-
-/** The Collaboration Caret extension's cursor: two relative positions (plain JSON) or null. */
-function isCursor(value: unknown): boolean {
-  if (value === null) return true;
-  if (typeof value !== 'object' || value === undefined) return false;
-  const c = value as Record<string, unknown>;
-  const keys = Object.keys(c);
-  return (
-    keys.length === 2 &&
-    keys.includes('anchor') &&
-    keys.includes('head') &&
-    JSON.stringify(c).length <= 1024
-  );
 }

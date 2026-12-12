@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { MAX_CLIENTS_PER_CONNECTION } from '../../src/extensions/presence.js';
 import { sleep, TestClient } from '../support/client.js';
 import { admin, fixture, newId, type Fixture } from '../support/db.js';
 import { FakeBackend } from '../support/fake-backend.js';
@@ -138,5 +139,49 @@ describe('presence', () => {
     );
     await viewer.disconnect();
     await editor.waitPresence((p) => p.get(viewer.doc.clientID) === null, 'viewer removal');
+  });
+
+  it('drops cursors other editors could not decode, and keeps a real one', async () => {
+    const f = await fixture();
+    const s = await start();
+    const a = await join(s, f, newId(), 'VIEW'); // any reader can publish presence
+    const b = await join(s, f, newId());
+    const bad = [
+      { anchor: null, head: null },
+      { anchor: { type: { client: 'x', clock: 'y' } }, head: {} },
+      { anchor: { item: { client: 1, clock: -1 } }, head: {} },
+      { anchor: {}, head: {}, extra: 1 },
+    ];
+    let clock = 1;
+    for (const c of bad) {
+      a.sendPresence([{ clock: clock++, state: { user: {}, cursor: c } }]);
+      await b.waitPresence((p) => p.has(a.doc.clientID), 'alice presence');
+      await sleep(50);
+      expect(b.presence.get(a.doc.clientID)).not.toHaveProperty('cursor');
+    }
+    const real = {
+      anchor: { item: { client: 7, clock: 3 }, assoc: 0 },
+      head: { tname: 'default' },
+    };
+    a.sendPresence([{ clock: clock++, state: { user: {}, cursor: real } }]);
+    await b.waitPresence(
+      (p) => (p.get(a.doc.clientID) as { cursor?: unknown } | null)?.cursor !== undefined,
+      'real cursor',
+    );
+    expect((b.presence.get(a.doc.clientID) as { cursor: unknown }).cursor).toEqual(real);
+  });
+
+  it('caps how many presences one connection can show', async () => {
+    const f = await fixture();
+    const s = await start();
+    const m = await join(s, f, newId());
+    const watcher = await join(s, f, newId(), 'VIEW');
+    const ids = Array.from({ length: MAX_CLIENTS_PER_CONNECTION + 6 }, (_, i) => 900_000 + i);
+    m.sendPresence(
+      ids.map((clientId) => ({ clientId, clock: 1, state: { user: {}, cursor: null } })),
+    );
+    await watcher.waitPresence((p) => p.has(ids[0]!), 'first flood presence');
+    await sleep(100);
+    expect(ids.filter((id) => watcher.presence.has(id))).toHaveLength(MAX_CLIENTS_PER_CONNECTION);
   });
 });

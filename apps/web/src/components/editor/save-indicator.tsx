@@ -3,6 +3,7 @@
 import { AlertTriangle, Check, CloudOff, Loader2, Lock, LogOut, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import {
+  type CannotSaveReason,
   describeStatus,
   type SaveStatus,
   type TerminalCloseReason,
@@ -15,6 +16,7 @@ const ICON: Record<SaveStatus, typeof Check> = {
   offline: CloudOff,
   reconnecting: RefreshCw,
   error: AlertTriangle,
+  'cannot-save': AlertTriangle,
   'lost-access': Lock,
   'signed-out': LogOut,
 };
@@ -26,6 +28,7 @@ const TONE: Record<SaveStatus, string> = {
   offline: 'text-warning',
   reconnecting: 'text-warning',
   error: 'text-danger',
+  'cannot-save': 'text-danger',
   'lost-access': 'text-danger',
   'signed-out': 'text-danger',
 };
@@ -38,12 +41,14 @@ export function SaveIndicator({
   status,
   pending,
   closed,
+  why,
 }: {
   status: SaveStatus;
   pending: number;
   closed?: TerminalCloseReason | undefined;
+  why?: CannotSaveReason | undefined;
 }) {
-  const { label, detail } = describeStatus(status, pending, closed);
+  const { label, detail } = describeStatus(status, pending, closed, why);
   const Icon = ICON[status];
   const spinning = status === 'connecting' || status === 'saving' || status === 'reconnecting';
   return (

@@ -175,7 +175,7 @@ test('a private page is invisible to other members until it is shared with them'
 
   await page.reload();
   await expect(page.getByRole('heading', { level: 1, name: 'Salary review' })).toBeVisible();
-  await expect(page.getByText('Can view')).toBeVisible();
+  await expect(page.getByText('Can view', { exact: true })).toBeVisible();
   // View only: nothing to change it with.
   await page.locator('main').getByRole('button', { name: 'Actions for Salary review' }).click();
   await expect(page.getByRole('menuitem', { name: 'Rename' })).toHaveCount(0);

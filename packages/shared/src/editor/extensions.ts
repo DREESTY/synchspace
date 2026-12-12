@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import { Extension, type AnyExtension } from '@tiptap/core';
+import { CodeBlock } from '@tiptap/extension-code-block';
 import { Highlight } from '@tiptap/extension-highlight';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { TextAlign } from '@tiptap/extension-text-align';
@@ -115,6 +116,37 @@ export const SafeHighlight = Highlight.extend({
   },
 }).configure({ multicolor: true });
 
+/** A code block language: one short identifier (`ts`, `c++`, `objective-c`), nothing else. */
+const LANGUAGE = /^[a-z0-9][a-z0-9+#._-]{0,31}$/i;
+
+/**
+ * Code block whose language is checked when parsed and when rendered. It becomes the class
+ * `language-…`; unchecked, a value with spaces (written into the Yjs document by a modified
+ * client) would add any of the app's own CSS classes to other people's page.
+ */
+export const SafeCodeBlock = CodeBlock.extend({
+  addAttributes() {
+    return {
+      language: {
+        default: null,
+        parseHTML: (element: HTMLElement) => {
+          const cls = Array.from(element.firstElementChild?.classList ?? []).find((c) =>
+            c.startsWith('language-'),
+          );
+          const lang = cls?.slice('language-'.length);
+          return lang && LANGUAGE.test(lang) ? lang : null;
+        },
+        rendered: false,
+      },
+    };
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const lang = node.attrs.language as unknown;
+    const valid = typeof lang === 'string' && LANGUAGE.test(lang);
+    return ['pre', HTMLAttributes, ['code', { class: valid ? `language-${lang}` : null }, 0]];
+  },
+});
+
 /**
  * The extension list. Undo/redo is left out: with collaboration, history comes from Yjs's own undo
  * manager (only your own changes are undone), which the Collaboration extension provides.
@@ -125,11 +157,13 @@ export function documentExtensions(): AnyExtension[] {
       heading: { levels: [...HEADING_LEVELS] },
       undoRedo: false,
       link: false,
+      codeBlock: false, // SafeCodeBlock below
       // The Collaboration extension owns the document; the trailing empty paragraph would be a
       // write every client makes on open (and a conflict source).
       trailingNode: false,
     }),
     SafeLink,
+    SafeCodeBlock,
     TaskList,
     TaskItem.configure({ nested: true }),
     TextStyle,
