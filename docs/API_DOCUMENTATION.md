@@ -282,7 +282,7 @@ Revocation events on Redis `collab:revocations` (JSON, published after commit):
 | `USER` | `{userId}` | new in M4: password changed or reset |
 | `HEARTBEAT` | `{instance, failures}` | every second (`syncspace.collab.heartbeat-interval`, `COLLAB_HEARTBEAT_INTERVAL`); `failures` counts events this backend instance could not publish. Liveness, not a revocation (ARCHITECTURE §4a, write lease) |
 
-Later (Phase 5 and later): indexing and revision endpoints between collab and backend.
+Later: revision endpoints between collab and backend (Phase 7) and indexing (Phase 9); see ARCHITECTURE §11.
 
 ## Collaboration WebSocket protocol (implemented in Phase 4 M4)
 

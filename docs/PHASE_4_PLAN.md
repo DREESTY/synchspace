@@ -5,6 +5,11 @@ safeguards below). Implementation proceeds milestone by milestone on `phase-4-do
 milestone is reported and approved before the next starts. Nothing is merged into `main` without
 the owner's approval._
 
+_**Completed:** all milestones M1–M9 merged into `main` on 2026-12-13 through PR #5 (merge commit
+`b3d0979`), with every CI check green and the owner's approval. What Phase 5 still covers after
+decision A is in ARCHITECTURE.md §11, "Phase 5 scope"; open follow-ups are in PROGRESS.md,
+"Follow-ups and deferred work"._
+
 ---
 
 ## 1. Where the project stands
@@ -584,6 +589,7 @@ Order follows dependency and value: schema → API → permissions → collabora
   - accessibility: the workspace switcher's and account menu's names didn't contain their visible text (WCAG 2.5.3), menus hid focusable content with `aria-hidden` (now non-modal), dialogs opened from state returned focus to `<body>` (now to the opener, or the menu's button), and the visibility radios dropped keyboard focus while saving;
   - on phones, the Pages index's "Recently opened" grid (and the template grids) grew wider than the screen with a long title.
 - **Not done:** the D12 CI action bumps and a Firefox project (D8) are left for a later change: neither can be verified without a CI run.
+- **Phase 4 gate (2026-12-13):** suites green locally (see PROGRESS.md) and in CI on PR #5; no critical or high finding open; merged with the owner's approval (`b3d0979`).
 
 ---
 

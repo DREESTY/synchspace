@@ -9,8 +9,8 @@ _Last updated: 2026-12-12 (Phase 4 M7 security and reliability review)_
 | 1 Foundation | ✅ Merged (PR #1), CI green |
 | 2 Authentication | ✅ Merged (PR #2), CI green |
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
-| 4 Documents | 🟡 M1–M9 complete and committed locally on `phase-4-documents` (plan: `docs/PHASE_4_PLAN.md`, approved 2026-12-11); awaiting owner review, push, CI and merge |
-| 5 Real-time collaboration | ⏳ Pending |
+| 4 Documents | ✅ Merged (PR #5, merge commit `b3d0979`, 2026-12-13), CI green; plan: `docs/PHASE_4_PLAN.md` (approved 2026-12-11) |
+| 5 Real-time collaboration | ⏳ Pending: scope narrowed by Phase 4 decision A (see "Phase 5 scope" in `docs/ARCHITECTURE.md` §11) |
 | 6 Offline-first | ⏳ Pending |
 | 7 History & comments | ⏳ Pending |
 | 8 Project management | ⏳ Pending |
@@ -27,7 +27,7 @@ _Last updated: 2026-12-12 (Phase 4 M7 security and reliability review)_
   - `X-Request-Id` trace id filter → logging MDC → response header; JSON (ECS) logs under the `prod` profile.
   - Flyway V1 baseline: `citext`, `pg_trgm`, `shedlock`. `ddl-auto=validate`. Flyway runs as `syncspace_migrator`, app as `syncspace_app` (DML only).
   - springdoc OpenAPI at `/v3/api-docs`, Swagger UI at `/swagger-ui`.
-- **Collab server** (Hocuspocus 4.10, TypeScript): Zod-validated env, pino logging, `GET /health` probing Postgres (as restricted `syncspace_collab` role) and Redis with timeouts; graceful shutdown. No auth or persistence yet (Phase 5).
+- **Collab server** (Hocuspocus 4.10, TypeScript): Zod-validated env, pino logging, `GET /health` probing Postgres (as restricted `syncspace_collab` role) and Redis with timeouts; graceful shutdown. No auth or persistence yet (Phase 5 at the time; built in Phase 4 under decision A).
 - **Web** (Next.js 15.5, React 19, Tailwind 4): status page showing web/backend/collab health; `/api/*` same-origin rewrite proxy to the backend.
 - **Packages:** `@syncspace/shared` (health schemas), `@syncspace/api-types` (generated from the live OpenAPI spec).
 - **Infra:** `infra/docker-compose.yml` (postgres:16-alpine on 5433, redis:7-alpine on 6379, healthchecks, volumes); init script creating the three DB roles from DATABASE.md with default privileges.
@@ -178,7 +178,7 @@ Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no s
 | M6 Audit history API (filters, keyset paging both directions, V6 indexes), before/after values, metadata redaction, refused-attempt auditing, security hardening (body size cap, prod API docs off, SQL hygiene) | ✅ | `mvnw verify` 256/256 (2026-12-10; 42 new); JS lint, format, typecheck, 74 tests and builds pass; V6 applied to the local DB (170 audit rows kept) |
 | M7 Workspace frontend: shell (sidebar, switcher, breadcrumbs, notifications, theme, mobile drawer), dashboard, creation with image upload, members, invitations, invite acceptance, settings (general, members and invitation policy, security and ownership transfer, danger zone), deleted workspaces, audit history | ✅ | JS tests 147/147 (web 133: 60 existing + 73 new in 12 files; shared 10; collab 4), stable over 2 consecutive runs; format, lint, typecheck and builds pass; backend `mvnw test` 256/256 (no backend changes); every flow exercised in a browser against the real backend with four test accounts (2026-12-10) |
 | M8 Full-stack integration + Playwright: reusable fixtures, 25 new browser scenarios (workspaces, invitations, members and roles, audit, access and errors, session expiry, responsive, refresh resilience), refresh-token retry window (V7), CI failure artifacts | ✅ | Playwright 32/32 against the real stack (Postgres, Redis, Mailpit, MinIO, backend jar, `next start`); backend `mvnw verify` 264/264 (8 new in `RefreshRetryIntegrationTest`); JS 149/149 (web 135); format, lint, typecheck and builds pass (2026-12-10) |
-| M9 CI, docs, final QA | ⏳ | |
+| M9 Review follow-ups: V7 upgrade coverage (`MigrationUpgradeIntegrationTest`), production-only security settings listed in `.env.example` | ✅ | Commit `f590528`, merged with Phase 3 in PR #3 (`fde7f22`), CI green on PR #3; test counts for this commit were not recorded here |
 
 M1 details:
 - **Database invariants** (`WorkspaceSchemaIntegrationTest`, 14 tests, raw SQL as the app role so no service code masks a gap):
@@ -391,7 +391,9 @@ M8 details:
 - Responsive checks cover layout and navigation, not visual regression.
 - Hash-only `/invite` link changes (`#token=A` → `#token=B` without a reload) keep the first token. A new link opened from an email is a fresh load, so this does not affect users.
 
-## Phase 4 — Documents (complete locally; awaiting review, push and CI)
+## Phase 4 — Documents (merged, PR #5)
+Merged into `main` on 2026-12-13 as merge commit `b3d0979` (PR #5, 15 commits from `a1e7b51` to `7e03d8c`); all GitHub Actions checks passed on the PR. After the merge, local `main` passed format, lint, typecheck, JS unit tests (468/468) and a backend compile; its tree is identical to the branch on which the full regression below passed.
+
 Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 - **A.** Document content is Yjs, persisted by the collab server, from the start.
 - **B.** One nested page tree, with no folders table.
@@ -861,6 +863,59 @@ Owner decisions: **C1** correct the docs, no `Idempotency-Key` header; **C5** `D
 5. Next.js `output: 'standalone'` needs symlink rights on Windows, so it's opt-in (`NEXT_OUTPUT_STANDALONE=true`) for the Phase 11 image build.
 6. ~~`/actuator/prometheus` is unauthenticated~~ — resolved in Phase 2 M2 (requires authentication).
 
+## Follow-ups and deferred work (after Phase 4)
+Nothing here is resolved; each item stays until a change fixes it or the owner closes it. Sources: the review sections above and `docs/PHASE_4_PLAN.md`.
+
+**Security follow-up (separate change, not part of Phase 4):**
+1. **Workspace avatar storage swap (Phase 3).** The avatar upload is validated, but the presigned object can be overwritten afterwards, the weakness M7 fixed for attachments. Apply the same fix (copy the validated bytes to a key the client never had). Accepted Phase 3 risk, unchanged: a presigned avatar URL works for whoever holds it for 10 minutes.
+
+**Open Phase 4 limitations, by severity:**
+- **Medium (M6):** if the backend takes longer than 15 s to authorize a collab connection, the session drops and retries every ~16 s instead of waiting. Bounded, no leak.
+- **Low (M6):**
+  - after revocation, page content stays in memory until the page unmounts (hidden at once);
+  - ordered-list `start` and task `checked` are not range-checked (plain values, no injection);
+  - the read-only notice wording uses the REST access level;
+  - names in presence come from the first 100 members.
+- **Low (M7):**
+  - images are served as uploaded: EXIF (including GPS) is kept, with no stripping or re-encoding;
+  - PDF contents are not inspected; PDFs open only on the storage origin, never embedded;
+  - development MinIO answers CORS for any origin (production buckets are provisioned restricted);
+  - UUIDv7 object keys reveal their creation time;
+  - an image node pointing at a PDF shows as unavailable;
+  - no malware scanning, no thumbnails.
+- **Low (M8 review):**
+  - an update referring to content the server doesn't have is refused and the connection closed (`unknown-parent`);
+  - copied files have a 1-hour grace period in the deletion queue;
+  - a source file deleted while a duplicate is being made fails that request (retrying works);
+  - an editor can remove a required attribute, which drops that block;
+  - huge deleted ranges or GC lengths are bounded only by the update size limit.
+- **Not done (M8):**
+  - pre-M8 pages that break the rules are backed up, not repaired;
+  - the validator checks what each update adds, not content expressions on the merged result;
+  - a page whose source became unreadable starts empty without saying why;
+  - sub-pages are not copied;
+  - built-in templates are not localised.
+- **Known limitation (M6, until Phase 6):** changes the server hasn't confirmed live only in the tab's memory; closing or reloading the tab, or a crash, loses them.
+- **Residual (M4):** writes applied between the backend's revocation COMMIT and the Redis event's delivery (milliseconds; bounded by the write lease when the channel is untrusted).
+
+**CI, test coverage and tooling:**
+- **D12:** GitHub Actions targeting Node 20, and `actions/setup-java@v4`, are deprecated. Not bumped in Phase 4: it needs a CI run to verify.
+- **D8:** e2e runs in Chromium only, with one worker; no Firefox or WebKit project.
+- Responsive checks cover layout, not visual regression.
+- The 30-day purges and the invitation sweeper are verified in backend tests; e2e ages rows instead of waiting.
+- Performance figures are smoke tests on one machine, not benchmarks. Load testing is planned (Phase 5 for collaboration, Phase 10 for the whole system; see ARCHITECTURE §11).
+
+**Deferred by plan (not defects):**
+- multi-instance collab fan-out: Phase 5. Per-instance heartbeats for several *backend* instances: Phase 11;
+- IndexedDB, service worker, outbox: Phase 6;
+- revisions, comments, public share links, and a `GUEST` role revisited with share links (D3): Phase 7;
+- full-text search: Phase 9;
+- import and export: not scheduled.
+
+**Open decisions:**
+- Spring Boot 3.5 (past open-source support) vs 4.x (D7): recommended as a dedicated upgrade before Phase 11.
+- Hosting budget (Phase 11).
+
 ## Architecture decisions
 See `docs/ARCHITECTURE.md` §9. Deviations from the original brief:
 - y-indexeddb (not Dexie) for Yjs document state; Dexie for metadata/outbox.
@@ -878,5 +933,6 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 M1–M9 are committed locally on `phase-4-documents` (not pushed), awaiting the owner's review before any GitHub operation (push, PR, CI, merge).
-- Separate security follow-up (Phase 3, not part of Phase 4): workspace avatar uploads can be swapped after validation, like M7's attachments were; apply the same fix.
+- Phase 4 is merged (PR #5). Phase 5 has not started; it needs a plan and the owner's approval first. Its scope as the approved decisions leave it, and what must be recovered first (Scenarios B, F and G), are in `docs/ARCHITECTURE.md` §11, "Phase 5 scope".
+- Before or alongside Phase 5: the workspace avatar security follow-up (below).
+- The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.
