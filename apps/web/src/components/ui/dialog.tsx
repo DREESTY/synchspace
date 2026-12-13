@@ -2,7 +2,7 @@
 
 import * as D from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 
 /**
@@ -29,6 +29,13 @@ export function Dialog({
   className?: string;
   busy?: boolean;
 }) {
+  // Our dialogs open from state, not from a Radix Trigger, and then Radix has nothing to give
+  // focus back to on close (it lands on <body>). Remember what had focus when the dialog opened
+  // (for a menu item, which closes with its menu: the menu's button) and return focus there.
+  const returnTo = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (open) returnTo.current = focusOrigin();
+  }, [open]);
   return (
     <D.Root open={open} onOpenChange={(o) => (busy && !o ? undefined : onOpenChange(o))}>
       <D.Portal>
@@ -39,6 +46,11 @@ export function Dialog({
             className,
           )}
           {...(description ? {} : { 'aria-describedby': undefined })}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            const target = returnTo.current;
+            if (target?.isConnected) target.focus();
+          }}
         >
           <div className="pr-8">
             <D.Title className="text-base font-semibold tracking-tight">{title}</D.Title>
@@ -65,4 +77,17 @@ export function Dialog({
       </D.Portal>
     </D.Root>
   );
+}
+
+/** The element to give focus back to: the focused one, or the button of the menu it is in. */
+function focusOrigin(): HTMLElement | null {
+  const el = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const menu = el?.closest<HTMLElement>('[role="menu"]');
+  if (menu?.id) {
+    const trigger = document.querySelector<HTMLElement>(
+      `[aria-controls="${menu.id.replace(/["\\]/g, '\\$&')}"]`,
+    );
+    if (trigger) return trigger;
+  }
+  return el && el !== document.body ? el : null;
 }

@@ -42,6 +42,8 @@ const TOKEN_LEAD_MS = 90_000;
 export const CONNECT_TIMEOUT_MS = 15_000;
 /** Consecutive authentication refusals before giving up as signed out. */
 const MAX_AUTH_FAILURES = 3;
+/** Wait before re-sending a token after a refusal, per failure so far (ms). */
+const REAUTH_DELAY_MS = 500;
 
 export interface CollabSnapshot {
   status: SaveStatus;
@@ -85,7 +87,9 @@ export function hasUnsavedChanges(): boolean {
  *
  * - **Authentication:** the access token goes in the auth message (never the URL); it is refreshed
  *   through `refreshSession()` (one refresh in flight, Web Locks across tabs) before it expires,
- *   when the server asks, and after `unauthenticated`/`token-expired`.
+ *   when the server asks, and after `unauthenticated`/`token-expired`: then the token is sent
+ *   again on the same socket (the server closes one page, not the socket), and a session that
+ *   cannot be refreshed stops as signed out.
  * - **Closing:** after `access-revoked`, `not-found` or `document-deleted` it stops for good (no
  *   silent reconnect); after `too-large` and `invalid-content` it stops too (resending would be refused again).
  *   Otherwise it reconnects with backoff, and at once when the browser comes back online.
@@ -117,6 +121,7 @@ export class CollabSession {
   private authFailures = 0;
   /** One refusal arrives up to three times (auth answer, CLOSE message, socket close). */
   private refusalCounted = false;
+  private reauthTimer: ReturnType<typeof setTimeout> | undefined;
   private connectingSince: number | undefined;
   private released = false;
   private destroyed = false;
@@ -271,6 +276,7 @@ export class CollabSession {
     if (this.destroyed) return;
     this.destroyed = true;
     live.delete(this);
+    clearTimeout(this.reauthTimer);
     for (const c of this.cleanups) c();
     this.tracker.destroy();
     this.provider.destroy();
@@ -321,6 +327,7 @@ export class CollabSession {
         this.refusalCounted = true;
         this.authFailures++;
         if (this.authFailures > MAX_AUTH_FAILURES) this.stop({ signedOut: true });
+        else this.scheduleReauthentication();
       }
     } else if (reason === 'too-large') {
       this.stop({ tooLarge: true });
@@ -346,6 +353,23 @@ export class CollabSession {
     }
   }
 
+  /**
+   * The server ends one page's connection with a message on the shared socket (or refuses its
+   * handshake), and the socket itself stays open: nothing would reconnect, so the page would wait
+   * forever. Re-send a fresh token on the same socket instead; `token()` refreshes first, and a
+   * session that can no longer be refreshed (signed out elsewhere, password changed) stops as
+   * signed out. A dropped socket needs nothing here: its reconnect sends the token anyway.
+   */
+  private scheduleReauthentication(): void {
+    clearTimeout(this.reauthTimer);
+    this.reauthTimer = setTimeout(() => {
+      this.reauthTimer = undefined;
+      if (this.stopped || this.destroyed || this.socket.status !== 'connected') return;
+      this.refusalCounted = false; // a new attempt: its refusal counts again
+      void this.provider.sendToken();
+    }, REAUTH_DELAY_MS * this.authFailures);
+  }
+
   private stop(why: {
     closed?: TerminalCloseReason;
     signedOut?: boolean;
@@ -357,6 +381,7 @@ export class CollabSession {
     if (why.tooLarge) this.tooLarge = true;
     if (why.invalidContent) this.invalidContent = true;
     this.stopped = true;
+    clearTimeout(this.reauthTimer);
     this.connected = false;
     this.socket.disconnect();
     this.update();

@@ -1,8 +1,16 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import type { Browser, Page, WebSocketRoute } from '@playwright/test';
-import { TestClient } from '../../apps/collab/test/support/client';
-import { type Api, addMember, browserSignIn, createWorkspace, ok } from '../support/api';
+import type { WebSocketRoute } from '@playwright/test';
+import { addMember, browserSignIn, createWorkspace, ok } from '../support/api';
+import {
+  body,
+  type Doc,
+  docs,
+  grantAccess,
+  openPage,
+  rawClients,
+  status,
+} from '../support/documents';
 import { expect, test } from '../support/fixtures';
 
 /**
@@ -12,45 +20,8 @@ import { expect, test } from '../support/fixtures';
  * server's side matters (writes it must refuse, what it stored) a raw protocol client checks it.
  */
 
-const COLLAB_WS = 'ws://localhost:1234';
-const room = (ws: string, doc: string) => `ws:${ws}:doc:${doc}`;
-const docs = (ws: string) => `/api/v1/workspaces/${ws}/documents`;
-
-interface Doc {
-  id: string;
-  version: number;
-}
-
-let clients: TestClient[] = [];
-test.afterEach(async () => {
-  for (const c of clients) await c.disconnect().catch(() => {});
-  clients = [];
-});
-
-async function raw(api: Api, ws: string, doc: string, url = COLLAB_WS): Promise<TestClient> {
-  const c = await TestClient.open(url, room(ws, doc), api.token);
-  clients.push(c);
-  return c;
-}
-
-async function share(owner: Api, ws: string, doc: string, userId: string, access: string) {
-  await ok(
-    await owner.request.put(`${docs(ws)}/${doc}/access/${userId}`, {
-      headers: { Authorization: `Bearer ${owner.token}` },
-      data: { access },
-    }),
-  );
-}
-
-const body = (page: Page) => page.getByRole('textbox', { name: 'Page content' });
-const status = (page: Page) => page.locator('[role="status"][data-status]');
-
-async function openPage(browser: Browser, email: string, url: string): Promise<Page> {
-  const ctx = await browser.newContext();
-  const page = await ctx.newPage();
-  await browserSignIn(page, email, url);
-  return page;
-}
+const raw = rawClients((fn) => test.afterEach(fn));
+const share = grantAccess;
 
 test('write and format a page; it is saved, and still there after a reload', async ({
   page,

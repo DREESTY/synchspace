@@ -87,7 +87,12 @@ export function WorkspaceSwitcher({ currentSlug }: { currentSlug?: string | unde
     >
       <P.Trigger
         className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted"
-        aria-label={current ? `Workspace: ${current.name}. Switch workspace` : 'Choose a workspace'}
+        // The name holds what the button shows, in order (WCAG 2.5.3 label in name).
+        aria-label={
+          current
+            ? `Workspace: ${current.name}, ${ROLE_LABEL[current.role]}. Switch workspace`
+            : `SyncSpace, ${isError ? "Couldn't load workspaces" : 'Choose a workspace'}`
+        }
       >
         {current ? (
           <WorkspaceAvatar
@@ -100,16 +105,14 @@ export function WorkspaceSwitcher({ currentSlug }: { currentSlug?: string | unde
           />
         ) : (
           <span
-            className="flex size-7 items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground"
+            className="flex size-7 items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground before:content-['S']"
             aria-hidden="true"
-          >
-            S
-          </span>
+          />
         )}
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold">
             {current?.name ?? 'SyncSpace'}
-          </span>
+          </span>{' '}
           <span className="block truncate text-xs text-muted-foreground">
             {current
               ? ROLE_LABEL[current.role]

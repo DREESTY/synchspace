@@ -9,7 +9,7 @@ _Last updated: 2026-12-12 (Phase 4 M7 security and reliability review)_
 | 1 Foundation | ✅ Merged (PR #1), CI green |
 | 2 Authentication | ✅ Merged (PR #2), CI green |
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
-| 4 Documents | 🟡 In progress on `phase-4-documents` (plan: `docs/PHASE_4_PLAN.md`, approved 2026-12-11) |
+| 4 Documents | 🟡 M1–M9 complete and committed locally on `phase-4-documents` (plan: `docs/PHASE_4_PLAN.md`, approved 2026-12-11); awaiting owner review, push, CI and merge |
 | 5 Real-time collaboration | ⏳ Pending |
 | 6 Offline-first | ⏳ Pending |
 | 7 History & comments | ⏳ Pending |
@@ -391,7 +391,7 @@ M8 details:
 - Responsive checks cover layout and navigation, not visual regression.
 - Hash-only `/invite` link changes (`#token=A` → `#token=B` without a reload) keep the first token. A new link opened from an email is a fresh load, so this does not affect users.
 
-## Phase 4 — Documents (in progress)
+## Phase 4 — Documents (complete locally; awaiting review, push and CI)
 Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 - **A.** Document content is Yjs, persisted by the collab server, from the start.
 - **B.** One nested page tree, with no folders table.
@@ -409,6 +409,8 @@ Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
 | M5 Document tree, trash and sharing UI: lazy sidebar tree (ARIA tree, keyboard, drag and drop + "Move to…"/Move up/down, optimistic moves with rollback), Pages index, page view with path breadcrumbs, trash, share dialog, admin private-pages list | ✅ | `mvnw verify` 374/374 (no backend change); JS 202/202 (shared 10, collab 18, web 174; 25 new web tests); collab integration 44/44; Playwright e2e 41/41 (6 new documents scenarios, real backend + collab); format/lint/typecheck exit 0, builds OK (2026-12-12); no migration |
 | M6 Collaborative editor: TipTap 3 on Yjs via `@hocuspocus/provider`, shared schema with link sanitising and palette colours, toolbar, selection toolbar and `/` menu, live carets and presence (server-stamped awareness), acknowledgement-based save status, read-only VIEW/COMMENT, lost-access state, inline title, unsaved-changes guards; security review fixes (presence validation and limits, `SafeCodeBlock`, pending changes kept across navigation, honest "Not saved" status) | ✅ | After the security review (commit `205b309`): `mvnw verify` 374/374 (no backend change); JS unit 292/292 (shared 58, collab 18, web 216; 90 new since M5); collab integration 51/51 (7 new); Playwright e2e 49/49 (8 new editor scenarios, real stack incl. a collab restart); format/lint/typecheck exit 0, builds OK (2026-12-12); no migration |
 | M7 Attachments: PNG/JPEG/WebP/PDF via presigned PUT + byte validation on confirm, V10 (`attachments`, `storage_deletions` queue via trigger), page-scoped access, 60 s download links, quota and limits, image and PDF nodes (insert after upload, Yjs-relative position), Files section, storage settings | ✅ | `mvnw verify` 423/423 (49 new); JS unit 329/329 (shared 62, collab 18, web 249; 37 new); collab integration 51/51; Playwright e2e 54/54 (5 new); format/lint/typecheck exit 0, builds OK (2026-12-12); migration V10 |
+| M8 Templates, duplication and server-side content rules: V11 content sources, built-in and workspace templates, duplicates with file copies, Yjs update validation against shared rules; security review fixes | ✅ | `mvnw clean verify` 442/442; JS unit 459/459; collab integration 67/67; Playwright e2e 58/58 (2026-12-13); migration V11 |
+| M9 Integration and QA: lifecycle, revocation, accessibility and responsive e2e; authorization matrix, idempotency, consistency and performance tests; audit `DOCUMENT` filter; fixes for stuck revoked editors, lost acknowledgements and accessibility | ✅ | see "M9 — integration, end-to-end and phase QA" below (2026-12-13); no migration |
 
 ### M1 — schema, domain model, access policy
 - **Policy** (`DocumentAccessPolicyTest`, 11 tests): every role × visibility × ownership × grant × trash combination (64 live + 64 trashed + non-members) against a hand-written table. A dedicated test asserts that workspace OWNER/ADMIN get NONE on someone else's private document, live or trashed, while still being able to list, transfer and delete it. Grants never lower access and never give MANAGE.
@@ -773,6 +775,84 @@ Independent review of M8 before M9; no new features, no rule relaxed. Findings a
   All were caught. One equivalent mutant: the older run-level duplicate check is now unreachable behind the header check and stays as a backstop. The duplicate-entry test first failed on the unmutated code, which is how the adjacent-entry case was found.
 - **Verified (2026-12-13):** format, lint, typecheck exit 0; JS unit 459/459 (shared 118, collab 77, web 264); builds OK; collab integration 67/67; backend `mvnw clean verify` 442/442; Playwright e2e 58/58 (real stack, Edge). Before the full run, a web session test failed: its typing helper wrote text at the top level, which the new guard removes. The helper now types a paragraph, as the editor does; the assertion is unchanged.
 
+### M9 — integration, end-to-end and phase QA
+Owner decisions: **C1** correct the docs, no `Idempotency-Key` header; **C5** `DOCUMENT` as an audit target filter; **accessibility** with `@axe-core/playwright` (e2e dev dependency, the only new package). No schema change, so no V12.
+
+**Plan discrepancies resolved (C1–C7):**
+- **C1:** the documented `Idempotency-Key` header never existed. API_DOCUMENTATION.md "Retries and idempotency" now describes each endpoint's own mechanism (client-generated ids, versions, state checks, upserts), and `IdempotencyIntegrationTest` (8) checks every row, including 4 concurrent creates with one id.
+- **C2:** collab was already in the CI e2e job, with its integration suite. Nothing to add; the new collab tests run there.
+- **C3:** presence and cursors were built in M6, not Phase 5; decision F is annotated.
+- **C4:** ARCHITECTURE.md marks IndexedDB/Dexie and the service worker as not built yet.
+- **C5:** `targetType=DOCUMENT`, with `targetId` for one page's history ("Show this page's history" on the activity page); a "Files" category with labels for `attachment.*`; `document.created` described by its source. Pages and files never carry a label.
+- **C6:** the 5 MB target equals the 5 MiB limit, so the smoke test measures a 4.5 MB page.
+- **C7:** README Phase 4 section.
+
+**Tests added:**
+
+| Area | Tests |
+|---|---|
+| e2e helpers | `support/documents.ts` (shared by editor, templates and attachments specs, assertions unchanged); `support/storage.ts` lists MinIO with SigV4 (Node `crypto` + `fetch`, no dependency) |
+| `lifecycle` (2) | a page's whole life: sub-pages and files, template and duplicate, two editors, trash, restore, purge; database rows, MinIO objects, quota and collab state checked at each step. A copy of a never-opened copy; a copy whose source was trashed first |
+| `revocation` (7) | against an open editor: role lowered, page made private, ownership handed over, other sessions signed out, password changed, workspace deleted, member removed |
+| `accessibility` (2) | axe WCAG 2.1 A/AA scans of the page view, sharing dialog, page menu, pages, templates, trash, activity, overview, members; keyboard: skip link, page menu, sharing dialog (focus trapped, returned), visibility radios, file actions, template picker |
+| `responsive` (+3) | page view, editor, files, page menu, sharing dialog, pages index, templates (long titles), template picker and trash at 1280, 768 and 375 |
+| collab `consistency` (4) | duplicate delivery applied and stored once; offline edits merged after compaction and after a server restart; refused after access ended |
+| collab `performance` (3) | see below |
+| backend | authorization matrix (3: 18 endpoints × owner, admin, other editor, outsider, granted viewer on a private page; lists and a private template), idempotency (8), audit `DOCUMENT` filter (1), tree listing with 1,000 pages (1) |
+| web unit | session re-authentication (3), dialog focus (2), audit labels and page history (4) |
+
+**Bugs found and fixed:**
+- **Medium — revoked sessions left editors open as "Reconnecting".** After "sign out other sessions" or a password change, the collab server correctly closed the document, but the provider does not reconnect a document the server closed, so the editor never re-authenticated nor signed out (since M6). Fix (`lib/collab/session.ts`): after `unauthenticated`/`token-expired`, refresh and re-send the token on the same socket (`sendToken()`, 500 ms × failures); a failed refresh signs the user out. The server never accepted writes in that state: this was a stuck client, not an access leak.
+- **Low — a lost acknowledgement left changes shown as unsaved.** A client whose `persisted` message was lost re-sent updates the server already had; nothing new was stored, so no acknowledgement came until the next edit. Fix: the server sends the latest acknowledgement to a connection when it joins (`connected` hook).
+- **Accessibility:**
+  - the workspace switcher's and account menu's accessible names didn't contain their visible text (WCAG 2.5.3); the names now include it (`Workspace: {name}, {role}. Switch workspace`, `Account menu: {name}, {email}`) and avatar initials are drawn with CSS;
+  - open menus hid focusable content with `aria-hidden` (Radix modal menus): menus are non-modal now;
+  - dialogs opened from state returned focus to `<body>`: they now return it to the opener, or to the menu's button;
+  - the visibility radios became disabled while saving, which dropped keyboard focus: they stay focusable (`aria-disabled`).
+- **Low — sideways scrolling on phones (since M5).** On the Pages index, "Recently opened" grew wider than a 375 px screen once a page with a long title had been visited: below the `sm` breakpoint the grid had no column template, so its implicit column sized to the title instead of truncating it. The template picker and the template list had the same pattern. Fix: `grid-cols-1` (`minmax(0, 1fr)`). Found by the new mobile responsive test, which now also checks a long template title and the picker.
+- **Test-only, found by the full run:**
+  - `documents` reloaded right after a drag showed the move (optimistic), aborting the move request; it now waits for the server's answer;
+  - `lifecycle` waited 20 s for MinIO, but the storage-deletion job runs every minute; it now waits up to 90 s.
+
+**Selectors changed:** five e2e selectors and one unit test matched the switcher's old exact name. They now match the new name, which includes the role. The account menu is matched by `/Account menu/`, which is unchanged.
+
+**Performance (smoke tests, this machine, local Docker; limits in the tests are generous):**
+
+| Measurement | Result | Target |
+|---|---|---|
+| Open a 4.5 MB page, loaded from Postgres (fresh server) | 158–231 ms | < 2 s |
+| Open it with the server warm | 55–83 ms | — |
+| Write and store 4.5 MB in 5 updates of 900 KB | 791–943 ms | — |
+| 2,000 single-character updates, stored ~1,000 times | 31 s; 2 compactions; log 0 rows afterwards | log bounded (≤ 500 rows) |
+| 20 people × 25 edits at once | converge in 275–472 ms, stored state matches | — |
+| List 1,000 children (750 visible) in pages of 100 | 570 ms, 8 requests | — |
+| First sidebar page (50) / open a page | 82 ms / 142 ms | — |
+
+**Security regression (mutation checks):** made, run, restored. A mutant counts only if it compiled and the named test ran and failed. 25 of 26 were caught:
+- **M9 mutants:**
+  - admins read private pages: caught by the matrix test;
+  - private pages in listing SQL: caught by the tree test, because the policy backstop still drops them and only page sizes break, so there is no leak;
+  - no `DOCUMENT` filter: caught by the audit test;
+  - no re-authentication: caught by the session test;
+  - no connect acknowledgement: caught by the consistency test;
+  - no dialog focus return: caught by the dialog test.
+- **M8 mutants rerun** (20, among them disabling validation, private copies and quota): all caught except `client-twice-run`, the equivalent mutant already recorded in M8.
+
+**Verified (2026-12-13):**
+- format, lint and typecheck exit 0;
+- JS unit 468/468 (shared 118, collab 77, web 273);
+- builds OK;
+- collab integration 74/74;
+- backend `mvnw clean verify` 455/455;
+- Playwright e2e **72/72** (real stack, Edge), complete run after every change. On the way:
+  - the first full run went 70 passed and 2 failed: the two test races above;
+  - the second went 71 passed and 1 failed: the mobile overflow above;
+  - each was fixed and the affected specs rerun green before the final full run.
+
+**Open, not part of M9:**
+- the D12 CI action bumps and a Firefox project (D8), which need a CI run to verify;
+- the workspace avatar presigned-PUT follow-up (Phase 3).
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -798,6 +878,5 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 M8 and its security and reliability review are committed locally (not pushed), awaiting the owner's approval.
-- Phase 4 M9 (integration, end-to-end, CI and phase QA), after the owner approves it to start.
+- Phase 4 M1–M9 are committed locally on `phase-4-documents` (not pushed), awaiting the owner's review before any GitHub operation (push, PR, CI, merge).
 - Separate security follow-up (Phase 3, not part of Phase 4): workspace avatar uploads can be swapped after validation, like M7's attachments were; apply the same fix.

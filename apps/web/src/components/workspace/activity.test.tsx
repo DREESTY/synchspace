@@ -117,6 +117,50 @@ describe('ActivityPage', () => {
     expect(last.get('category')).toBe('invitation');
   });
 
+  it("narrows the history to one page from an event's details, and back", async () => {
+    const pageEvent = (i: number, action: string, id: string) =>
+      event(i, { action, target: { type: 'DOCUMENT', id }, metadata: { visibility: 'PRIVATE' } });
+    const calls = mockApi(
+      routes(workspaceRoutes(workspace('OWNER')), (url) => {
+        if (url.pathname.endsWith('/members')) return json(200, { items: [], roleCounts: {} });
+        if (url.pathname.endsWith('/audit-events')) {
+          if (url.searchParams.get('targetId') === 'page-1')
+            return json(200, { items: [pageEvent(0, 'document.trashed', 'page-1')] });
+          return json(200, {
+            items: [
+              pageEvent(0, 'document.created', 'page-1'),
+              pageEvent(1, 'document.created', 'page-2'),
+              event(2, {
+                action: 'attachment.uploaded',
+                target: { type: 'ATTACHMENT', id: 'f-1' },
+                metadata: { documentId: 'page-2', type: 'image/png', bytes: 10 },
+              }),
+            ],
+          });
+        }
+        return undefined;
+      }),
+    );
+    const user = userEvent.setup();
+    renderApp(<ActivityPage />, { slug: 'acme' });
+    expect(await screen.findAllByText('created a private page')).toHaveLength(2);
+    expect(screen.getByText('uploaded an image to a page (10 B)')).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Files' })).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole('button', { name: 'Show details' })[0]!);
+    await user.click(screen.getByRole('button', { name: "Show this page's history" }));
+    expect(await screen.findByText("One page's history")).toBeInTheDocument();
+    const last = auditCalls(calls).at(-1)!;
+    expect(last.get('targetType')).toBe('DOCUMENT');
+    expect(last.get('targetId')).toBe('page-1');
+    expect(await screen.findByText('moved a page to the trash')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Show all pages' }));
+    expect(await screen.findAllByText('created a private page')).toHaveLength(2);
+    expect(screen.queryByText("One page's history")).not.toBeInTheDocument();
+    expect(screen.queryByText('moved a page to the trash')).not.toBeInTheDocument();
+  });
+
   it('rejects an inverted date range without calling the server', async () => {
     const calls = setup();
     const user = userEvent.setup();

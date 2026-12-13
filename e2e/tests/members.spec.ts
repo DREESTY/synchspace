@@ -212,9 +212,9 @@ test('ownership transfer needs the password and swaps owner and admin', async ({
   await dialog.getByLabel('Your password').fill(PASSWORD);
   await dialog.getByRole('button', { name: 'Transfer ownership' }).click();
   await expect(page.getByText('Ownership transferred')).toBeVisible();
-  await expect(
-    page.getByRole('button', { name: `Workspace: ${ws.name}. Switch workspace` }),
-  ).toContainText('Admin');
+  await expect(page.getByRole('button', { name: `Workspace: ${ws.name}, ` })).toContainText(
+    'Admin',
+  );
 
   expect(await roleOf(owner.api, ws.id, owner.api.userId)).toBe('ADMIN');
   expect(await roleOf(owner.api, ws.id, admin.api.userId)).toBe('OWNER');

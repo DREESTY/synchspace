@@ -95,7 +95,7 @@ Phase 4 is the critical path: everything after it needs documents, the access po
 | Phase 4 risk | Collab server persistence and auth land earlier | Lower now, higher in Phase 5 |
 | Offline (Phase 6) | `y-indexeddb` plugs straight in | Rework again |
 
-With A1, Phase 4 delivers the collaboration **foundation**: a single collab instance, authenticated rooms, durable persistence, the `persisted` acknowledgement, and read-only for viewers. Two people editing at once already merges correctly, because that is how Yjs works. **Phase 5 keeps** what makes collaboration a product: presence and cursors, Redis fan-out across instances, convergence and chaos test suites, and load testing. This is a deviation from the Phase 0 milestone table and needs your approval.
+With A1, Phase 4 delivers the collaboration **foundation**: a single collab instance, authenticated rooms, durable persistence, the `persisted` acknowledgement, and read-only for viewers. Two people editing at once already merges correctly, because that is how Yjs works. **Phase 5 keeps** what makes collaboration a product: presence and cursors (*in the end built early, in M6*), Redis fan-out across instances, convergence and chaos test suites, and load testing. This is a deviation from the Phase 0 milestone table and needs your approval.
 
 ### Decision B — One document tree
 
@@ -140,7 +140,7 @@ No new backend libraries. Versions are pinned like the existing ones.
 **In Phase 4:** document tree, metadata API, access policy, member grants, collab authentication and persistence, editor, attachments (images and PDF), templates, trash, recent documents, audit.
 
 **Not in Phase 4:**
-- presence and cursors, multi-instance fan-out (Phase 5);
+- multi-instance fan-out (Phase 5); *presence and cursors were planned for Phase 5 too, but M6 built them with the editor, with owner approval (see M6 as built);*
 - IndexedDB and service worker (Phase 6);
 - revisions and comments (7);
 - full-text search (9);
@@ -149,7 +149,7 @@ No new backend libraries. Versions are pinned like the existing ones.
 
 **Offline-first hooks added now so Phase 6 needs no API change:**
 - document ids may be **client-generated UUIDv7**, and create is idempotent;
-- every mutating request accepts an `Idempotency-Key`;
+- ~~every mutating request accepts an `Idempotency-Key`~~ — *not built; corrected in M9 (owner decision C1): each retryable endpoint is idempotent in its own way (client-generated ids, versions, state checks, upserts), documented in API_DOCUMENTATION.md "Retries and idempotency" and tested;*
 - the Yjs-only content model.
 
 ---
@@ -567,6 +567,23 @@ Order follows dependency and value: schema → API → permissions → collabora
    - Phase 2–3 behaviour unchanged (existing tests untouched and green);
    - working tree clean;
    - merged only with owner approval.
+
+**M9 as built (2026-12-13).** Owner decisions: C1 correct the docs, no `Idempotency-Key`; C5 add `DOCUMENT` as an audit target filter; accessibility with `@axe-core/playwright` (e2e dev dependency only). No migration was needed (no V12).
+- **Plan discrepancies resolved:**
+  - C1: the `Idempotency-Key` header was never built; API_DOCUMENTATION.md "Retries and idempotency" now describes each endpoint's own mechanism, and `IdempotencyIntegrationTest` checks every row;
+  - C2: collab was already built and its integration suite already run in the CI e2e job, so that work item was done before M9;
+  - C3: presence and cursors were built in M6, not Phase 5 (decision F annotated);
+  - C4: ARCHITECTURE.md marks IndexedDB/Dexie and the service worker as not built yet;
+  - C5: audit `targetType=DOCUMENT` (with `targetId`: one page's history), labels and a "Files" category for `attachment.*`, and `document.created` described by its source;
+  - C6: the 5 MB target equals the 5 MiB document limit, so the smoke test measures a 4.5 MB page;
+  - C7: README Phase 4 section (routes, documents, collab settings, how to run collab integration and e2e, `PW_CHANNEL`).
+- **Tests added:** shared e2e helpers (`support/documents.ts`, `support/storage.ts` listing MinIO with SigV4 and no new dependency); `lifecycle` (a page's whole life across backend, Postgres, MinIO and collab), `revocation` (7 access changes against open editors), `accessibility` (axe WCAG 2.1 A/AA on every Phase 4 screen and keyboard use), Phase 4 screens in `responsive`; collab `consistency` and `performance`; backend authorization matrix (18 endpoints × 6 actors on a private page), idempotency, tree performance (1,000 pages), audit DOCUMENT filter.
+- **Bugs found and fixed:**
+  - after "sign out other sessions" or a password change, an open editor stayed "Reconnecting" forever: the provider doesn't reconnect a document the server closed; the session now re-sends a refreshed token on the same socket and signs out if that fails;
+  - a client whose acknowledgement was lost kept showing unsaved changes until it typed again: the server now sends the latest acknowledgement on connect;
+  - accessibility: the workspace switcher's and account menu's names didn't contain their visible text (WCAG 2.5.3), menus hid focusable content with `aria-hidden` (now non-modal), dialogs opened from state returned focus to `<body>` (now to the opener, or the menu's button), and the visibility radios dropped keyboard focus while saving;
+  - on phones, the Pages index's "Recently opened" grid (and the template grids) grew wider than the screen with a long title.
+- **Not done:** the D12 CI action bumps and a Firefox project (D8) are left for a later change: neither can be verified without a CI run.
 
 ---
 

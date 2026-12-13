@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
+import type { TestClient } from '../../apps/collab/test/support/client';
 import { fileURLToPath } from 'node:url';
-import type { Browser, Page } from '@playwright/test';
-import { TestClient } from '../../apps/collab/test/support/client';
 import {
   type Api,
   addMember,
@@ -10,6 +9,19 @@ import {
   expectProblem,
   ok,
 } from '../support/api';
+import {
+  type Attachment,
+  atts,
+  body,
+  type Doc,
+  docs,
+  files,
+  openPage,
+  pageMenu,
+  rawClients,
+  status,
+  uploadFile,
+} from '../support/documents';
 import { expect, test } from '../support/fixtures';
 
 /**
@@ -19,65 +31,19 @@ import { expect, test } from '../support/fixtures';
  * honest editor writes.
  */
 
-const COLLAB_WS = 'ws://localhost:1234';
-const room = (ws: string, doc: string) => `ws:${ws}:doc:${doc}`;
-const docs = (ws: string) => `/api/v1/workspaces/${ws}/documents`;
-const atts = (ws: string, doc: string) => `${docs(ws)}/${doc}/attachments`;
 const PNG = readFileSync(
   fileURLToPath(new URL('../../backend/src/test/resources/images/avatar.png', import.meta.url)),
 );
 
-interface Doc {
-  id: string;
-  title: string;
-  visibility: string;
-  template: boolean;
-}
-interface Attachment {
-  id: string;
-  filename: string;
-}
 interface Templates {
   builtIn: { key: string; title: string }[];
   workspace: { id: string; title: string }[];
 }
 
-let clients: TestClient[] = [];
-test.afterEach(async () => {
-  for (const c of clients) await c.disconnect().catch(() => {});
-  clients = [];
-});
+const raw = rawClients((fn) => test.afterEach(fn));
 
-async function raw(api: Api, ws: string, doc: string): Promise<TestClient> {
-  const c = await TestClient.open(COLLAB_WS, room(ws, doc), api.token);
-  clients.push(c);
-  return c;
-}
-
-const body = (page: Page) => page.getByRole('textbox', { name: 'Page content' });
-const status = (page: Page) => page.locator('[role="status"][data-status]');
-const files = (page: Page) => page.getByRole('list', { name: 'Files' });
-/** The page header's menu (the sidebar has one per page too). */
-const pageMenu = (page: Page, title: string) =>
-  page.locator('article > header').getByRole('button', { name: `Actions for ${title}` });
-
-async function openPage(browser: Browser, email: string, url: string): Promise<Page> {
-  const page = await (await browser.newContext()).newPage();
-  await browserSignIn(page, email, url);
-  return page;
-}
-
-async function upload(api: Api, ws: string, doc: string): Promise<Attachment> {
-  const t = await ok<{ uploadId: string; url: string; headers: Record<string, string> }>(
-    await api.post(`${atts(ws, doc)}/uploads`, {
-      filename: 'diagram.png',
-      contentType: 'image/png',
-      size: PNG.length,
-    }),
-  );
-  expect((await api.request.put(t.url, { headers: t.headers, data: PNG })).status()).toBe(200);
-  return ok<Attachment>(await api.post(`${atts(ws, doc)}/uploads/${t.uploadId}/confirm`), 201);
-}
+const upload = (api: Api, ws: string, doc: string): Promise<Attachment> =>
+  uploadFile(api, ws, doc, 'diagram.png', 'image/png', PNG);
 
 test('start a page from a built-in template: its structure is there, and saved', async ({
   page,

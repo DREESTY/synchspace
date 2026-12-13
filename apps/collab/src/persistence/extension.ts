@@ -2,6 +2,7 @@ import type {
   Document,
   Extension,
   afterUnloadDocumentPayload,
+  connectedPayload,
   onLoadDocumentPayload,
   onStoreDocumentPayload,
 } from '@hocuspocus/server';
@@ -53,6 +54,8 @@ interface DocState {
   lastPayload: onStoreDocumentPayload | undefined;
   /** The document row was purged: nothing more can be stored. */
   gone: boolean;
+  /** The acknowledgement for everything committed so far (set at load and after each commit). */
+  durable: string;
 }
 
 /**
@@ -84,6 +87,8 @@ export function persistedMessage(snapshot: Uint8Array, stateVector: Uint8Array):
  *   document stays in memory (Hocuspocus keeps documents whose store failed) and the store is
  *   retried with backoff. Clients keep their unacknowledged changes and resend them on reconnect,
  *   so even a crash while the database is down loses nothing a client was told is saved.
+ * - **Connect:** a new connection is sent the acknowledgement for what is already committed, so
+ *   a client whose acknowledgement was lost clears what it resends (a no-op for the document).
  * - **Compaction** after `compactAfterUpdates` rows or `compactAfterBytes` (see DocumentStore).
  */
 export class Persistence implements Extension {
@@ -144,6 +149,11 @@ export class Persistence implements Extension {
       retryDelay: this.retryInitialMs,
       lastPayload: undefined,
       gone: false,
+      // Everything in memory now was loaded from the database.
+      durable: persistedMessage(
+        Y.encodeSnapshot(Y.snapshot(document)),
+        Y.encodeStateVector(document),
+      ),
     };
     this.states.set(documentName, st);
     document.on('update', (update: Uint8Array, origin: unknown) => {
@@ -163,6 +173,17 @@ export class Persistence implements Extension {
   admit(documentName: string, message: Uint8Array): void {
     const st = this.states.get(documentName);
     if (st && st.size + message.byteLength > this.opts.maxDocumentBytes) throw refusal('too-large');
+  }
+
+  /**
+   * Tells a new connection what is already stored. A client whose acknowledgement was lost (the
+   * socket dropped after the commit) resends updates the server already has; applying them
+   * changes nothing, so no store and no broadcast would follow, and the client would show its
+   * changes unsaved for good. Only committed state is acknowledged, never what is in memory.
+   */
+  async connected({ documentName, connection }: connectedPayload): Promise<void> {
+    const st = this.states.get(documentName);
+    if (st && !st.gone) connection.sendStateless(st.durable);
   }
 
   async onStoreDocument(payload: onStoreDocumentPayload): Promise<void> {
@@ -318,7 +339,8 @@ export class Persistence implements Extension {
     st.retryDelay = this.retryInitialMs;
     st.rowsSinceSnapshot++;
     st.bytesSinceSnapshot += update.byteLength;
-    st.document.broadcastStateless(persistedMessage(snapshot, stateVector));
+    st.durable = persistedMessage(snapshot, stateVector);
+    st.document.broadcastStateless(st.durable);
     if (this.needsCompaction(st)) await this.compact(st);
   }
 

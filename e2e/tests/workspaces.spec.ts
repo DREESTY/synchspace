@@ -22,7 +22,7 @@ test('create two workspaces, switch between them, delete one and restore it', as
 
   // Second workspace, from the switcher.
   const second = uniqueName('Borealis');
-  await page.getByRole('button', { name: `Workspace: ${first}. Switch workspace` }).click();
+  await page.getByRole('button', { name: `Workspace: ${first}, ` }).click();
   await page.getByRole('combobox', { name: 'Find a workspace' }).fill('zzz-no-such');
   await expect(page.getByRole('listbox', { name: 'Workspaces' })).toContainText('No matches');
   await page.keyboard.press('Escape');
@@ -32,7 +32,7 @@ test('create two workspaces, switch between them, delete one and restore it', as
   await expect(page.getByRole('heading', { level: 1, name: second })).toBeVisible();
 
   // Switch back to the first by filtering the switcher and choosing it with the keyboard.
-  await page.getByRole('button', { name: `Workspace: ${second}. Switch workspace` }).click();
+  await page.getByRole('button', { name: `Workspace: ${second}, ` }).click();
   await page.getByRole('combobox', { name: 'Find a workspace' }).fill('atlas');
   await expect(page.getByRole('option', { name: /Owner · 1 member/ })).toHaveCount(1);
   await expect(page.getByRole('option', { name: new RegExp(first) })).toBeVisible();

@@ -1,7 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Browser, Page } from '@playwright/test';
-import { type Api, addMember, browserSignIn, createWorkspace, ok } from '../support/api';
+import { addMember, createWorkspace, ok } from '../support/api';
+import {
+  type Attachment,
+  atts,
+  body,
+  type Doc,
+  docs,
+  files,
+  grantAccess,
+  openPage as openSignedIn,
+  uploadFile,
+} from '../support/documents';
 import { expect, test } from '../support/fixtures';
 
 /**
@@ -15,60 +26,11 @@ const fixture = (path: string) =>
 const PNG = fixture('images/avatar.png');
 const PDF = fixture('files/sample.pdf');
 
-const docs = (ws: string) => `/api/v1/workspaces/${ws}/documents`;
-const atts = (ws: string, doc: string) => `${docs(ws)}/${doc}/attachments`;
-
-interface Doc {
-  id: string;
-}
-interface Attachment {
-  id: string;
-  filename: string;
-  kind: string;
-}
-
-const body = (page: Page) => page.getByRole('textbox', { name: 'Page content' });
-const files = (page: Page) => page.getByRole('list', { name: 'Files' });
-
-async function openPage(browser: Browser, email: string, url: string): Promise<Page> {
-  const page = await (await browser.newContext()).newPage();
-  await browserSignIn(page, email, url);
-  await expect(page.locator('[role="status"][data-status]')).toHaveAttribute(
-    'data-status',
-    'saved',
-  );
-  return page;
-}
-
-async function share(owner: Api, ws: string, doc: string, userId: string, access: string) {
-  await ok(
-    await owner.request.put(`${docs(ws)}/${doc}/access/${userId}`, {
-      headers: { Authorization: `Bearer ${owner.token}` },
-      data: { access },
-    }),
-  );
-}
-
-/** Uploads through the API, as the browser would (presign → PUT to storage → confirm). */
-async function apiUpload(
-  api: Api,
-  ws: string,
-  doc: string,
-  name: string,
-  type: string,
-  data: Buffer,
-) {
-  const t = await ok<{ uploadId: string; url: string; headers: Record<string, string> }>(
-    await api.post(`${atts(ws, doc)}/uploads`, {
-      filename: name,
-      contentType: type,
-      size: data.length,
-    }),
-  );
-  const put = await api.request.put(t.url, { headers: t.headers, data });
-  expect(put.status()).toBe(200);
-  return ok<Attachment>(await api.post(`${atts(ws, doc)}/uploads/${t.uploadId}/confirm`), 201);
-}
+/** Opens the page in a fresh signed-in context and waits until it is loaded and saved. */
+const openPage = (browser: Browser, email: string, url: string) =>
+  openSignedIn(browser, email, url, { waitSaved: true });
+const share = grantAccess;
+const apiUpload = uploadFile;
 
 /** A paste or drop carrying files, as the browser delivers it. */
 async function dispatchFiles(

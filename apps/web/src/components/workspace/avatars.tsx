@@ -39,7 +39,14 @@ export function WorkspaceAvatar({
   return (
     <span
       aria-hidden="true"
-      className={cn(base, iconEmoji ? 'bg-muted' : 'text-white')}
+      // Drawn with CSS, not text: decoration, never part of a control's visible label (axe
+      // label-content-name-mismatch compares a control's text with its name).
+      data-initials={iconEmoji ?? initials(name).slice(0, 1)}
+      className={cn(
+        base,
+        'before:content-[attr(data-initials)]',
+        iconEmoji ? 'bg-muted' : 'text-white',
+      )}
       style={
         iconEmoji
           ? iconColor
@@ -47,9 +54,7 @@ export function WorkspaceAvatar({
             : undefined
           : { backgroundColor: ICON_COLORS[iconColor ?? 'INDIGO'] }
       }
-    >
-      {iconEmoji ?? initials(name).slice(0, 1)}
-    </span>
+    />
   );
 }
 
@@ -74,8 +79,10 @@ export function UserAvatar({
   return (
     <span
       aria-hidden="true"
+      data-initials={initials(name)}
       className={cn(
         'flex shrink-0 items-center justify-center rounded-full font-semibold',
+        'before:content-[attr(data-initials)]',
         userSizes[size],
         className,
       )}
@@ -83,8 +90,6 @@ export function UserAvatar({
         backgroundColor: `oklch(0.9 0.05 ${hue} / 0.9)`,
         color: `oklch(0.38 0.1 ${hue})`,
       }}
-    >
-      {initials(name)}
-    </span>
+    />
   );
 }

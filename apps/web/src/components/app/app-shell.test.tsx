@@ -94,7 +94,9 @@ describe('WorkspaceSwitcher', () => {
     const user = userEvent.setup();
     renderApp(<WorkspaceSwitcher currentSlug="acme" />);
     await user.click(
-      await screen.findByRole('button', { name: 'Workspace: Acme Design. Switch workspace' }),
+      await screen.findByRole('button', {
+        name: 'Workspace: Acme Design, Owner. Switch workspace',
+      }),
     );
     const list = await screen.findByRole('listbox', { name: 'Workspaces' });
     expect(

@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { AuditEvent } from '../api/types';
-import { AUDIT_ACTIONS, auditChanges, describeAudit, displayValue, isDenied } from './audit-format';
+import {
+  AUDIT_ACTIONS,
+  AUDIT_CATEGORIES,
+  auditChanges,
+  describeAudit,
+  displayValue,
+  isDenied,
+  targetText,
+} from './audit-format';
 
 const ev = (action: string, metadata?: Record<string, unknown>, label?: string): AuditEvent => ({
   id: 'e',
@@ -55,6 +63,48 @@ describe('describeAudit', () => {
   });
   it('falls back to the raw action for unknown events', () => {
     expect(describeAudit(ev('something.new'))).toBe('something.new');
+  });
+});
+
+describe('pages, copies and files (Phase 4)', () => {
+  it('says where a new page came from, without its title', () => {
+    expect(describeAudit(ev('document.created', { visibility: 'WORKSPACE' }))).toBe(
+      'created a page',
+    );
+    expect(
+      describeAudit(ev('document.created', { visibility: 'PRIVATE', source: 'BUILT_IN_TEMPLATE' })),
+    ).toBe('created a private page from a built-in template');
+    expect(describeAudit(ev('document.created', { source: 'TEMPLATE', filesCopied: 2 }))).toBe(
+      'created a page from a workspace template',
+    );
+    expect(describeAudit(ev('document.created', { source: 'DUPLICATE' }))).toBe(
+      'duplicated a page',
+    );
+    expect(describeAudit(ev('document.created', { source: 'DUPLICATE', template: true }))).toBe(
+      'saved a page as a template',
+    );
+  });
+
+  it('labels and describes file events, without file names', () => {
+    expect(AUDIT_ACTIONS['attachment.uploaded']).toBe('File uploaded');
+    expect(AUDIT_ACTIONS['attachment.deleted']).toBe('File deleted');
+    expect(AUDIT_CATEGORIES.map((c) => c.value)).toContain('attachment');
+    expect(describeAudit(ev('attachment.uploaded', { type: 'image/png', bytes: 2048 }))).toBe(
+      'uploaded an image to a page (2.0 KB)',
+    );
+    expect(
+      describeAudit(ev('attachment.uploaded', { type: 'application/pdf', bytes: 3 * 1048576 })),
+    ).toBe('uploaded a PDF to a page (3.0 MB)');
+    expect(describeAudit(ev('attachment.deleted', { type: 'application/pdf' }))).toBe(
+      'deleted a PDF from a page',
+    );
+  });
+
+  it('names targets that have no label by what they are', () => {
+    expect(targetText({ type: 'DOCUMENT' })).toBe('page');
+    expect(targetText({ type: 'ATTACHMENT' })).toBe('file');
+    expect(targetText({ type: 'USER', label: 'Vera' })).toBe('Vera');
+    expect(targetText(undefined)).toBe('—');
   });
 });
 

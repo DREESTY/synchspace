@@ -37,11 +37,12 @@ export function UserMenu() {
       <Menu>
         <MenuTrigger
           className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted"
-          aria-label="Account menu"
+          // The name holds what the button shows, in order (WCAG 2.5.3 label in name).
+          aria-label={`Account menu: ${user.fullName}, ${user.email}`}
         >
           <UserAvatar id={user.id} name={user.fullName} size="sm" />
           <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium">{user.fullName}</span>
+            <span className="block truncate font-medium">{user.fullName}</span>{' '}
             <span className="block truncate text-xs text-muted-foreground">{user.email}</span>
           </span>
           <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

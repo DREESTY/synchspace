@@ -86,8 +86,13 @@ test('build a nested structure, move and reorder it, and it is all still there a
   // Reorder the top level, then drag Roadmap into Handbook too.
   await menu(page, t, 'Roadmap', 'Move up');
   await expect.poll(() => level(t)).toEqual(['Roadmap', 'Handbook']);
+  const moved = page.waitForResponse(
+    (r) => r.url().endsWith('/move') && r.request().method() === 'POST',
+  );
   await item(t, 'Roadmap').locator('> div').dragTo(item(t, 'Handbook').locator('> div'));
   await expect.poll(() => level(item(t, 'Handbook'))).toEqual(['Onboarding', 'Roadmap']);
+  // The tree shows the move at once (optimistic); reload only once the server has answered.
+  expect((await moved).status()).toBe(200);
 
   // The server kept all of it.
   await page.reload();

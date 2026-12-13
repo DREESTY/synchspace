@@ -114,6 +114,7 @@ export interface AuditFilters {
   actions?: string[];
   category?: string;
   targetType?: string;
+  targetId?: string;
   from?: string;
   to?: string;
   order?: 'DESC' | 'ASC';
@@ -127,6 +128,7 @@ export const auditApi = {
         action: f.actions,
         category: f.category,
         targetType: f.targetType,
+        targetId: f.targetId,
         from: f.from,
         to: f.to,
         order: f.order,

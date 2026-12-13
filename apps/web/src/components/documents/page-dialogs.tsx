@@ -171,7 +171,7 @@ function TemplateGroup({ label, children }: { label: string; children: ReactNode
   return (
     <section aria-label={label}>
       <h3 className="mb-2 text-xs font-medium text-muted-foreground">{label}</h3>
-      <ul className="grid gap-2 sm:grid-cols-2">{children}</ul>
+      <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">{children}</ul>
     </section>
   );
 }

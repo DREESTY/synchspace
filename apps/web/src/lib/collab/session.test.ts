@@ -142,6 +142,47 @@ describe('CollabSession', () => {
     expect(s.getSnapshot().status).toBe('signed-out');
   });
 
+  it('sends a fresh token again on the same socket after the server closes the page for authentication', async () => {
+    auth.refresh.mockResolvedValue({ accessToken: 'access-2' });
+    const s = open();
+    // The server ends one page with a message; the shared socket stays open.
+    (inner(s).socket as unknown as { status: string }).status = 'connected';
+    const sent = vi.spyOn(s.provider, 'sendToken').mockImplementation(async () => {
+      await inner(s).token(); // what the provider does: ask the session for its token
+    });
+    inner(s).onRefused('unauthenticated');
+    inner(s).onRefused('unauthenticated'); // the same refusal as close + auth failure: once
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    expect(auth.refresh).toHaveBeenCalledTimes(1); // refreshed before sending
+    expect(s.getSnapshot().status).not.toBe('signed-out');
+  });
+
+  it('is signed out when the server closes the page and the session is gone (signed out elsewhere, password changed)', async () => {
+    auth.refresh.mockResolvedValue(null);
+    const s = open();
+    (inner(s).socket as unknown as { status: string }).status = 'connected';
+    vi.spyOn(s.provider, 'sendToken').mockImplementation(async () => {
+      await inner(s).token();
+    });
+    inner(s).onRefused('unauthenticated');
+    await vi.waitFor(() => expect(s.getSnapshot().status).toBe('signed-out'), { timeout: 2000 });
+  });
+
+  it('does not re-send the token once stopped, or when the socket itself dropped', async () => {
+    const s = open();
+    const sent = vi.spyOn(s.provider, 'sendToken').mockResolvedValue(undefined);
+    inner(s).onRefused('unauthenticated'); // socket not connected: its reconnect sends the token
+    await new Promise((r) => setTimeout(r, 700));
+    expect(sent).not.toHaveBeenCalled();
+
+    (inner(s).socket as unknown as { status: string }).status = 'connected';
+    (s as unknown as { refusalCounted: boolean }).refusalCounted = false;
+    inner(s).onRefused('unauthenticated');
+    inner(s).onRefused('access-revoked'); // stops for good before the retry fires
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(sent).not.toHaveBeenCalled();
+  });
+
   it('is signed out when the session cannot be refreshed', async () => {
     auth.refresh.mockResolvedValue(null);
     auth.token = { token: 'old', expiresAt: Date.now() + 10_000 }; // expiring soon

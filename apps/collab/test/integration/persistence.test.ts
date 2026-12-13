@@ -96,6 +96,8 @@ describe('persistence', () => {
     try {
       const s = await start({}, pool);
       const a = await editor(s, f);
+      // On connect the server acknowledges what was already stored (nothing yet).
+      await waitFor(() => a.persistedAcks() === 1, 5_000, 'connect acknowledgement');
       let release!: () => void;
       pool.holdCommit = new Promise<void>((r) => (release = r));
       a.type('pending');
@@ -106,7 +108,8 @@ describe('persistence', () => {
       );
       await sleep(200);
       // In memory and inserted, but not committed: no acknowledgement, nothing visible.
-      expect(a.persistedAcks()).toBe(0);
+      expect(a.persistedAcks()).toBe(1);
+      expect(a.persistedAll()).toBe(false);
       expect(await updateRows(f.documentId)).toBe(0);
       pool.holdCommit = undefined;
       release();

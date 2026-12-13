@@ -28,6 +28,8 @@
 
 ## 1. System architecture
 
+Target design for the whole product. **Built so far (end of Phase 4):** browser UI, TipTap editor and Y.Doc (in memory, per open tab), Next.js rewrite proxy, the Spring Boot API with its outbox and cleanup schedulers, the Hocuspocus server with Postgres persistence, Postgres, Redis (revocation channel only) and S3-compatible storage (MinIO locally). **Not built yet:** IndexedDB (y-indexeddb, Dexie) and the service worker (Phase 6), Redis fan-out between several collaboration servers (Phase 5), SSE (later phases). Dashed boxes in later revisions of this diagram will mark what is still to come.
+
 ```mermaid
 flowchart LR
   subgraph Client["Browser (Next.js app)"]
@@ -393,7 +395,7 @@ The provider must not reconnect silently after `access-revoked`, `not-found` or 
 
 A downgrade to VIEW or COMMENT switches the open connection to read-only. An upgrade switches it back. Either way the client is told with a stateless `{"type":"access","access","readOnly"}`. Losing read access closes the connection with `access-revoked`.
 
-Shortly before the token expires (60 s), the server asks the client for a new one. At `exp` it closes the connection with `token-expired`.
+Shortly before the token expires (60 s), the server asks the client for a new one. At `exp` it closes the connection with `token-expired`. A document closed with `unauthenticated` or `token-expired` stays closed by the provider; the web session refreshes its token and re-sends it on the same socket, and ends as signed out if the refresh fails (revoked session, changed password). Before M9 such an editor kept showing "Reconnecting".
 
 **The authorization race.** A user must not write after their access is revoked. Four rules enforce this:
 1. **Messages wait for checks.** Every incoming message waits (`beforeHandleMessage`) for any check of its connection that is in flight. The check starts the moment a revocation event arrives. So an update sent after the event is applied only if the backend still allows it, and a refusal closes the connection and discards everything queued behind it. Closing is not enough on its own, because Hocuspocus would still process messages already queued. A closed session therefore refuses every further message.
@@ -436,6 +438,7 @@ What it guarantees, and what it costs:
   - Hocuspocus's debounced store (500 ms, at most 2 s) cuts the queue into a batch and records a Yjs snapshot of the document at that moment. It merges the batch into one update and appends it in its own transaction, holding a **shared** advisory lock (`0x53534443`, `hashtext(docId)`).
   - Stores of one document run one after another.
 - **Acknowledgement.** Only after COMMIT is a stateless `{"type":"persisted","snapshot","stateVector"}` broadcast to the room. The client marks an update saved when `Y.snapshotContainsUpdate(snapshot, update)` is true. The snapshot is used instead of the state vector alone, because a deletion does not advance the state vector.
+- **On connect**, the latest acknowledgement (as of the last COMMIT) is sent to the joining connection alone, so a client that missed one clears updates it re-sends that are already stored (M9).
 - **A failed store sends no acknowledgement.** The batch goes back to the front of the queue, and the store is retried with backoff (1 s, doubling, at most 30 s) until the database is back, even if nobody edits again.
 - **If the instance stops before that,** the updates it held are lost from the server. The client still holds them as unacknowledged and sends them again on reconnect (Yjs sync), so an acknowledged update is never lost and an unacknowledged one is never reported saved. Both cases are tested with injected database failures.
 - **A purged page.** An append for a purged page fails on the foreign key. The room is then closed with `document-deleted` and nothing is retried.
@@ -489,6 +492,8 @@ Until M8 the server checked size and access but not content: a modified client c
 ---
 
 ## 5. Offline-first synchronization
+
+> **Status:** the diagram and decisions below are the **target** for Phase 6 (Decision F of the Phase 4 plan). What exists at the end of Phase 4 is the online subset described under "As built in Phase 4 M6": no IndexedDB and no service worker, so pending changes live in the open tab until the server acknowledges them.
 
 ```mermaid
 flowchart TD

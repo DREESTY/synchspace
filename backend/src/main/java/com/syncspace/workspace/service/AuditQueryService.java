@@ -51,7 +51,7 @@ public class AuditQueryService {
 
     private static final Pattern ACTION = Pattern.compile("^[a-z][a-z0-9_.]{0,63}$");
     private static final Pattern CATEGORY = Pattern.compile("^[a-z][a-z0-9_]{0,31}$");
-    private static final Set<String> TARGET_TYPES = Set.of("WORKSPACE", "USER", "INVITATION");
+    private static final Set<String> TARGET_TYPES = Set.of("WORKSPACE", "USER", "INVITATION", "DOCUMENT");
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
 
     public record Filters(UUID actorId, List<String> actions, String category, String targetType, UUID targetId,
@@ -158,6 +158,8 @@ public class AuditQueryService {
                         case "USER" -> persons.containsKey(r.resourceId()) ? persons.get(r.resourceId()).fullName() : null;
                         case "INVITATION" -> invitationEmails.get(r.resourceId());
                         case "WORKSPACE" -> workspaceName;
+                        // Pages get no label: titles never enter the audit log (private pages' titles
+                        // are content, and admins read the log).
                         default -> null;
                     });
             return new AuditEventView(r.id(), r.action(), actorRef, target, r.createdAt(), r.traceId(), metadata(r.metadata()));
@@ -173,7 +175,7 @@ public class AuditQueryService {
         }
         if (f.category() != null && !CATEGORY.matcher(f.category()).matches()) throw bad("category", "invalid category");
         if (f.targetType() != null && !TARGET_TYPES.contains(f.targetType())) {
-            throw bad("targetType", "must be one of WORKSPACE, USER, INVITATION");
+            throw bad("targetType", "must be one of WORKSPACE, USER, INVITATION, DOCUMENT");
         }
         if (f.from() != null && f.to() != null && !f.from().isBefore(f.to())) throw bad("from", "must be before 'to'");
     }

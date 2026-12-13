@@ -142,9 +142,12 @@ function VisibilitySection({ ws, view }: { ws: WorkspaceDetail; view: DocumentAc
               type="button"
               role="radio"
               aria-checked={selected}
-              disabled={!view.canShare || setVisibility.isPending}
+              disabled={!view.canShare}
+              // While saving: still focusable (a disabled button would drop keyboard focus).
+              aria-disabled={setVisibility.isPending || undefined}
               onClick={() =>
                 !selected &&
+                !setVisibility.isPending &&
                 setVisibility.mutate({
                   id: view.documentId,
                   visibility: o.value,

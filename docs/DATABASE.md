@@ -124,6 +124,8 @@ Images and PDFs on pages. The bytes live in object storage (MinIO/S3, private bu
 
 Existing rows keep NULL sources (blank pages); nothing is rewritten. Upgrading a V10 database to V11 is tested (`MigrationUpgradeIntegrationTest.m7DatabaseUpgradesToContentSources`).
 
+Phase 4 M9 (integration and QA) changed no schema: no V12. The audit log's `target_type = 'DOCUMENT'` rows (already written since M2) became filterable through the API; `AuditQueryService` filters on the existing columns. M9's lifecycle e2e test checks that purging a page removes its `documents`, `document_updates`, `document_snapshots` and `attachments` rows and, through `storage_deletions`, its objects in MinIO.
+
 ### Content (later phases)
 | Table | Key columns | Constraints / indexes |
 |---|---|---|

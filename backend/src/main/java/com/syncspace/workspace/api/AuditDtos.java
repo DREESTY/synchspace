@@ -16,9 +16,9 @@ public final class AuditDtos {
     public record ActorRef(UUID id, String fullName, String username) {}
 
     public record TargetRef(
-            @Schema(description = "WORKSPACE, USER or INVITATION") String type,
+            @Schema(description = "WORKSPACE, USER, INVITATION, DOCUMENT or ATTACHMENT (only the first four can be filtered on)") String type,
             UUID id,
-            @Schema(description = "Display label: a member's name, an invitation's address or the workspace name") String label) {}
+            @Schema(description = "Display label: a member's name, an invitation's address or the workspace name; none for pages and files (titles and file names are never in the log)") String label) {}
 
     public record AuditEventView(
             UUID id,

@@ -1733,11 +1733,11 @@ export interface components {
             nextCursor?: string;
         };
         TargetRef: {
-            /** @description WORKSPACE, USER or INVITATION */
+            /** @description WORKSPACE, USER, INVITATION, DOCUMENT or ATTACHMENT (only the first four can be filtered on) */
             type?: string;
             /** Format: uuid */
             id?: string;
-            /** @description Display label: a member's name, an invitation's address or the workspace name */
+            /** @description Display label: a member's name, an invitation's address or the workspace name; none for pages and files (titles and file names are never in the log) */
             label?: string;
         };
         SessionView: {
