@@ -22,6 +22,7 @@ import com.syncspace.workspace.domain.Workspace;
 import com.syncspace.workspace.repository.WorkspaceRepository;
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
@@ -38,14 +39,18 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * Workspace avatar upload: (1) the server checks type and size and hands out a presigned PUT URL
  * for a server-chosen key; (2) the browser uploads straight to storage; (3) on confirm the server
- * re-reads the object and validates its actual bytes (format, integrity, dimensions) before it
- * becomes the avatar. Rejected or abandoned uploads are deleted.
+ * re-reads the object and validates its actual bytes (format, integrity, dimensions); (4) it writes
+ * the validated bytes to a new key no upload URL can write, and that copy becomes the avatar. The
+ * upload object is deleted, and queued for deletion again when its URL expires, since the URL can
+ * still re-create it until then. Rejected or abandoned uploads are deleted the same way.
  */
 @Service
 public class WorkspaceAvatarService {
 
     private static final Logger log = LoggerFactory.getLogger(WorkspaceAvatarService.class);
     private static final String PURPOSE = "WORKSPACE_AVATAR";
+    /** A copy that no confirm recorded (a crash, a lost race) is deleted after this. */
+    private static final Duration STRAY_OBJECT_GRACE = Duration.ofHours(1);
 
     private final WorkspaceAccess access;
     private final WorkspaceRepository workspaces;
@@ -77,7 +82,7 @@ public class WorkspaceAvatarService {
         this.tx = new TransactionTemplate(txm);
     }
 
-    private record Upload(UUID id, String key, String contentType, UUID createdBy) {}
+    private record Upload(UUID id, String key, String contentType, UUID createdBy, Instant expiresAt) {}
 
     public AvatarUploadResponse startUpload(UUID workspaceId, String contentType, long size) {
         Format format = Format.fromMimeType(contentType).orElseThrow(WorkspaceAvatarService::unsupported);
@@ -128,22 +133,41 @@ public class WorkspaceAvatarService {
             reject(upload, new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_IMAGE",
                     "The file's contents don't match its type."));
         }
-        // 3. Apply under the workspace lock, re-checking permission and that the upload is unused.
-        return tx.execute(s -> {
-            AccessContext a = access.requireLocked(workspaceId, WorkspacePermission.UPDATE_SETTINGS);
-            int claimed = jdbc.update("update storage_uploads set confirmed_at = ? where id = ? and confirmed_at is null",
-                    Timestamp.from(clock.instant()), upload.id());
-            if (claimed != 1) throw uploadNotFound();
-            Workspace w = a.workspace();
-            String previous = w.getAvatarKey();
-            w.changeAvatar(upload.key(), clock.instant());
-            workspaces.saveAndFlush(w);
-            audit.record(AuditEvent.inWorkspace("workspace.avatar_changed", w.getId(), a.userId(), ctx.ipHash())
-                    .on("WORKSPACE", w.getId()).with(Map.of("format", img.format().name(),
-                            "width", img.width(), "height", img.height(), "bytes", data.length)));
-            deleteAfterCommit(previous);
-            return views.detail(w, a.role());
-        });
+        // 3. Store the validated bytes under a new key no upload URL can write: the URL stays valid
+        //    until it expires, so the upload object may have changed since it was read. Queued for
+        //    deletion first, so a crash before the avatar is recorded can't orphan the copy.
+        String key = AvatarKeys.newKey(workspaceId, Ids.newId(), img.format());
+        queueDeletion(key, clock.instant().plus(STRAY_OBJECT_GRACE));
+        storage.put(key, data, img.format().mimeType);
+        // 4. Apply under the workspace lock, re-checking permission and that the upload is unused.
+        WorkspaceDetail out = null;
+        try {
+            out = tx.execute(s -> {
+                AccessContext a = access.requireLocked(workspaceId, WorkspacePermission.UPDATE_SETTINGS);
+                int claimed = jdbc.update(
+                        "update storage_uploads set confirmed_at = ? where id = ? and confirmed_at is null",
+                        Timestamp.from(clock.instant()), upload.id());
+                if (claimed != 1) throw uploadNotFound();
+                Workspace w = a.workspace();
+                String previous = w.getAvatarKey();
+                w.changeAvatar(key, clock.instant());
+                workspaces.saveAndFlush(w);
+                jdbc.update("delete from storage_deletions where object_key = ?", key);
+                queueDeletion(upload.key(), upload.expiresAt());
+                audit.record(AuditEvent.inWorkspace("workspace.avatar_changed", w.getId(), a.userId(), ctx.ipHash())
+                        .on("WORKSPACE", w.getId()).with(Map.of("format", img.format().name(),
+                                "width", img.width(), "height", img.height(), "bytes", data.length)));
+                deleteAfterCommit(previous);
+                return views.detail(w, a.role());
+            });
+            return out;
+        } finally {
+            if (out != null) {
+                deleteQuietly(upload.key()); // now; the queue entry catches anything re-sent until expiry
+            } else {
+                deleteQuietly(key); // not recorded by this call; its queue entry stays as a backstop
+            }
+        }
     }
 
     public WorkspaceDetail remove(UUID workspaceId, RequestContext ctx) {
@@ -177,23 +201,38 @@ public class WorkspaceAvatarService {
 
     private Upload findPending(UUID workspaceId, UUID uploadId, UUID userId) {
         return jdbc.query("""
-                select id, object_key, content_type, created_by from storage_uploads
+                select id, object_key, content_type, created_by, expires_at from storage_uploads
                  where id = ? and workspace_id = ? and purpose = ? and created_by = ? and confirmed_at is null
                    and expires_at > ?""",
-                (rs, i) -> new Upload((UUID) rs.getObject(1), rs.getString(2), rs.getString(3), (UUID) rs.getObject(4)),
+                (rs, i) -> new Upload((UUID) rs.getObject(1), rs.getString(2), rs.getString(3), (UUID) rs.getObject(4),
+                        rs.getTimestamp(5).toInstant()),
                 uploadId, workspaceId, PURPOSE, userId, Timestamp.from(clock.instant()))
                 .stream().findFirst().orElseThrow(WorkspaceAvatarService::uploadNotFound);
     }
 
-    /** Throws {@code error} after deleting the rejected object and its pending row. */
+    /**
+     * Throws {@code error} after deleting the rejected object and its pending row. The URL can still
+     * re-create the object until it expires, so the key is queued for deletion until then.
+     */
     private void reject(Upload upload, ApiException error) {
         deleteQuietly(upload.key());
-        jdbc.update("delete from storage_uploads where id = ? and confirmed_at is null", upload.id());
+        tx.executeWithoutResult(s -> {
+            if (jdbc.update("delete from storage_uploads where id = ? and confirmed_at is null", upload.id()) == 1) {
+                queueDeletion(upload.key(), upload.expiresAt());
+            }
+        });
         throw error;
     }
 
+    /** Deleted by the storage deletion queue ({@code AttachmentMaintenance}) once due. */
+    private void queueDeletion(String key, Instant due) {
+        jdbc.update("insert into storage_deletions (object_key, next_try_at) values (?, ?)", key, Timestamp.from(due));
+    }
+
+    /** Queues {@code key} for deletion (in the current transaction) and deletes it after commit. */
     private void deleteAfterCommit(String key) {
         if (key == null) return;
+        queueDeletion(key, clock.instant());
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {

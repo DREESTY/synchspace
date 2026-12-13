@@ -867,7 +867,7 @@ Owner decisions: **C1** correct the docs, no `Idempotency-Key` header; **C5** `D
 Nothing here is resolved; each item stays until a change fixes it or the owner closes it. Sources: the review sections above and `docs/PHASE_4_PLAN.md`.
 
 **Security follow-up (separate change, not part of Phase 4):**
-1. **Workspace avatar storage swap (Phase 3).** The avatar upload is validated, but the presigned object can be overwritten afterwards, the weakness M7 fixed for attachments. Apply the same fix (copy the validated bytes to a key the client never had). Accepted Phase 3 risk, unchanged: a presigned avatar URL works for whoever holds it for 10 minutes.
+1. ~~**Workspace avatar storage swap (Phase 3).**~~ — **fixed in M0** (branch `fix/workspace-avatar-storage-swap`, before Phase 5): confirm now writes the validated bytes to a new server-only key, which becomes the avatar; the upload key is deleted and queued in `storage_deletions` until its URL expires; rejected uploads are queued the same way; replaced and removed avatars are queued too. Regression tests in `WorkspaceAvatarIntegrationTest` (overwrite after confirm, rejected upload, concurrent confirms, replace and remove). No migration. Accepted Phase 3 risk, unchanged: a presigned avatar URL works for whoever holds it for 10 minutes.
 
 **Open Phase 4 limitations, by severity:**
 - **Medium (M6):** if the backend takes longer than 15 s to authorize a collab connection, the session drops and retries every ~16 s instead of waiting. Bounded, no leak.
@@ -899,7 +899,7 @@ Nothing here is resolved; each item stays until a change fixes it or the owner c
 - **Residual (M4):** writes applied between the backend's revocation COMMIT and the Redis event's delivery (milliseconds; bounded by the write lease when the channel is untrusted).
 
 **CI, test coverage and tooling:**
-- **D12:** GitHub Actions targeting Node 20, and `actions/setup-java@v4`, are deprecated. Not bumped in Phase 4: it needs a CI run to verify.
+- ~~**D12:**~~ — updated in M0: `actions/checkout@v7`, `actions/setup-java@v6`, `actions/setup-node@v7`, `actions/upload-artifact@v7` and `pnpm/action-setup@v5`, all on Node 24. `pnpm/action-setup` stays on v5: v6 also changes how pnpm itself is bootstrapped (via pnpm 11), which this change doesn't need.
 - **D8:** e2e runs in Chromium only, with one worker; no Firefox or WebKit project.
 - Responsive checks cover layout, not visual regression.
 - The 30-day purges and the invitation sweeper are verified in backend tests; e2e ages rows instead of waiting.
@@ -934,5 +934,5 @@ Phase 1 implementation notes:
 
 ## Next steps
 - Phase 4 is merged (PR #5). Phase 5 has not started; it needs a plan and the owner's approval first. Its scope as the approved decisions leave it, and what must be recovered first (Scenarios B, F and G), are in `docs/ARCHITECTURE.md` §11, "Phase 5 scope".
-- Before or alongside Phase 5: the workspace avatar security follow-up (below).
+- M0 (before Phase 5, approved 2026-12-14): the workspace avatar security fix and the D12 CI action updates, in their own PR. Phase 5 M1 (the fan-out spike) starts only after M0 is merged.
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.
