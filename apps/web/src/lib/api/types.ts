@@ -96,3 +96,52 @@ export type AuditPage = { items: AuditEvent[]; nextCursor?: string };
 export type AvatarUpload = Strict<Schemas['AvatarUploadResponse'], 'headers'>;
 export type CreateWorkspaceInput = Schemas['CreateWorkspaceRequest'];
 export type UpdateWorkspaceInput = Schemas['UpdateWorkspaceRequest'];
+
+export type DocumentVisibility = NonNullable<Schemas['DocumentDetail']['visibility']>;
+export type DocumentAccess = NonNullable<Schemas['DocumentDetail']['access']>;
+export type DocumentPathItem = Strict<Schemas['PathItem'], 'iconEmoji'>;
+export type DocumentDetail = Omit<
+  Strict<Schemas['DocumentDetail'], 'parentId' | 'iconEmoji' | 'lastEditorId'>,
+  'path'
+> & { path: DocumentPathItem[] };
+export type DocumentSummary = Strict<Schemas['DocumentSummary'], 'parentId' | 'iconEmoji'>;
+export type BuiltInTemplate = Strict<Schemas['BuiltInTemplateSummary']>;
+export type WorkspaceTemplate = Strict<Schemas['TemplateSummary'], 'iconEmoji'>;
+export type TemplateList = { builtIn: BuiltInTemplate[]; workspace: WorkspaceTemplate[] };
+export type SaveAsTemplateInput = Schemas['SaveAsTemplateRequest'];
+export type DocumentPage = { items: DocumentSummary[]; nextCursor?: string };
+export type TrashItem = Strict<Schemas['TrashItem'], 'iconEmoji'>;
+export type TrashPage = { items: TrashItem[]; nextCursor?: string };
+export type RecentItem = Strict<Schemas['RecentItem'], 'iconEmoji'>;
+export type RecentList = { items: RecentItem[] };
+export type CreateDocumentInput = Schemas['CreateDocumentRequest'];
+export type UpdateDocumentInput = Schemas['UpdateDocumentRequest'];
+export type MoveDocumentInput = Schemas['MoveDocumentRequest'];
+
+export type DocumentPersonRef = Strict<Schemas['DocumentPersonRef'], 'fullName' | 'username'>;
+export type GrantableAccess = Exclude<DocumentAccess, 'NONE' | 'MANAGE'>;
+export type DocumentGrant = Omit<
+  Strict<Schemas['GrantView'], 'fullName' | 'username'>,
+  'access'
+> & { access: GrantableAccess };
+/** `grants` is present only for those who may share the page. */
+export type DocumentAccessView = Omit<
+  Strict<Schemas['AccessView'], 'grants'>,
+  'owner' | 'grants'
+> & { owner: DocumentPersonRef; grants?: DocumentGrant[] };
+export type TransferResult = Strict<Schemas['TransferResult']>;
+export type PrivateDocumentItem = Omit<
+  Strict<Schemas['PrivateDocumentItem'], 'iconEmoji'>,
+  'owner'
+> & { owner: DocumentPersonRef };
+export type PrivateDocumentPage = { items: PrivateDocumentItem[]; nextCursor?: string };
+
+// ---- attachments (Phase 4 M7)
+export type AttachmentView = Omit<
+  Strict<Schemas['AttachmentView'], 'width' | 'height' | 'uploaderId'>,
+  'kind'
+> & { kind: 'IMAGE' | 'PDF' };
+export type AttachmentList = { items: AttachmentView[] };
+export type UploadTicket = Strict<Schemas['UploadTicket'], 'headers'>;
+export type DownloadLink = Strict<Schemas['DownloadLink']>;
+export type StorageUsage = Strict<Schemas['StorageUsage']>;

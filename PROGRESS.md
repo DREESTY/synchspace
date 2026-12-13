@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-10 (Phase 3 M8)_
+_Last updated: 2026-12-12 (Phase 4 M7 security and reliability review)_
 
 ## Milestones
 | Phase | Status |
@@ -8,8 +8,8 @@ _Last updated: 2026-12-10 (Phase 3 M8)_
 | 0 Architecture & planning | ✅ Approved (owner continued to Phase 1) |
 | 1 Foundation | ✅ Merged (PR #1), CI green |
 | 2 Authentication | ✅ Merged (PR #2), CI green |
-| 3 Workspaces | 🟡 In progress on `phase-3-workspaces` (see below) |
-| 4 Documents | ⏳ Pending |
+| 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
+| 4 Documents | 🟡 M1–M9 complete and committed locally on `phase-4-documents` (plan: `docs/PHASE_4_PLAN.md`, approved 2026-12-11); awaiting owner review, push, CI and merge |
 | 5 Real-time collaboration | ⏳ Pending |
 | 6 Offline-first | ⏳ Pending |
 | 7 History & comments | ⏳ Pending |
@@ -165,7 +165,7 @@ Other M6 notes:
 
 Known limits (by design, to revisit): rate-limit windows are fixed, not sliding; the duplicate-email path does the same Argon2 work as the new-account path, but its response timing isn't measured by a test. Concurrent refreshes from two tabs of one browser are treated as reuse by the server, so the client serialises them (Web Locks, verified in M5). Browsers without Web Locks (very old ones) fall back to per-tab single-flight only. If a refresh response is lost in transit after the server rotated the token, the next refresh looks like reuse and ends the session, so the user signs in again; a short reuse grace window could soften this later. The theme boot script is inline, so the Phase 10 CSP will need its hash.
 
-## Phase 3 — Workspaces (in progress)
+## Phase 3 — Workspaces (merged, PR #3)
 Decisions (owner-approved 2026-12-10): extend the append-only `audit_logs` (no second audit table); workspace avatars via MinIO and an S3-compatible storage abstraction (PNG/JPEG/WebP, ≤ 1 MB, contents validated, private, short-lived presigned URLs); only the owner grants or revokes ADMIN, admins manage editors and viewers; deleted workspaces restorable for 30 days, then purged to a tombstone; Radix UI primitives for dialogs, menus and popovers.
 
 | Milestone | Status | Verified by |
@@ -391,6 +391,468 @@ M8 details:
 - Responsive checks cover layout and navigation, not visual regression.
 - Hash-only `/invite` link changes (`#token=A` → `#token=B` without a reload) keep the first token. A new link opened from an email is a fresh load, so this does not affect users.
 
+## Phase 4 — Documents (complete locally; awaiting review, push and CI)
+Decisions (owner-approved 2026-12-11, details in `docs/PHASE_4_PLAN.md`):
+- **A.** Document content is Yjs, persisted by the collab server, from the start.
+- **B.** One nested page tree, with no folders table.
+- **C.** Private documents: workspace OWNER/ADMIN can never read their content; they may see titles, transfer and delete, audited.
+- **D.** Authorization is backend-authoritative: a service token between collab and backend, and Redis revocation events.
+- **E.** New dependencies: TipTap, Hocuspocus provider and y-prosemirror.
+- **F.** Public share links move to Phase 7.
+
+| Milestone | Status | Verified by |
+|---|---|---|
+| M1 Schema + domain: V8 (`documents`, `document_permissions`, `document_snapshots`, `document_updates`, role grants), entities, repositories, `DocumentAccessPolicy`, fractional positions, tree rules | ✅ | `mvnw verify` 299/299 (35 new) (2026-12-11) |
+| M2 Document metadata API and tree: `DocumentService`/`DocumentController` (create with idempotent client ids, children, detail + path, rename/icon, move/reorder, trash/restore/permanent delete, trash list, recent), V9 `document_visits`, purge job, workspace purge cascade, web `lib/documents` | ✅ | `mvnw verify` 338/338 (39 new); JS 159/159 (9 new), lint/format/typecheck clean (2026-12-11); V8 + V9 applied to the local dev database |
+| M3 Sharing: member grants (VIEW/COMMENT/EDIT), visibility, ownership transfer, admin list of private pages, departure cleanup, `RevocationPublisher` (Redis, after commit), web client | ✅ | `mvnw verify` 361/361 (23 new); JS 162/162 (3 new), lint/format/typecheck clean (2026-12-11); no migration |
+| M4 Collaboration server: JWT (JWKS) auth, backend authorize channel (service token), Postgres Yjs persistence with commit acknowledgement, retry and compaction, Redis revocation subscriber (SESSION/USER events new), race guards, size limits, metrics | ✅ | `mvnw verify` 374/374 (13 new); collab integration 44/44 (real Postgres + Redis, injected DB and Redis failures) and unit 18/18; JS 177/177 (shared 10, collab 18, web 149; 1 new web test); Playwright e2e 35/35 (3 new, real backend + collab); lint/format/typecheck clean (2026-12-11); no migration |
+| M5 Document tree, trash and sharing UI: lazy sidebar tree (ARIA tree, keyboard, drag and drop + "Move to…"/Move up/down, optimistic moves with rollback), Pages index, page view with path breadcrumbs, trash, share dialog, admin private-pages list | ✅ | `mvnw verify` 374/374 (no backend change); JS 202/202 (shared 10, collab 18, web 174; 25 new web tests); collab integration 44/44; Playwright e2e 41/41 (6 new documents scenarios, real backend + collab); format/lint/typecheck exit 0, builds OK (2026-12-12); no migration |
+| M6 Collaborative editor: TipTap 3 on Yjs via `@hocuspocus/provider`, shared schema with link sanitising and palette colours, toolbar, selection toolbar and `/` menu, live carets and presence (server-stamped awareness), acknowledgement-based save status, read-only VIEW/COMMENT, lost-access state, inline title, unsaved-changes guards; security review fixes (presence validation and limits, `SafeCodeBlock`, pending changes kept across navigation, honest "Not saved" status) | ✅ | After the security review (commit `205b309`): `mvnw verify` 374/374 (no backend change); JS unit 292/292 (shared 58, collab 18, web 216; 90 new since M5); collab integration 51/51 (7 new); Playwright e2e 49/49 (8 new editor scenarios, real stack incl. a collab restart); format/lint/typecheck exit 0, builds OK (2026-12-12); no migration |
+| M7 Attachments: PNG/JPEG/WebP/PDF via presigned PUT + byte validation on confirm, V10 (`attachments`, `storage_deletions` queue via trigger), page-scoped access, 60 s download links, quota and limits, image and PDF nodes (insert after upload, Yjs-relative position), Files section, storage settings | ✅ | `mvnw verify` 423/423 (49 new); JS unit 329/329 (shared 62, collab 18, web 249; 37 new); collab integration 51/51; Playwright e2e 54/54 (5 new); format/lint/typecheck exit 0, builds OK (2026-12-12); migration V10 |
+| M8 Templates, duplication and server-side content rules: V11 content sources, built-in and workspace templates, duplicates with file copies, Yjs update validation against shared rules; security review fixes | ✅ | `mvnw clean verify` 442/442; JS unit 459/459; collab integration 67/67; Playwright e2e 58/58 (2026-12-13); migration V11 |
+| M9 Integration and QA: lifecycle, revocation, accessibility and responsive e2e; authorization matrix, idempotency, consistency and performance tests; audit `DOCUMENT` filter; fixes for stuck revoked editors, lost acknowledgements and accessibility | ✅ | see "M9 — integration, end-to-end and phase QA" below (2026-12-13); no migration |
+
+### M1 — schema, domain model, access policy
+- **Policy** (`DocumentAccessPolicyTest`, 11 tests): every role × visibility × ownership × grant × trash combination (64 live + 64 trashed + non-members) against a hand-written table. A dedicated test asserts that workspace OWNER/ADMIN get NONE on someone else's private document, live or trashed, while still being able to list, transfer and delete it. Grants never lower access and never give MANAGE.
+- **Database invariants** (`DocumentSchemaIntegrationTest`, 12 tests, raw SQL as each role):
+  - a parent in another workspace is rejected (composite FK); so are self-parents, non-v7 ids, bad positions, templates with a parent and half-trashed rows;
+  - grants only go to members of the document's workspace and are deleted with the membership;
+  - SQL sibling order equals Java order;
+  - ancestor and subtree queries are bounded even on a corrupted cycle;
+  - optimistic locking works.
+- **Role split** (same test): the app role has no access to Yjs state (read, write or sequence). The collab role reads only `documents(id, workspace_id, deleted_at)`, can't write documents or read grants, members or users, and fully manages the Yjs tables. Purging a subtree as the app role removes its Yjs state through the cascade.
+- **Upgrade** (`MigrationUpgradeIntegrationTest`, new case): a Phase 3 database with a workspace and members migrates to V8; data is kept, documents and grants work, and the role split holds.
+- **Domain** (`PositionsTest`, `DocumentDomainTest`, 11 tests): position keys stay ordered over 2,000 random inserts; 500 appends or prepends keep keys ≤ 20 characters; trash/restore are all-or-nothing; grant levels are VIEW/COMMENT/EDIT only; cycle and depth refusals.
+
+### M2 — document metadata API and tree
+- **Authorization** (`DocumentAuthorizationIntegrationTest`, 12 tests, through HTTP):
+  - workspace OWNER and ADMIN get 404 on someone else's private page on every path (detail, children, rename, move, visit, create under it). The body is identical to a page that doesn't exist; the page is absent from their tree, `path`, `hasChildren` and recent list;
+  - admins can still trash, restore and delete it with no content returned;
+  - grants open a page (admins included) and stop at that page;
+  - VIEWERs change nothing (403, each refusal audited);
+  - EDITORs edit but only manage their own pages;
+  - moving needs EDIT on both parents;
+  - non-members get `WORKSPACE_NOT_FOUND` on all 11 endpoints, and so does a member as soon as they're removed;
+  - ids from another workspace never resolve, even for the owner of both;
+  - archived workspaces hide their pages.
+- **Tree and lifecycle** (`DocumentApiIntegrationTest`, 17 tests):
+  - nested creation with order, path and `hasChildren`;
+  - visibility inheritance;
+  - idempotent create (same user 200 with current state; another user or workspace 409; non-v7 400; trashed 409);
+  - 10-level depth limit;
+  - rename/icon with version conflicts;
+  - reorder (before/after/between/end) and reparent;
+  - cycle and depth refusals on move;
+  - 120 inserts at one spot stay ordered across pages, plus a forced rebalance;
+  - trash takes the subtree and restore brings back exactly that batch;
+  - a separately trashed child stays trashed;
+  - orphan restore goes to the top level;
+  - permanent delete removes the subtree and its Yjs state;
+  - the retention job purges only due batches;
+  - a workspace purge deletes documents, visits and Yjs state;
+  - recent is per user, access-checked and capped at 50;
+  - audit metadata never contains titles.
+- **Concurrency** (`DocumentTreeConcurrencyIntegrationTest`, 6 tests: parallel requests released from a barrier):
+  - crossed moves (A→B ∥ B→A, 10 rounds) and depth races (two moves each valid alone, 12 levels together) always end with exactly one refusal;
+  - a create under a page being moved deep stays within the limit;
+  - 8 parallel creates get distinct positions;
+  - 4 parallel retries of one create make one page and one audit row;
+  - trash ∥ move-under leaves no live child of a trashed page.
+  - With the advisory lock disabled, all 6 fail (a real A↔B cycle formed), so they test the lock.
+- **Schema**: V9 installed by the migrator; visits only for members of the document's workspace, removed with the document or the membership; collab role can't read visits. The upgrade test now migrates Phase 3 → V9.
+- **Web** (`lib/documents`): typed API client, TanStack hooks, error messages (missing and hidden pages share one message), dependency-free UUIDv7 ids. The create id is a mutation variable, so a retry re-sends the same id (tested). Document audit labels are added, with no titles.
+- **Local dev database**: the backend started against Compose and applied V8 and V9 to the existing Phase 3 data; `api-types` was regenerated from it.
+
+### M3 — sharing with members
+- **Matrix through HTTP** (`DocumentSharingIntegrationTest`): every workspace role × visibility × ownership × grant level (64 combinations) answers as `DocumentAccessPolicy` says, on reading, the access summary, the grant list and renaming.
+- **Grants:**
+  - an owner shares a private page; access is raised, then revoked, and the very next request (same token) gets 404;
+  - grantees can't re-share or see the grant list;
+  - grants are idempotent;
+  - refused: self, the owner, non-members (also members of another workspace), NONE/MANAGE, and above COMMENT for viewers.
+- **Viewer cap:** a demoted editor drops to COMMENT on their own pages and on grants they hold, immediately; they can no longer share, change visibility or transfer.
+- **Admins:**
+  - they share WORKSPACE pages but get 404 on every sharing path of a private page;
+  - the private list shows title, owner and dates only, and is for OWNER/ADMIN only.
+- **Visibility:** going private keeps only the owner's grants; then 404 for the others. Version conflicts and no-ops are covered.
+- **Transfer:**
+  - the owner can hand a page on and stay on it via `previousOwnerAccess`;
+  - the response carries identifiers only;
+  - refusals: viewer, non-member, already owner, stale version, trashed page;
+  - an admin taking someone else's private page for themselves gets 403 (audited).
+- **Departures:** on removal or leave, grants go (also in the database), private pages are kept and listed with `ownerIsMember=false`, and the audit counts both. An admin then transfers or deletes those pages without reading them.
+- **IDOR:** another workspace's page or member never resolves; non-members get the workspace 404 on all sharing endpoints.
+- **Revocation and concurrency** (`DocumentRevocationIntegrationTest`):
+  - events are received on the real Redis channel for grant, visibility, transfer, trash, purge, role change, removal, leave and archive;
+  - nothing is published for refused requests or a rolled-back transaction;
+  - concurrent grants to one member leave one row;
+  - a grant racing the member's removal never outlives the membership;
+  - going private while an admin shares never keeps the admin's grant;
+  - grant ∥ revoke ends consistently;
+  - two admins transferring at once: one wins, one gets 409.
+  - With the document row lock disabled, 2 of these fail (including an admin grant surviving on a private page).
+- **Security finding fixed:** the M1 policy let workspace OWNER/ADMIN transfer someone else's private page to themselves (a read by another route). It is now refused, with policy tests.
+- **API types:** a new DTO named `PersonRef` collided with the existing invitation `PersonRef` schema and replaced it in the OpenAPI output. Caught in the generated-types diff and renamed to `DocumentPersonRef`; the existing schema is unchanged.
+
+### M4 — collaboration server
+- **Backend authorize channel** (`CollabAuthorizeIntegrationTest`, 11 tests):
+  - only the service token opens `/internal/**`, and the path is absent from OpenAPI;
+  - malformed requests are refused;
+  - the 64-combination role × visibility × ownership × grant matrix answers as `DocumentAccessPolicy` says;
+  - OWNER/ADMIN get 404 on someone else's private page (CONNECT refusals audited, RECHECK not);
+  - tampered, expired, wrong-issuer, wrong-audience and foreign-key tokens are 401;
+  - a revoked session, a disabled user or a stale token version is refused at once;
+  - logout, session revocation and password change publish `SESSION`/`USER` events;
+  - trashed, unknown and other-workspace pages are 404; archived and deleted workspaces are refused;
+  - grants and membership changes apply on the next check;
+  - a re-invited member owns their pages again but gets no old grants back.
+- **Collab integration** (`pnpm --filter @syncspace/collab test:integration`, real Postgres and Redis, real backend replaced by a contract-faithful fake with real RS256 keys):
+  - **Persistence** (10):
+    - restart round trip;
+    - the acknowledgement only after COMMIT (commit held);
+    - a database outage: no acknowledgement, retried with backoff, stored and acknowledged on recovery without another edit;
+    - the server stopped while the database is down: the client resends its unacknowledged updates and nothing is lost;
+    - a load failure refuses the client instead of serving an empty document;
+    - compaction, including garbage collection of deletions;
+    - a compaction crash rolls back fully;
+    - appends racing compactions from separate connections lose nothing;
+    - a purge closes the room with `document-deleted`;
+    - Redis down: editing and acknowledgements continue.
+  - **Collaboration** (5):
+    - 5 concurrent writers at one position converge, on the server and in storage;
+    - offline edits merge on reconnect;
+    - VIEW and COMMENT updates are dropped server-side;
+    - the update and document size limits apply.
+  - **Authentication** (11):
+    - EDIT/MANAGE open read-write, VIEW/COMMENT read-only;
+    - 9 kinds of bad token are refused locally, without any backend call;
+    - JWKS rotation and key removal;
+    - unknown-`kid` refetches are rate-limited;
+    - only canonical room names are accepted, and the right page under another workspace's room is refused;
+    - an admin refused on a private page receives no content at all;
+    - a revoked session is refused;
+    - the backend or JWKS being down gives `unavailable`;
+    - token expiry closes with `token-expired`;
+    - a refreshed token keeps the connection;
+    - switching to another user's token closes it.
+  - **Revocation** (10):
+    - a grant revocation closes the connection in under 1 s;
+    - **the race:** writes sent after the event, while the backend is still deciding, are never applied, relayed or stored;
+    - downgrade to read-only and upgrade back without reconnecting;
+    - SESSION/WORKSPACE/USER events are scoped correctly;
+    - trash and purge events close the room;
+    - **an event during the connect check** discards the stale "yes" and refuses;
+    - the periodic re-check closes revoked connections while Redis is down;
+    - a killed subscription re-checks everything on reconnect;
+    - fail-closed on events and fail-open on the sweep when the backend is down;
+    - an unknown event re-checks all connections.
+  - **Mutation check:** without the message gate, the race test sees `AFTER-1 AFTER-2` applied. Without the stale-answer rule, the connect-race test admits the user. Both guards were restored afterwards.
+- **Collab unit** (14): JWT verification (algorithms, `crit`, leeway, claim shapes), the JWKS cache, room names, revocation event parsing and scoping, production refusal of the development service token, and health.
+- **End to end** (`e2e/tests/collab.spec.ts`, real backend, collab and web): see the evidence above. The private page is refused for a member without a grant and for the workspace OWNER/ADMIN. COMMENT is read-only, raising it to EDIT applies live, and revocation closes the connection. Removing a member closes their connection; forged tokens are refused; logout closes and blocks the session. `/internal` is not reachable through the web origin, and the backend refuses it without the service token.
+- **Security notes:**
+  - the service token is never sent to browsers;
+  - no document content appears in logs (only names, sizes and counts);
+  - *residual*: updates applied between the backend's COMMIT of a revocation and the Redis delivery of its event (milliseconds; up to one sweep interval if Redis is down);
+  - presence (awareness) identity is not stamped by the server yet (M7);
+  - updates not yet acknowledged when an instance stops while the database is down are kept only by the clients, which resend them.
+- **Re-invite rule** (owner decision, 2026-12-11): a former member invited back with the same account owns their earlier pages again, but no old grants are restored.
+- **Security review: revocation while Redis is down** (owner request before approval, 2026-12-12).
+  - **What was found.** A revoked editor could keep writing, and be acknowledged, for up to 60 s (the periodic re-check) while Redis was down. A half-open Redis connection, or a single event the backend failed to publish, was never noticed at all.
+  - **What was built.**
+    - The backend publishes a heartbeat every second with a count of failed publishes (`RevocationHeartbeat`).
+    - Collab trusts the channel only while heartbeats arrive with no gap. Writes are applied only within a 3 s *write lease* of known-good access; otherwise they wait for a fail-closed backend check.
+    - Readers are re-checked every 10 s (fail-open) while the channel is untrusted.
+    - Shutdown no longer hangs on a half-open Redis connection.
+  - **Trade-off** (ARCHITECTURE §4a): while the channel is untrusted, writers need the backend: one check per writer per 3 s, and `unavailable` if it is down, without losing the edit.
+  - **Tests.**
+    - `RevocationHeartbeatTest` (2): heartbeats on the real channel; a failed publish is counted.
+    - `redis-outage.test.ts` (8, a TCP proxy cuts or blackholes Redis on cue):
+      - no backend call per write while trusted;
+      - half-open Redis: the revoked write is refused, never stored, never acknowledged;
+      - Redis down: about one check per lease, readers untouched;
+      - Redis and backend down: fails closed and nothing is lost;
+      - a lost publish is caught by the failure count;
+      - a backend restart counts as a gap;
+      - everything is re-checked before trust returns;
+      - the degraded reader sweep.
+    - Unit (4): the write classifier and the heartbeat event.
+    - Mutation-checked: without the lease or the failure-count rule, the tests fail.
+
+### M5 — document tree, trash and sharing UI
+- **Sidebar tree** (`components/documents/page-tree.tsx`): one TanStack Query per parent, loaded only when a page is opened; follows the WAI-ARIA tree pattern (`tree`/`treeitem`/`group`, `aria-expanded`, `aria-level`, one tab stop, arrows, Home/End, Enter opens). The way to the open page expands by itself and the page is marked.
+- **Moving.** Drag and drop (onto a page: inside it; its top or bottom edge: before or after it), or the menu: **Move to…** (a destination picker), **Move up/down**. A move shows at once and is undone if the server refuses it, with the API's message.
+- **Actions follow the API's rules** (`lib/documents/tree.ts` mirrors `DocumentAccessPolicy`): viewers can't create; edit actions need EDIT; trash needs the owner or a workspace OWNER/ADMIN; sharing controls only with full access. The API still decides; a refusal is shown as returned.
+- **Pages** (`/w/[slug]/documents`, was a placeholder): recently opened and all top-level pages, New page.
+- **A page** (`/w/[slug]/d/[docId]`): title, visibility, your access, sub-pages, actions; records the visit. Missing and not-yours pages look the same. (The editor arrived in M6.)
+- **Breadcrumbs** show the page's path (ancestors you can see), then its title.
+- **Trash** (`/documents/trash`): restore, delete for good after confirming, days left.
+- **Share dialog**: visibility, people with access (change, remove, effective access a role limits), add a current member (viewers capped at comment), transfer ownership (non-viewers; the owner may keep access).
+- **Private pages** (`/documents/private`, OWNER/ADMIN): title, owner, "left the workspace" and a filter for it, transfer (never to yourself), trash. No link to open: the API would refuse it.
+- **Found and fixed:** a second move started before the first move's refetch landed sent the old version and was refused as a conflict with the user's own first move. The move's result now updates the cached version at once (test, mutation-checked). Also fixed in `applyMove`: undo restored a snapshot taken after the move when the new parent was in the same list.
+- **Tests.** Component (Vitest, real providers, mocked API): tree lazy load, keyboard, optimistic move and rollback, back-to-back moves, role-aware actions, current page; share dialog by access; trash; private list; index; page view; tree model; breadcrumbs. E2E `documents.spec.ts` (6, real stack): nested structure, move, reorder and drag survive a reload; trash cascade and restore; private page hidden then shared VIEW; viewer cannot create; admin sees the title, cannot open it, transfers a departed member's page; the tree in the mobile drawer. `responsive.spec.ts` now covers the Pages index.
+- **Test stability:** the first full run failed one new web test under parallel load (a 1 s Testing Library wait ran out while the dialog loaded); the same cause explains the Phase 3 `members`/`invite-dialog` one-off failures. `src/test/setup.ts` now sets `asyncUtilTimeout` to 5 s; a wrong result still fails. Web suite then green 3/3 runs, and again in the full JS run.
+- **Screenshots:** `docs/screenshots/phase-4-m5-page-tree.png`, `docs/screenshots/phase-4-m5-share-dialog.png` (test data, real stack).
+
+![Page tree](docs/screenshots/phase-4-m5-page-tree.png)
+
+![Share dialog](docs/screenshots/phase-4-m5-share-dialog.png)
+
+### M6 — collaborative editor
+- **Editor** (`components/editor/`, loaded with `next/dynamic` on page routes only): TipTap 3 on the page's Yjs document through `@hocuspocus/provider`; no other persistence path. Paragraphs, H1–H3, bold, italic, underline, strikethrough, inline code, text colour and highlight (fixed palettes), bulleted, numbered and check lists, quote, code block, divider, links, alignment, undo/redo (Yjs history), shortcuts (Mod-B/I/U/K, Markdown-style input rules), an empty-page placeholder.
+- **Toolbar** (`role=toolbar`, one tab stop, arrow keys, `aria-pressed`, labelled colour and alignment menus) in a sticky bar with presence and save status; a **selection toolbar** for quick marks; a **`/` menu** (listbox, filter as you type, arrows, Enter or Tab, Escape; announced through `aria-activedescendant`; not in code blocks).
+- **Schema in one place** (`packages/shared/src/editor`, exported as `@syncspace/shared/editor`): `documentExtensions()`, `SafeLink`, palette text colour and highlight, `safeHref` (http, https and mailto only; no credentials, control characters or over-long URLs; a bare host gets `https://`). Links are re-checked when rendered and always carry `rel="noopener noreferrer nofollow"` and `target=_blank`. Colours are stored as palette names in `data-*` attributes, never as CSS. Paste goes through the schema: unknown tags, attributes, styles and handlers are dropped.
+- **Collaboration**: live carets and selections labelled with names from the member list; presence avatars; the collab server now stamps awareness with the verified user id and keeps one connection from overwriting another's (`apps/collab/src/extensions/presence.ts`).
+- **Save status** (`lib/collab/`): Connecting, Saving, Saved, Offline, Reconnecting, Not saved, Lost access, Signed out. "Saved" means a `persisted` snapshot covers every local change (`Y.snapshotContainsUpdate`). Backoff 1 s to 30 s with jitter, immediate retry when the browser is back online, token refresh through `refreshSession()` before expiry and after a refusal, a 15 s handshake watchdog, no reconnect after `access-revoked`/`not-found`/`document-deleted` (content hidden, tree refreshed).
+- **Permissions**: the editor is editable only when the server opened a writable connection (VIEW and COMMENT are read-only, with their own notice; COMMENT stays read-only until comments exist). Toolbar, `/` menu, link dialog and title editing are not rendered for readers, and the server drops their writes anyway (tested with a raw client).
+- **Title**: edited in place by EDIT and OWNER (REST, with the page's version, conflicts shown and reloaded).
+- **Unsaved changes**: confirmation before signing out, and the browser's leave-page warning, while changes wait for acknowledgement and can still be saved; changes waiting when you move to another page in the app are kept and sent in the background (see the review below). Unconfirmed changes live only in the tab's memory (see "Known limitation" below).
+- **Found and fixed while testing:**
+  - the provider did not attach to the socket it was given, so nothing was sent;
+  - a socket that opens but never completes the handshake left the page waiting forever (the provider only checks sockets that have received a message). The session now drops and retries a handshake that hasn't finished in 15 s (unit test, mutation-checked; e2e restart test);
+  - refusals were counted up to three times per socket (auth message, CLOSE message, socket close).
+- **Tests:**
+  - shared: link sanitiser allow/deny tables, palettes, schema contents, JSON ⇄ Yjs round trip, render-time re-checks;
+  - collab integration `presence.test.ts` (6, mutation-checked): stamped id, field filtering, no overwriting or removing another's presence, readers present and removed on disconnect, malformed cursors dropped, at most 4 presences per connection; `revocation.test.ts` (+1): a revoked user's presence is removed for everyone else;
+  - shared: `presence.test.ts` (13): the cursor and colour validators; a schema-wide hostile-attribute render test;
+  - web unit: status rules (including `cannot-save` copy), acknowledgement tracker on real Yjs documents (deletions acknowledged only once stored), the session (watchdog, terminal closes, auth refusal limit, signed out, too large, acknowledgements, invalid peer cursors on a real editor, `release()` with and without pending changes, downgrade to view only);
+  - web components on a real TipTap editor with the production schema: hostile paste, safe link attributes, toolbar state and block type, toolbar tab stop, `/` menu (filter, insert, Escape, not in code), link dialog refuses unsafe URLs (mutation-checked), save indicator, presence bar;
+  - e2e `editor.spec.ts` (8, real stack): write and format, link dialog, title, reload; two people at once with presence, carets and convergence; VIEW and COMMENT read-only and server-side refusal; revocation while open; connection cut and offline, with changes acknowledged once and stored once; changes waiting for a lost connection survive moving to another page and are stored on reconnect; collab server restart mid-session; hostile paste in the browser.
+
+### M6 — security and reliability review
+Focused review of M6 before M7; no new features. Findings and outcome:
+- **High, fixed — a malformed cursor broke everyone else's editor.** Any member (a reader included) could publish presence with `cursor: {anchor: null, head: null}` or bad ids; the old check only looked at the keys. Each receiving editor's caret plugin then threw on every transaction, so remote changes stopped appearing for them, and their next keystroke wrote their stale view back over the others' work (reproduced in a probe: the colleague's paragraph vanished from the Yjs document). Fix: strict validation of the full relative-position shape (`isCaretCursor`, `packages/shared/src/presence.ts`) on the server, and the web session nulls any invalid peer cursor before the editor sees it. Tests: shared table (13), collab integration, web regression on a real editor (all mutation-checked).
+- **High, fixed — attribute injection through Yjs content.** Content written by other clients is not parsed through the schema. The code block's `language` became `class="language-…"` unchecked, so a modified client could put any of the app's CSS classes (for example a full-screen overlay) on other people's view of a page. `SafeCodeBlock` validates the language when parsing and rendering. Text alignment was already re-checked by the TipTap extension. New schema-wide test renders every node and mark attribute with hostile values and allows only known-safe `style`, `class` and `href` values and no handlers or `src` (mutation-checked).
+- **High, fixed — leaving a page silently discarded unsaved changes.** Moving to another page inside the app while changes waited (offline, reconnecting, in flight) destroyed the connection with them: client-side navigation fires no `beforeunload`. Now the editor calls `release()`: the connection stays up in the background (presence cleared) until the server confirms the changes or they become unsaveable; sign-out and tab-close warnings still count them. Unit tests and a new e2e test (connection cut, type, navigate away, reconnect → stored).
+- **High, fixed — the UI implied recovery that would not happen.** A too-large refusal said "Still retrying; keep this tab open" though nothing would retry; changes made just before a downgrade to view only showed as saving. New status `cannot-save` ("Not saved … couldn't be saved and won't be. Copy anything you need"), with the reason; the lost-access page now says how many changes were not saved; the sign-out confirmation and leave-page warning only count changes that can still be saved.
+- **Medium, fixed — presence flood:** one connection could add unlimited awareness client ids; now capped at 4 per connection per page (integration test).
+- **Medium, open — slow authorization vs. the 15 s watchdog:** if the backend takes longer than 15 s to authorize, the session drops and retries each 15 s instead of waiting; bounded (one attempt per ~16 s), no leak.
+- **Low, open:** after revocation the content stays in memory until the page unmounts (hidden at once, unmounted after the tree refresh); content from non-conforming clients with unknown node types is dropped by editors (the collab server does not validate content against the schema yet: owner-approved for M8 on 2026-12-12, see `docs/PHASE_4_PLAN.md` M8; an earlier note here said it was already planned there, which was not so); ordered-list `start` and task `checked` are not range-checked (plain attribute values, no injection); the read-only notice wording uses the REST access level; names come from the first 100 members.
+- **No issue found:** concurrent overwrite (CRDT; e2e convergence); "Saved" only after server persistence; database failure during an update (batch requeued, no acknowledgement); reconnect without duplicates or losses (e2e "exactly once"); id, name and avatar spoofing; hijacking or removing another connection's awareness; presence removed on disconnect and on revocation (new integration test); awareness only after authentication; Redis outage and missed revocation events (M4 lease and degraded re-checks); terminal close reasons never retried; no duplicate sockets from the watchdog; paste and link sanitising; a read-only editor writes nothing; dependencies pinned exactly (`@tiptap/extension-code-block` 3.35.2 now a direct dependency of shared, already in the tree through StarterKit).
+- **Known limitation — unsaved changes and closing the tab:** there is no local persistence yet. Changes the server hasn't confirmed exist only in the browser tab's memory, including those of a page you navigated away from whose connection is still trying in the background. They are lost if the tab or browser is closed, the page is reloaded, the browser crashes or the tab is forcibly closed. The browser's leave-page warning appears while such changes can still be saved, but only after the user has interacted with the page, and it cannot appear on a crash or forced closure. Offline-first local persistence is a later phase.
+- **Test fix during the review:** `documents.spec.ts` (M5) matched `getByText('Can view')` as a substring, which also matched the M6 read-only notice ("You can view this page…") once the editor had loaded; it now matches the badge exactly. The first full e2e run had this one failure (48 passed, 1 failed); the full rerun passed 49/49.
+- **Verified (2026-12-12, commit `205b309`):** format, lint, typecheck exit 0; JS unit 292/292 (shared 58, collab 18, web 216); builds OK; collab integration 51/51; backend `mvnw verify` 374/374; Playwright e2e 49/49 (real stack, Edge). New tests were checked by reverting each fix and seeing them fail.
+
+### M7 — attachments and file management
+- **Types:** PNG, JPEG, WebP and PDF only. SVG, HTML, GIF and everything else are refused, whatever their name or declared type says. The type is decided from the file's bytes on the server:
+  - images must decode completely (up to 8192 px a side, subsampled for bounded memory);
+  - PDFs need a `%PDF-1.x/2.x` header and an `%%EOF` trailer.
+- **Limits:** 10 MB per file; 1 GB per workspace (pending uploads included, under an advisory lock); 500 files per page. All are configurable.
+- **Storage:** a private MinIO bucket under random keys (`ws/{ws}/att/{uuidv7}`); metadata in `attachments` (V10).
+  - The browser uploads with a presigned PUT whose type and length are signed. It never gets storage credentials.
+  - Downloads use presigned GET links valid 60 s, each issued after a fresh access check, with a forced type and `Content-Disposition` carrying a sanitised name.
+- **Permissions:** follow the page.
+  - VIEW and COMMENT can list, view and download. EDIT and OWNER can also upload and delete.
+  - Admins get nothing on others' private pages; other pages and workspaces return 404.
+  - Revocation and trash stop new links at once, and an upload confirmed after access was lost is deleted. Restore brings files back.
+- **Lifecycle:** a trigger queues the storage object of every deleted row in the same transaction (file delete, page purge, workspace purge). Objects are deleted after commit, with retries and backoff. Abandoned uploads are swept with the avatar uploads.
+- **Editor:**
+  - **Inserting:** toolbar button and file picker, paste and drop. A node is inserted only after the server accepts the file, at a position that stays put while others edit (a Yjs relative position), and only if the editor is still open and writable. A failed upload never touches the Yjs document.
+  - **Images:** stored by id only (no URL or style). Width 25–100%, alignment and alt text; an "unavailable" state when deleted or not visible.
+  - **PDFs:** shown as a card with name, size, Open (new tab on the storage origin, never embedded) and Download.
+- **Files section** on every page: a thumbnail or PDF icon, name, size, dimensions and date; Open and Download; for editors, Delete with confirmation and an upload button or drop zone. Upload progress, success and errors show in a tray with live regions. Empty state; responsive; keyboard reachable.
+- **Settings:** a Storage card on the workspace General settings page shows usage against the quota.
+- **Not implemented, stated plainly:** no malware scanning; PDF contents are not inspected beyond the header and trailer; no EXIF stripping or re-encoding; no thumbnails (the list scales the original); a link already issued works for up to 60 s after revocation; images copied to another page show as unavailable there (M8 duplication will copy them). Production needs storage on its own origin. Server-side Yjs schema validation remains M8.
+- **Found and fixed during M7:**
+  - Filename sanitising lower-cased extensions and dropped `\n`/`\t` instead of turning them into spaces.
+  - An upload confirmed after access was revoked left its object in storage: the cleanup ran inside the transaction that threw, so it was rolled back. It now runs in its own transaction.
+  - The text-formatting toolbar appeared over a selected image.
+  - Several files uploaded at once were inserted in reverse order.
+- **Tests:** `AttachmentFilesTest` (32: type detection, refusals of HTML, SVG, GIF, zip, EXE, spoofed and truncated files, a PNG+HTML polyglot, large-image subsampling, filename sanitising, `Content-Disposition`); `AttachmentIntegrationTest` (16, real Postgres and MinIO: upload/confirm/link, unsupported and spoofed files deleted, size and signed length, sanitised names, VIEW/COMMENT vs EDIT/OWNER, private pages and admins, cross-page and cross-workspace ids, revocation mid-upload, delete, trash/restore/purge, workspace purge, abandoned uploads, storage-failure retry, concurrent confirms, concurrent quota); `MigrationUpgradeIntegrationTest` +1 (V10 on an M6 database); shared node tests (attributes, Yjs round trip, no `src`/`style`); web `attachments.test.ts` (24: accepted types, upload flow with a fake XHR, refusals before any bytes, retry, messages) and `attachment-nodes.test.tsx` (8: insertion order, position kept while a collaborator edits, nothing written when read-only or closed, hostile `<img>` paste, image/PDF views and unavailable states), storage settings card; e2e `attachments.spec.ts` (5, real stack: picker upload of image + PDF seen by a colleague and after reload, download name, paste and drop, resize/align/alt persisted, spoofed and SVG refused with messages, viewer/commenter read-only plus API 403, delete with confirmation, trash cuts links). Backend and web fixes were checked by reverting them and seeing the tests fail.
+- **Verified (2026-12-12):** format, lint, typecheck exit 0; JS unit 329/329 (shared 62, collab 18, web 249); builds OK; collab integration 51/51; backend `mvnw verify` 423/423; Playwright e2e 54/54 (real stack, Edge). A first full run failed lint (an eslint-disable comment Prettier had moved), typecheck (a test typing) and one backend test (`MigrationUpgradeIntegrationTest` expected the latest version to be 9; now 10, plus a new V10 upgrade test); all fixed and the whole suite rerun.
+
+### M7 — security and reliability review
+Independent review of M7 before M8; no new features. Findings and outcome:
+- **High, fixed — a validated file could be swapped after the check.** The presigned PUT stays valid for 5 minutes, and the object it wrote was the one served. After a successful confirm, the uploader could PUT different bytes of the same length (any content; type and length were the only signed headers), and every viewer was then served the unchecked bytes. Reproduced in a test before the fix (HTML bytes served in place of the PNG). Fix: confirm writes the exact bytes it validated to a new random key that no upload URL can reach, and records that key. The SHA-256 stored matches what is served. Test `theUploadUrlCannotReplaceAFileAfterItWasValidated`.
+- **High, fixed — memory exhaustion through image decoding.** Measured: a 394 KB progressive 8192×8192 JPEG needs about 370 MB of native memory to decode (outside the Java heap limit; a baseline JPEG about 60 MB). Confirms were unbounded, so a member with EDIT access could start dozens in parallel and exhaust the server's memory. Fix: at most `ATTACHMENT_MAX_CONCURRENT_CHECKS` (default 2) uploads are read and decoded at once per server (`CheckGate`, fair); others wait up to 20 s, then get 503 `UPLOAD_BUSY`, which the web app retries 3 times with growing delays. Tests: `CheckGateTest` (2), web busy retry and give-up (2).
+- **Medium, fixed — untracked objects through the upload URL.** After a refusal, a revocation or a confirm, the pending row was gone, but the URL could still write the key, leaving an object nothing would delete and no quota counted (up to the declared size per upload). Upload keys are now queued in `storage_deletions` for when their URL has expired; a confirm's copy is queued before it is written and un-queued only when its row is recorded, so a crash can't orphan it, and a confirm that loses a race deletes its own copy. Tests: `aRefusedUploadCannotLeaveAnUntrackedObjectBehind`, plus the concurrent-confirm test now checks that only the recorded copy is kept.
+- **Medium, pre-existing (Phase 3), not changed — workspace avatars have the same swap-after-check pattern.** Only workspace owners and admins can upload avatars, and avatars are served with a forced image type and `nosniff`. Left as is, because this review is limited to M7; the same fix applies.
+- **Low, fixed (docs) — the post-revocation window was understated.** "Up to 60 s" is still right for new requests with an issued link, but a download started in time runs to completion, the browser may reuse its cached copy for 30 s (`private, max-age=30`), and downloaded files stay downloaded. `API_DOCUMENTATION.md` and `ARCHITECTURE.md` now say so.
+- **Low, open:**
+  - images are served exactly as uploaded: EXIF data (including GPS location) and large embedded metadata are kept, with no stripping or re-encoding;
+  - PDF contents (scripts, links, forms) are not inspected; PDFs are only opened on the storage origin with a forced `application/pdf` type and never embedded;
+  - development MinIO answers CORS for any origin (production buckets are provisioned with CORS limited to the app; a link is the capability either way);
+  - object keys are UUIDv7, so they reveal their creation time (they have 74 random bits, the bucket is private and every read needs a signature);
+  - an `image` node pointing at a PDF's id shows as a broken or unavailable image (nothing is rendered).
+- **No issue found:**
+  - MIME spoofing, HTML, SVG and polyglot files; truncated and corrupt images; PDFs without a trailer; path traversal, bidi and control characters, and long names (existing tests);
+  - oversized files: refused at start, enforced by the signed length and checked again by size on confirm;
+  - concurrent uploads past the quota (advisory lock; test); replayed and concurrent confirms (one attachment; test); uploads confirmed after revocation (object deleted; test);
+  - PNG `zTXt` and `iCCP` decompression bombs inflating to 1 GiB: measured, no memory growth, because the decoder skips metadata;
+  - signed URLs are bound to one key and expire in 60 s; ids from another page or workspace give 404; the bucket refuses unsigned reads; storage responses carry `X-Content-Type-Options: nosniff`, the forced type and the disposition;
+  - every permission combination (VIEW, COMMENT, EDIT, OWNER, workspace admin and owner on private pages), checked through the API (existing tests);
+  - trash and restore, page and workspace purge, deletion retries, and a download racing a delete (the object is gone once the delete commits, so the link returns 404);
+  - storage cleanup can't delete another document's file, because keys are unique and never shared;
+  - editor: failed uploads never write to Yjs; each upload is inserted exactly once and in order; deleted files show as unavailable; node attributes are re-validated when rendered, and an id from another page resolves to unavailable through the server's page check.
+- **For M8:** duplication must copy objects to new keys; the server-side schema should accept the two attachment nodes with exactly their current attributes and value ranges (see `docs/PHASE_4_PLAN.md`, "M7 review").
+- **Verified (2026-12-12):** format, lint, typecheck exit 0; JS unit 331/331 (shared 62, collab 18, web 251); builds OK; collab integration 51/51; backend `mvnw verify` 427/427 (4 new: 2 integration, 2 `CheckGateTest`; the concurrent-confirm test was strengthened); Playwright e2e 54/54 (real stack, Edge). Before the fixes, both new integration tests failed on the old code, and a probe confirmed the replayed bytes were served. All steps passed on the first full run.
+
+### M8 — templates, duplication and server-side content rules
+- **Templates:**
+  - Four built-ins: Meeting notes, Project brief, Decision record and Weekly plan. They live in `packages/shared` as ProseMirror JSON with stable keys, and the backend's `BuiltInTemplate` keys are checked against them by a test.
+  - Workspace templates are pages outside the tree.
+  - **Save as template** makes a separate copy, so the page is unchanged.
+  - Templates are listed (readable ones only), renamed, trashed, restored and deleted like pages.
+  - A Templates page; "From template" on Pages and "Add sub-page from template…" in the page menu; a Template badge on template pages, which also offer no tree actions.
+- **Duplicate:** one page ("Copy of …", placed right after the original), without its sub-pages and never with its sharing.
+- **How content gets there:**
+  - The backend records the source on the new page (V11 `content_source_*`) and copies its files to new objects.
+  - The collab server writes the content the first time the page is opened, server-side and exactly once, under the document lock.
+  - Before writing, it asks the backend again whether the opener may open the page and whether the page's creator can still read each source. If not, the page starts empty.
+  - Content is rebuilt through the schema and the content rules, with file ids pointed at the copies; it is never merged byte for byte.
+- **Files of copies:**
+  - Every copy has its own row (`source_attachment_id`) and its own key, so deleting either side never affects the other.
+  - Count and quota are checked before copying, and the quota again under the quota lock when recording.
+  - Keys are queued for deletion before they are written. Anything not recorded is deleted at once; a crash is cleaned by the queue.
+  - Retries with the same id copy nothing twice.
+- **Permissions:**
+  - A copy of a PRIVATE source is PRIVATE; asking for WORKSPACE is refused (`PRIVATE_SOURCE`).
+  - Private templates are invisible to everyone who can't read them, admins included. Using one, or duplicating a page, needs read access, and the answer for "missing" and "not yours" is the same.
+  - Grants are never copied. Templates and duplicates are audited in `document.created` with their source.
+  - Rate limit: 120 copies per user per hour.
+- **Server-side content rules (collab):**
+  - Every update from a writer is checked before it is applied, stored or relayed: shared types, nodes and where they sit, marks, every attribute against an explicit rule (links, colours, alignment, levels, languages, list start/type, task state, image and file attachment ids, alt, width, align), nesting depth, and malformed bytes. Deletions are always allowed.
+  - A refused update closes the connection with `invalid-content` (4422). It is never applied, stored, relayed or acknowledged; it is counted by rule and logged without content.
+  - The web app shows "Not saved" and asks for a reload.
+  - Every editor extension must have rules, or a test fails. The same list rules now also guard ordered-list paste in the browser (`SafeOrderedList`).
+- **Pages from before M8:**
+  - Served exactly as stored, never rewritten.
+  - The first non-conforming state is kept once in `document_content_backups`, which only the collab role can read; problems are recorded as counts, and logs and metrics carry no content.
+  - Editors can delete what doesn't fit; adding more of it is refused. Validation of new updates is never relaxed.
+- **Found and fixed during M8:**
+  - The V11 CHECK first let a NULL source type through with an id (three-valued logic). It is now a `CASE`; caught by a test.
+  - The collab server rejected the backend's initial-content answer because the backend leaves null fields out. The fake backend in the integration tests sent explicit nulls, so only the e2e run caught it. The parser now accepts omitted fields, and the fake backend omits nulls like the real one.
+  - Mutation testing showed that the quota **recheck** at recording time had no test. A test now fills the quota between copying and recording.
+- **Test fixtures:** the collab integration tests wrote a `Y.Text('content')`, which the server now refuses as a foreign shared type. They now write editor-format paragraphs (`TestClient.type`/`text`). Their assertions are unchanged; no test was removed.
+- **Tests:**
+  - shared `content-rules.test.ts` (56): rules cover the schema, honest content passes (also after a Yjs round trip), hostile attributes and marks, sanitise and remap, templates valid;
+  - collab `content.test.ts` (49): y-tiptap clients, concurrent and offline merges, inferred attribute keys, 36 hostile cases, legacy counts;
+  - collab integration `content.test.ts` (15, real Postgres and Redis): raw updates and sync step 2 refused and not applied, stored, relayed or acknowledged; malformed bytes; concurrent and offline edits kept; built-in template once; copy cleaned and files remapped; source chain; not allowed → empty; two servers initialise once; backend down → `unavailable` then fine; outsiders; legacy backup once and deletions accepted;
+  - backend `TemplateIntegrationTest` (14): direct API access matrix, private isolation for owner, admin, other editor and viewer, duplicate placement without grants, idempotent retries, a row and key per file, failure mid-copy and refusal after copy leave no files, quota before copy and at recording, initial-content mapping, chain, and refusal after revocation, trash or removal of the creator; `MigrationUpgradeIntegrationTest` +1 (V11 on an M7 database);
+  - web `templates.test.tsx` (8) and two save-status tests for `invalid-content`;
+  - e2e `templates.spec.ts` (4, real stack): a built-in template in the browser; save as template, use it as a colleague, and duplicate, with images shown, four distinct attachment ids and content pointing at them, surviving the original's trash; private template isolation through the API and the collab server; hostile raw updates refused while a browser's page stays intact.
+- **Mutation checks** (each change made, the tests run, the code restored): dropping the mark-value check, the inferred attribute key, the whole server-side check, the "only if empty" initialisation guard, the null-tolerant parsing, the creator-can-read check, the quota precheck, the quota recheck and the private-copy rule. All nine were caught by failing tests: the recheck only after its new test was added.
+- **Not done, stated plainly:**
+  - pages from before M8 that break the rules are kept and backed up, not repaired (an operator can restore from the backup);
+  - the validator checks what each update adds, not ProseMirror content expressions on the merged result (for example "a list is never empty"), because concurrent valid edits can briefly break those; the editor repairs them;
+  - a page created from a source that has since become unreadable starts empty, without telling its creator why;
+  - copying is limited to one page; sub-pages are not copied (decision 6);
+  - built-in templates have no localisation.
+- **Verified (2026-12-13):** format, lint, typecheck exit 0; JS unit 445/445 (shared 118, collab 67, web 260); builds OK; collab integration 66/66; backend `mvnw clean verify` 442/442 (15 new); Playwright e2e 58/58 (real stack, Edge; 4 new). The first full run failed format (the new e2e spec, unformatted) and 4 backend tests. Those 4 were not a code fault: the mutation script restored a source file with an older timestamp, so Maven kept the mutant's compiled class. The script now touches restored files, the regression builds the backend with `clean`, the tree was checked for mutant text, and the whole suite was rerun from the start.
+
+### M8 — security and reliability review
+Independent review of M8 before M9; no new features, no rule relaxed. Findings and outcome:
+- **High, fixed — the validator could be made to check a different place than Yjs uses.** It resolved references against the update's own structs first, while Yjs skips clocks it already has and links content to its own items. Each of these crafted updates was reproduced in a test getting an `iframe` or `script` element into the page:
+  - re-sending already-stored clocks as collected (GC), then adding an element after them;
+  - a struct that partly overlaps stored clocks, whose new part Yjs links after the stored item, in another list;
+  - a client listed twice in one update: Yjs keeps only the last entry, but `decodeUpdate` runs both together, so another client's struct could pass against the ignored entry, wait in Yjs's pending queue, and land later.
+
+  Fix (`validate-update.ts`):
+  - references resolve to the server's items below its clock;
+  - an overlapping struct must continue in the place of the server's item;
+  - entry headers are read the way Yjs reads them, and a duplicated client is refused;
+  - clocks after a gap are held: an update filling the gap must cover all of them, and one adding to them must start after them, so held content is only ever replaced by checked content.
+
+  A same-client update arriving before the edits it builds on (during a reconnect) is now held instead of refused.
+- **High, fixed — some pages saved before M8 could not be opened.** y-tiptap drops invalid content further down the page but throws on anything other than an element at the top level, so such a page broke the editor for everyone who opened it. The server never rewrites stored content (decision 5), so the page stayed broken. Fix: the web session removes top-level non-elements before the editor binds (`lib/collab/root-guard.ts`). An editor's removal is an ordinary deletion, sent and saved; a viewer's stays local. The server kept a backup before anyone could change the page. Test `legacy-content.test.ts` (4, the real binding; the editor throws without the guard).
+- **Medium, fixed — check and apply were separate steps.** Hocuspocus applied an update only after the remaining message hooks, so another connection's write could land in between and change where the checked update's content goes. No current hook waits on I/O there, but a test with a slow hook reproduced it. Fix: access control applies the update itself right after the check, after persistence's size limit (`Persistence.admit`, no longer a hook of its own: as a hook it would now run after the apply). Hocuspocus's own apply is then a no-op, with the same transaction origin and the same acknowledgement.
+- **Low, open:**
+  - an update referring to another client's content the server doesn't have is refused and the connection closed (`unknown-parent`); an honest client never does this, because the server relays only what it has applied;
+  - copied files are queued for deletion with a 1-hour grace period, so a page creation taking longer than that would lose its copies;
+  - a source file deleted while a duplicate is being made fails the request (retrying works, without that file);
+  - "deletions are always allowed" lets an editor remove a required attribute (an image's id, say); the editor then drops the node, which that editor could have deleted anyway;
+  - huge deleted ranges or GC lengths cost one struct each and are bounded by the update size limit.
+- **No issue found:**
+  - no message path reaches the document other than sync step 2 and update; every other apply is server-side (load, compaction, first content from cleaned JSON);
+  - concurrent editing: eight editors at once over five seeds, editing text, lists and tasks, online and offline, with merged batches, resends and random delivery order; all accepted, all converge, and the result fits the rules. Text typed into a block deleted at the same time is accepted in either order;
+  - legacy pages: served unchanged, backed up once, adding to old junk is refused, deletions accepted. The app role is refused on `document_content_backups` (checked on the live database), and deleting a page still removes its backup through the FK cascade;
+  - templates and copies: built-in keys pinned on both sides; the template list filtered by access; grants never copied; copies of private pages private; source access re-checked at creation and at first open; file ids remapped, unmapped ids dropped; quota re-checked under the lock; retries and concurrent retries copy nothing twice; failures discard their copies;
+  - V11: CASE-based check, unique copy index, nullable source fields, upgrade from V10 (test), each migration transactional.
+- **Mutation checks** (made, run, restored; a mutant counts only if it compiled and the named test ran and failed):
+  - requested: disable validation; skip attribute validation; allow unknown node types; bypass attachment-id remapping; remove private-source protection; remove the quota recheck; let a rejected update be applied and acknowledged;
+  - earlier M8 mutants: mark values, inferred attribute keys, double initialisation, null-tolerant parsing, creator-can-read, quota precheck;
+  - this review's fixes: own structs before the server's, no overlap check, duplicate client entries, uncovered held clocks, no atomic apply, no root guard.
+
+  All were caught. One equivalent mutant: the older run-level duplicate check is now unreachable behind the header check and stays as a backstop. The duplicate-entry test first failed on the unmutated code, which is how the adjacent-entry case was found.
+- **Verified (2026-12-13):** format, lint, typecheck exit 0; JS unit 459/459 (shared 118, collab 77, web 264); builds OK; collab integration 67/67; backend `mvnw clean verify` 442/442; Playwright e2e 58/58 (real stack, Edge). Before the full run, a web session test failed: its typing helper wrote text at the top level, which the new guard removes. The helper now types a paragraph, as the editor does; the assertion is unchanged.
+
+### M9 — integration, end-to-end and phase QA
+Owner decisions: **C1** correct the docs, no `Idempotency-Key` header; **C5** `DOCUMENT` as an audit target filter; **accessibility** with `@axe-core/playwright` (e2e dev dependency, the only new package). No schema change, so no V12.
+
+**Plan discrepancies resolved (C1–C7):**
+- **C1:** the documented `Idempotency-Key` header never existed. API_DOCUMENTATION.md "Retries and idempotency" now describes each endpoint's own mechanism (client-generated ids, versions, state checks, upserts), and `IdempotencyIntegrationTest` (8) checks every row, including 4 concurrent creates with one id.
+- **C2:** collab was already in the CI e2e job, with its integration suite. Nothing to add; the new collab tests run there.
+- **C3:** presence and cursors were built in M6, not Phase 5; decision F is annotated.
+- **C4:** ARCHITECTURE.md marks IndexedDB/Dexie and the service worker as not built yet.
+- **C5:** `targetType=DOCUMENT`, with `targetId` for one page's history ("Show this page's history" on the activity page); a "Files" category with labels for `attachment.*`; `document.created` described by its source. Pages and files never carry a label.
+- **C6:** the 5 MB target equals the 5 MiB limit, so the smoke test measures a 4.5 MB page.
+- **C7:** README Phase 4 section.
+
+**Tests added:**
+
+| Area | Tests |
+|---|---|
+| e2e helpers | `support/documents.ts` (shared by editor, templates and attachments specs, assertions unchanged); `support/storage.ts` lists MinIO with SigV4 (Node `crypto` + `fetch`, no dependency) |
+| `lifecycle` (2) | a page's whole life: sub-pages and files, template and duplicate, two editors, trash, restore, purge; database rows, MinIO objects, quota and collab state checked at each step. A copy of a never-opened copy; a copy whose source was trashed first |
+| `revocation` (7) | against an open editor: role lowered, page made private, ownership handed over, other sessions signed out, password changed, workspace deleted, member removed |
+| `accessibility` (2) | axe WCAG 2.1 A/AA scans of the page view, sharing dialog, page menu, pages, templates, trash, activity, overview, members; keyboard: skip link, page menu, sharing dialog (focus trapped, returned), visibility radios, file actions, template picker |
+| `responsive` (+3) | page view, editor, files, page menu, sharing dialog, pages index, templates (long titles), template picker and trash at 1280, 768 and 375 |
+| collab `consistency` (4) | duplicate delivery applied and stored once; offline edits merged after compaction and after a server restart; refused after access ended |
+| collab `performance` (3) | see below |
+| backend | authorization matrix (3: 18 endpoints × owner, admin, other editor, outsider, granted viewer on a private page; lists and a private template), idempotency (8), audit `DOCUMENT` filter (1), tree listing with 1,000 pages (1) |
+| web unit | session re-authentication (3), dialog focus (2), audit labels and page history (4) |
+
+**Bugs found and fixed:**
+- **Medium — revoked sessions left editors open as "Reconnecting".** After "sign out other sessions" or a password change, the collab server correctly closed the document, but the provider does not reconnect a document the server closed, so the editor never re-authenticated nor signed out (since M6). Fix (`lib/collab/session.ts`): after `unauthenticated`/`token-expired`, refresh and re-send the token on the same socket (`sendToken()`, 500 ms × failures); a failed refresh signs the user out. The server never accepted writes in that state: this was a stuck client, not an access leak.
+- **Low — a lost acknowledgement left changes shown as unsaved.** A client whose `persisted` message was lost re-sent updates the server already had; nothing new was stored, so no acknowledgement came until the next edit. Fix: the server sends the latest acknowledgement to a connection when it joins (`connected` hook).
+- **Accessibility:**
+  - the workspace switcher's and account menu's accessible names didn't contain their visible text (WCAG 2.5.3); the names now include it (`Workspace: {name}, {role}. Switch workspace`, `Account menu: {name}, {email}`) and avatar initials are drawn with CSS;
+  - open menus hid focusable content with `aria-hidden` (Radix modal menus): menus are non-modal now;
+  - dialogs opened from state returned focus to `<body>`: they now return it to the opener, or to the menu's button;
+  - the visibility radios became disabled while saving, which dropped keyboard focus: they stay focusable (`aria-disabled`).
+- **Low — sideways scrolling on phones (since M5).** On the Pages index, "Recently opened" grew wider than a 375 px screen once a page with a long title had been visited: below the `sm` breakpoint the grid had no column template, so its implicit column sized to the title instead of truncating it. The template picker and the template list had the same pattern. Fix: `grid-cols-1` (`minmax(0, 1fr)`). Found by the new mobile responsive test, which now also checks a long template title and the picker.
+- **Test-only, found by the full run:**
+  - `documents` reloaded right after a drag showed the move (optimistic), aborting the move request; it now waits for the server's answer;
+  - `lifecycle` waited 20 s for MinIO, but the storage-deletion job runs every minute; it now waits up to 90 s.
+
+**Selectors changed:** five e2e selectors and one unit test matched the switcher's old exact name. They now match the new name, which includes the role. The account menu is matched by `/Account menu/`, which is unchanged.
+
+**Performance (smoke tests, this machine, local Docker; limits in the tests are generous):**
+
+| Measurement | Result | Target |
+|---|---|---|
+| Open a 4.5 MB page, loaded from Postgres (fresh server) | 158–231 ms | < 2 s |
+| Open it with the server warm | 55–83 ms | — |
+| Write and store 4.5 MB in 5 updates of 900 KB | 791–943 ms | — |
+| 2,000 single-character updates, stored ~1,000 times | 31 s; 2 compactions; log 0 rows afterwards | log bounded (≤ 500 rows) |
+| 20 people × 25 edits at once | converge in 275–472 ms, stored state matches | — |
+| List 1,000 children (750 visible) in pages of 100 | 570 ms, 8 requests | — |
+| First sidebar page (50) / open a page | 82 ms / 142 ms | — |
+
+**Security regression (mutation checks):** made, run, restored. A mutant counts only if it compiled and the named test ran and failed. 25 of 26 were caught:
+- **M9 mutants:**
+  - admins read private pages: caught by the matrix test;
+  - private pages in listing SQL: caught by the tree test, because the policy backstop still drops them and only page sizes break, so there is no leak;
+  - no `DOCUMENT` filter: caught by the audit test;
+  - no re-authentication: caught by the session test;
+  - no connect acknowledgement: caught by the consistency test;
+  - no dialog focus return: caught by the dialog test.
+- **M8 mutants rerun** (20, among them disabling validation, private copies and quota): all caught except `client-twice-run`, the equivalent mutant already recorded in M8.
+
+**Verified (2026-12-13):**
+- format, lint and typecheck exit 0;
+- JS unit 468/468 (shared 118, collab 77, web 273);
+- builds OK;
+- collab integration 74/74;
+- backend `mvnw clean verify` 455/455;
+- Playwright e2e **72/72** (real stack, Edge), complete run after every change. On the way:
+  - the first full run went 70 passed and 2 failed: the two test races above;
+  - the second went 71 passed and 1 failed: the mobile overflow above;
+  - each was fixed and the affected specs rerun green before the final full run.
+
+**Open, not part of M9:**
+- the D12 CI action bumps and a Firefox project (D8), which need a CI run to verify;
+- the workspace avatar presigned-PUT follow-up (Phase 3).
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -412,9 +874,9 @@ Phase 1 implementation notes:
 - Candidate ADR: Spring Boot 3.5 → 4.x (3.5 is past OSS support).
 
 ## Open questions for the owner
-1. Private-doc visibility for workspace OWNER/ADMIN (proposed: no read access; may delete/transfer, audited) — needed by Phase 4.
-2. Hosting budget for Phase 11.
-3. Spring Boot 3.5 vs 4.x.
+1. Hosting budget for Phase 11.
+2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 3 M9: CI confirmation on GitHub, docs, final QA and the Phase 3 completion gate (awaiting the go-ahead).
+- Phase 4 M1–M9 are committed locally on `phase-4-documents` (not pushed), awaiting the owner's review before any GitHub operation (push, PR, CI, merge).
+- Separate security follow-up (Phase 3, not part of Phase 4): workspace avatar uploads can be swapped after validation, like M7's attachments were; apply the same fix.

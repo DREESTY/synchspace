@@ -5,7 +5,18 @@ export const AUDIT_CATEGORIES = [
   { value: 'workspace', label: 'Workspace' },
   { value: 'member', label: 'Members' },
   { value: 'invitation', label: 'Invitations' },
+  { value: 'document', label: 'Pages' },
+  { value: 'attachment', label: 'Files' },
 ] as const;
+
+/** Targets the history can be narrowed to (the API's `targetType`). */
+export const AUDIT_TARGET_LABEL: Record<string, string> = {
+  WORKSPACE: 'workspace',
+  USER: 'member',
+  INVITATION: 'invitation',
+  DOCUMENT: 'page',
+  ATTACHMENT: 'file',
+};
 
 /** Every action the backend records (API_DOCUMENTATION.md, "Audit history"). */
 export const AUDIT_ACTIONS: Record<string, string> = {
@@ -34,6 +45,20 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   'invitation.accepted': 'Invitation accepted',
   'invitation.rejected': 'Invitation declined',
   'invitation.expired': 'Invitation expired',
+  'document.created': 'Page created',
+  'document.updated': 'Page updated',
+  'document.moved': 'Page moved',
+  'document.trashed': 'Page trashed',
+  'document.restored': 'Page restored',
+  'document.purged': 'Page deleted',
+  'document.action_denied': 'Page action refused',
+  'document.access_granted': 'Page shared',
+  'document.access_changed': 'Page access changed',
+  'document.access_revoked': 'Page access removed',
+  'document.visibility_changed': 'Page visibility changed',
+  'document.owner_transferred': 'Page owner changed',
+  'attachment.uploaded': 'File uploaded',
+  'attachment.deleted': 'File deleted',
 };
 
 export function isDenied(action: string): boolean {
@@ -117,9 +142,89 @@ export function describeAudit(e: AuditEvent): string {
       return 'declined the invitation';
     case 'invitation.expired':
       return `invitation to ${t} expired`;
+    // Page titles are never in the audit log (a private page's title is not for admins to read).
+    case 'document.created':
+      return createdPage(m);
+    case 'document.updated':
+      return Array.isArray(m.fields) && m.fields.length
+        ? `changed a page's ${(m.fields as string[]).map((f) => (f === 'iconEmoji' ? 'icon' : f)).join(', ')}`
+        : 'updated a page';
+    case 'document.moved':
+      return 'moved a page';
+    case 'document.trashed':
+      return countPages('moved', m.count, 'to the trash');
+    case 'document.restored':
+      return countPages('restored', m.count, 'from the trash');
+    case 'document.purged':
+      return m.reason === 'retention'
+        ? countPages('deleted', m.count, 'after 30 days in the trash')
+        : countPages('permanently deleted', m.count, '');
+    case 'document.access_granted':
+      return `shared a page${m.access ? ` (${accessLabel(m.access)})` : ''}`;
+    case 'document.access_changed':
+      return `changed someone's access to a page${m.from && m.access ? ` from ${accessLabel(m.from)} to ${accessLabel(m.access)}` : ''}`;
+    case 'document.access_revoked':
+      return "removed someone's access to a page";
+    case 'document.visibility_changed':
+      return m.to === 'PRIVATE' ? 'made a page private' : 'shared a page with the workspace';
+    case 'document.owner_transferred':
+      return 'handed a page to a new owner';
+    case 'document.action_denied':
+      return `was refused: ${String(m.action ?? 'a page action')}`;
+    // File names are never in the audit log either (on a private page they are content).
+    case 'attachment.uploaded':
+      return `uploaded ${fileKind(m.type)} to a page${sizeSuffix(m.bytes)}`;
+    case 'attachment.deleted':
+      return `deleted ${fileKind(m.type)} from a page`;
     default:
       return e.action;
   }
+}
+
+/** Where a new page's content came from (`source`, M8), without naming the page. */
+function createdPage(m: Record<string, unknown>): string {
+  const page = m.visibility === 'PRIVATE' ? 'a private page' : 'a page';
+  if (m.template === true) return `saved ${page} as a template`;
+  switch (m.source) {
+    case 'BUILT_IN_TEMPLATE':
+      return `created ${page} from a built-in template`;
+    case 'TEMPLATE':
+      return `created ${page} from a workspace template`;
+    case 'DUPLICATE':
+      return `duplicated ${page}`;
+    default:
+      return `created ${page}`;
+  }
+}
+
+function fileKind(type: unknown): string {
+  if (typeof type !== 'string') return 'a file';
+  if (type === 'application/pdf') return 'a PDF';
+  return type.startsWith('image/') ? 'an image' : 'a file';
+}
+
+function sizeSuffix(bytes: unknown): string {
+  if (typeof bytes !== 'number' || bytes < 0) return '';
+  if (bytes < 1024) return ` (${bytes} B)`;
+  if (bytes < 1024 * 1024) return ` (${(bytes / 1024).toFixed(1)} KB)`;
+  return ` (${(bytes / (1024 * 1024)).toFixed(1)} MB)`;
+}
+
+/** How a target is shown: its label, or what it is when it has none (pages and files never do). */
+export function targetText(
+  target: { type: string; label?: string | null } | null | undefined,
+): string {
+  if (!target) return '—';
+  return target.label ?? AUDIT_TARGET_LABEL[target.type] ?? target.type.toLowerCase();
+}
+
+function accessLabel(a: unknown): string {
+  return String(a).toLowerCase();
+}
+
+function countPages(verb: string, count: unknown, rest: string): string {
+  const n = typeof count === 'number' ? count : 1;
+  return `${verb} ${n === 1 ? 'a page' : `${n} pages`}${rest ? ` ${rest}` : ''}`;
 }
 
 /** Display text for one side of a {from, to} pair. */

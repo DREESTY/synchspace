@@ -87,7 +87,7 @@ test('members of one workspace cannot reach another through any route', async ({
   await browserSignIn(page, alice.email, `/w/${wsB.slug}/members`);
   await expect(page.getByText('Workspace not available')).toBeVisible();
   await page
-    .getByRole('button', { name: `Workspace: ${wsA.name}. Switch workspace` })
+    .getByRole('button', { name: `Workspace: ${wsA.name}, ` })
     .or(page.getByRole('button', { name: 'Choose a workspace' }))
     .first()
     .click();

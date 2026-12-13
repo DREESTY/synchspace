@@ -7,7 +7,9 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
@@ -46,9 +48,9 @@ public class S3ObjectStorage implements ObjectStorage {
     }
 
     @Override
-    public URI presignDownload(String key, String contentType, Duration ttl) {
+    public URI presignDownload(String key, String contentType, String contentDisposition, Duration ttl) {
         GetObjectRequest get = GetObjectRequest.builder().bucket(bucket).key(key)
-                .responseContentType(contentType).responseContentDisposition("inline")
+                .responseContentType(contentType).responseContentDisposition(contentDisposition)
                 .responseCacheControl("private, max-age=" + Math.max(0, ttl.toSeconds() - 30)).build();
         return URI.create(presigner.presignGetObject(
                 GetObjectPresignRequest.builder().signatureDuration(ttl).getObjectRequest(get).build()).url().toString());
@@ -83,6 +85,18 @@ public class S3ObjectStorage implements ObjectStorage {
         byte[] data = in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, maxBytes + 1));
         if (data.length > maxBytes) throw new TooLargeException(data.length, maxBytes);
         return data;
+    }
+
+    @Override
+    public void put(String key, byte[] data, String contentType) {
+        client.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType)
+                .contentLength((long) data.length).build(), RequestBody.fromBytes(data));
+    }
+
+    @Override
+    public void copy(String sourceKey, String targetKey) {
+        client.copyObject(CopyObjectRequest.builder().sourceBucket(bucket).sourceKey(sourceKey)
+                .destinationBucket(bucket).destinationKey(targetKey).build());
     }
 
     @Override

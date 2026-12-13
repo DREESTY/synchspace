@@ -5,6 +5,7 @@ import com.syncspace.activity.AuditService.AuditEvent;
 import com.syncspace.auth.domain.PasswordResetToken;
 import com.syncspace.auth.repository.PasswordResetTokenRepository;
 import com.syncspace.auth.repository.RefreshTokenRepository;
+import com.syncspace.common.revocation.RevocationPublisher;
 import com.syncspace.common.security.ClientInfo;
 import com.syncspace.common.security.PasswordHasher;
 import com.syncspace.common.security.PasswordPolicy;
@@ -36,11 +37,13 @@ public class PasswordResetService {
     private final UserSummaries summaries;
     private final AuditService audit;
     private final Clock clock;
+    private final RevocationPublisher revocations;
 
     public PasswordResetService(UserRepository users, PasswordResetTokenRepository resetTokens,
             UserSessionRepository sessions, RefreshTokenRepository refreshTokens, PasswordHasher hasher,
             PasswordPolicy policy, RateLimiter limiter, ClientInfo clientInfo, AuthMailer mailer,
-            UserSummaries summaries, AuditService audit, Clock clock) {
+            UserSummaries summaries, AuditService audit, Clock clock,
+            RevocationPublisher revocations) {
         this.users = users;
         this.resetTokens = resetTokens;
         this.sessions = sessions;
@@ -53,6 +56,7 @@ public class PasswordResetService {
         this.summaries = summaries;
         this.audit = audit;
         this.clock = clock;
+        this.revocations = revocations;
     }
 
     /** Generic from the caller's view. Limits apply per IP and per (hashed) email, existing or not. */
@@ -88,6 +92,7 @@ public class PasswordResetService {
         token.markUsed(now);
         resetTokens.invalidateOutstanding(user.getId(), now);
         user.changePassword(hasher.hash(newPassword));
+        revocations.user(user.getId());
         if (user.getStatus() == UserStatus.PENDING_VERIFICATION) {
             user.markEmailVerified(now); // the reset link proved control of the mailbox
         }

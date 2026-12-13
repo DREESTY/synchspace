@@ -23,4 +23,29 @@ describe('crumbsFor', () => {
     ]);
     expect(crumbsFor('/app')).toEqual([{ label: 'Home' }]);
   });
+
+  it('shows a page under Pages with the ancestors the API returned', () => {
+    expect(
+      crumbsFor('/w/acme/d/p3', 'Acme', {
+        path: [
+          { id: 'p1', title: 'Handbook' },
+          { id: 'p2', title: '' },
+          { id: 'p3', title: 'Leave policy' },
+        ],
+        title: 'Leave policy',
+      }),
+    ).toEqual([
+      { label: 'Acme', href: '/w/acme' },
+      { label: 'Pages', href: '/w/acme/documents' },
+      { label: 'Handbook', href: '/w/acme/d/p1' },
+      { label: 'Untitled', href: '/w/acme/d/p2' },
+      { label: 'Leave policy' },
+    ]);
+    // Before it loads: a neutral label, never the id.
+    expect(crumbsFor('/w/acme/d/p3', 'Acme').at(-1)).toEqual({ label: 'Page' });
+    expect(crumbsFor('/w/acme/documents/trash', 'Acme').slice(1)).toEqual([
+      { label: 'Pages', href: '/w/acme/documents' },
+      { label: 'Trash' },
+    ]);
+  });
 });

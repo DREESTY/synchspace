@@ -65,9 +65,7 @@ test('invite from the UI; a signed-out invitee signs in from the email link and 
   await ip.getByRole('button', { name: 'Accept invitation' }).click();
   await expect(ip).toHaveURL(new RegExp(`/w/${ws.slug}$`));
   await expect(ip.getByRole('heading', { level: 1, name: ws.name })).toBeVisible();
-  await expect(
-    ip.getByRole('button', { name: `Workspace: ${ws.name}. Switch workspace` }),
-  ).toContainText('Viewer');
+  await expect(ip.getByRole('button', { name: `Workspace: ${ws.name}, ` })).toContainText('Viewer');
 
   // The owner sees the new member, and the invitation as accepted.
   await page.goto(`/w/${ws.slug}/members`);

@@ -4,8 +4,14 @@ import * as M from '@radix-ui/react-dropdown-menu';
 import type { ComponentProps, ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 
-/** Dropdown menu (Radix): arrow keys move, typeahead selects, Escape closes and restores focus. */
-export const Menu = M.Root;
+/**
+ * Dropdown menu (Radix): arrow keys move, typeahead selects, Escape closes and restores focus.
+ * Not modal: a modal menu hides the rest of the page with `aria-hidden` while it stays focusable
+ * (axe `aria-hidden-focus`); focus still moves into the menu and back to its trigger.
+ */
+export function Menu({ modal = false, ...props }: ComponentProps<typeof M.Root>) {
+  return <M.Root modal={modal} {...props} />;
+}
 export const MenuTrigger = M.Trigger;
 
 export function MenuContent({

@@ -1,0 +1,191 @@
+'use client';
+
+import { FilePlus, SearchX, Share2 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import dynamic from 'next/dynamic';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useCallback, useEffect, useState } from 'react';
+import { AttachmentsPanel } from '@/components/attachments/attachments-panel';
+import { AttachmentsProvider } from '@/components/attachments/attachments-context';
+import { Badge } from '@/components/ui/badge';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { EmptyState } from '@/components/ui/empty-state';
+import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
+import { useCurrentWorkspace } from '@/components/workspace/workspace-gate';
+import { ApiError } from '@/lib/api/errors';
+import { documentErrorMessage } from '@/lib/documents/errors';
+import { docKeys, useChildren, useDocument, useRecordVisit } from '@/lib/documents/hooks';
+import { canEdit } from '@/lib/documents/tree';
+import { formatDateTime } from '@/lib/workspaces/model';
+import { DocIcon, PrivateMark, untitled } from './doc-icon';
+import { pageHref, useCreatePage } from './page-dialogs';
+import { PageMenu } from './page-menu';
+import { PageTitle } from './page-title';
+import { ACCESS_LABEL, ShareDialog } from './share-dialog';
+
+// The editor (TipTap, Yjs, the provider) loads only on pages, keeping other routes light.
+const DocumentEditor = dynamic(() => import('@/components/editor/document-editor'), {
+  ssr: false,
+  loading: () => (
+    <div className="space-y-3 py-2" aria-hidden="true">
+      <Skeleton className="h-4 w-11/12" />
+      <Skeleton className="h-4 w-9/12" />
+    </div>
+  ),
+});
+
+/**
+ * One page: its title (REST), its body (the collaborative editor, through the collab server only),
+ * its place and access, sub-pages and the actions on it.
+ */
+export function DocumentView({ documentId }: { documentId: string }) {
+  const ws = useCurrentWorkspace();
+  const router = useRouter();
+  const doc = useDocument(ws.id, documentId);
+  const children = useChildren(ws.id, documentId, !!doc.data?.hasChildren);
+  const visit = useRecordVisit(ws.id);
+  const create = useCreatePage(ws);
+  const [sharing, setSharing] = useState(false);
+  const qc = useQueryClient();
+  // The server closed the page for us: what the tree and this page show is out of date too.
+  const onLostAccess = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: docKeys.all(ws.id) });
+  }, [qc, ws.id]);
+
+  const loaded = doc.data?.id;
+  useEffect(() => {
+    if (loaded) visit.mutate(loaded);
+    // Once per page opened.
+  }, [loaded]);
+
+  if (doc.isPending)
+    return (
+      <LoadingRegion label="Loading page">
+        <div className="space-y-4">
+          <Skeleton className="h-8 w-64" />
+          <Skeleton className="h-4 w-48" />
+          <Skeleton className="h-40" />
+        </div>
+      </LoadingRegion>
+    );
+
+  if (doc.error || !doc.data) {
+    const notFound = doc.error instanceof ApiError && doc.error.status === 404;
+    return (
+      <EmptyState
+        icon={SearchX}
+        title={notFound ? 'Page not available' : "Couldn't load the page"}
+        className="mt-8"
+        action={
+          <Link
+            href={`/w/${ws.slug}/documents`}
+            className={buttonVariants({ variant: 'secondary', size: 'sm' })}
+          >
+            Back to pages
+          </Link>
+        }
+      >
+        {documentErrorMessage(doc.error)}
+      </EmptyState>
+    );
+  }
+
+  const d = doc.data;
+  const title = untitled(d.title);
+  const kids = children.data?.pages.flatMap((p) => p.items) ?? [];
+
+  return (
+    <article className="mx-auto w-full max-w-3xl">
+      <header className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 flex-1">
+          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight sm:text-3xl">
+            <DocIcon emoji={d.iconEmoji} className="text-2xl sm:text-3xl" />
+            {canEdit(d.access) ? (
+              <PageTitle ws={ws} page={d} />
+            ) : (
+              <span className="truncate">{title}</span>
+            )}
+          </h1>
+          <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+            <Badge tone={d.visibility === 'PRIVATE' ? 'warning' : 'neutral'}>
+              {d.visibility === 'PRIVATE' ? (
+                <>
+                  <PrivateMark /> Private
+                </>
+              ) : (
+                'Workspace'
+              )}
+            </Badge>
+            {d.template && <Badge tone="primary">Template</Badge>}
+            <Badge tone="primary">{ACCESS_LABEL[d.access]}</Badge>
+            <span>Updated {formatDateTime(d.updatedAt)}</span>
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => setSharing(true)}>
+            <Share2 aria-hidden="true" /> Share
+          </Button>
+          <PageMenu
+            ws={ws}
+            page={d}
+            template={d.template}
+            triggerClassName="size-8 border border-border"
+            onTrashed={() =>
+              router.push(`/w/${ws.slug}/documents${d.template ? '/templates' : ''}`)
+            }
+          />
+        </div>
+      </header>
+
+      <AttachmentsProvider workspaceId={ws.id} documentId={d.id} canEdit={canEdit(d.access)}>
+        <DocumentEditor ws={ws} documentId={d.id} access={d.access} onLostAccess={onLostAccess} />
+        <AttachmentsPanel />
+      </AttachmentsProvider>
+
+      {!d.template && (
+        <section className="mt-8 border-t border-border pt-6" aria-labelledby="subpages">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 id="subpages" className="text-sm font-medium text-muted-foreground">
+              Sub-pages
+            </h2>
+            {canEdit(d.access) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => create.create(d.id)}
+                loading={create.pending}
+              >
+                <FilePlus aria-hidden="true" /> Add sub-page
+              </Button>
+            )}
+          </div>
+          {kids.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              {d.hasChildren ? 'Loading…' : 'No sub-pages.'}
+            </p>
+          ) : (
+            <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
+              {kids.map((k) => (
+                <li key={k.id}>
+                  <Link
+                    href={pageHref(ws, k.id)}
+                    className="flex items-center gap-3 px-4 py-2.5 text-sm hover:bg-muted"
+                  >
+                    <DocIcon emoji={k.iconEmoji} />
+                    <span className="min-w-0 flex-1 truncate">{untitled(k.title)}</span>
+                    {k.visibility === 'PRIVATE' && <PrivateMark />}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {sharing && (
+        <ShareDialog ws={ws} documentId={d.id} title={title} open onOpenChange={setSharing} />
+      )}
+    </article>
+  );
+}

@@ -10,7 +10,9 @@ export interface Crumb {
 }
 
 const SECTION: Record<string, string> = {
-  documents: 'Documents',
+  documents: 'Pages',
+  trash: 'Trash',
+  private: 'Private pages',
   members: 'Members',
   invitations: 'Invitations',
   activity: 'Activity',
@@ -23,12 +25,31 @@ const SECTION: Record<string, string> = {
   deleted: 'Deleted workspaces',
 };
 
-/** Breadcrumb trail from the URL; the workspace segment shows its name. */
-export function crumbsFor(pathname: string, workspaceName?: string): Crumb[] {
+/** A page's place: its ancestors you can see (top level first) and its own title. */
+export interface DocumentTrail {
+  path: { id: string; title: string }[];
+  title: string;
+}
+
+/**
+ * Breadcrumb trail from the URL; the workspace segment shows its name. On a page (/w/x/d/id) the
+ * trail is Pages, then the page's path and title once loaded (`doc`); ancestors you can't see are
+ * left out by the API.
+ */
+export function crumbsFor(pathname: string, workspaceName?: string, doc?: DocumentTrail): Crumb[] {
   const parts = pathname.split('/').filter(Boolean);
   if (parts[0] === 'w' && parts[1]) {
     const base = `/w/${parts[1]}`;
     const out: Crumb[] = [{ label: workspaceName ?? parts[1], href: base }];
+    if (parts[2] === 'd' && parts[3]) {
+      out.push({ label: 'Pages', href: `${base}/documents` });
+      for (const p of doc?.path ?? []) {
+        if (p.id !== parts[3])
+          out.push({ label: p.title || 'Untitled', href: `${base}/d/${p.id}` });
+      }
+      out.push({ label: doc ? doc.title || 'Untitled' : 'Page' });
+      return out;
+    }
     if (parts.length === 2) out.push({ label: 'Overview' });
     let href = base;
     parts.slice(2).forEach((p, i, arr) => {

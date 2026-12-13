@@ -1,6 +1,7 @@
 package com.syncspace.workspace.service;
 
 import com.syncspace.activity.AuditService;
+import com.syncspace.common.revocation.RevocationPublisher;
 import com.syncspace.activity.AuditService.AuditEvent;
 import com.syncspace.auth.service.RequestContext;
 import com.syncspace.common.security.AuthenticatedUser;
@@ -67,13 +68,16 @@ public class WorkspaceService {
     private final JdbcTemplate jdbc;
     private final EntityManager em;
     private final Clock clock;
+    private final RevocationPublisher revocations;
     private final TransactionTemplate tx;
 
     public WorkspaceService(WorkspaceRepository workspaces, WorkspaceMembershipRepository memberships,
             WorkspaceAccess access, WorkspaceViews views, WorkspaceProperties props, AuditService audit,
             RateLimiter limiter, PasswordHasher hasher, UserRepository userRepo, UserDirectory users,
-            JdbcTemplate jdbc, EntityManager em, Clock clock, PlatformTransactionManager txm) {
+            JdbcTemplate jdbc, EntityManager em, Clock clock, PlatformTransactionManager txm,
+            RevocationPublisher revocations) {
         this.workspaces = workspaces;
+        this.revocations = revocations;
         this.memberships = memberships;
         this.access = access;
         this.views = views;
@@ -313,6 +317,7 @@ public class WorkspaceService {
         }
         w.archive(clock.instant());
         workspaces.saveAndFlush(w);
+        revocations.workspace(w.getId());
         audit.record(AuditEvent.inWorkspace("workspace.archived", w.getId(), a.userId(), ctx.ipHash())
                 .on("WORKSPACE", w.getId()));
         return views.detail(w, a.role());
@@ -365,6 +370,7 @@ public class WorkspaceService {
         }
         w.markDeleted(clock.instant(), props.deletionRetention());
         workspaces.saveAndFlush(w);
+        revocations.workspace(w.getId());
         audit.record(AuditEvent.inWorkspace("workspace.deleted", w.getId(), a.userId(), ctx.ipHash())
                 .on("WORKSPACE", w.getId()).with(Map.of("purgeAfter", w.getPurgeAfter().toString())));
         return views.detail(w, a.role());

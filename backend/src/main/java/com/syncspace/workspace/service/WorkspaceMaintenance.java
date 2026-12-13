@@ -108,6 +108,9 @@ public class WorkspaceMaintenance {
         String avatarKey = w.getAvatarKey();
         List<String> pendingKeys = jdbc.queryForList(
                 "select object_key from storage_uploads where workspace_id = ? and confirmed_at is null", String.class, id);
+        // Documents first (one statement, so parents and children go together; grants, visits and
+        // Yjs state follow through FK cascades), then the memberships they reference.
+        int documents = jdbc.update("delete from documents where workspace_id = ?", id);
         int members = memberships.deleteAllInWorkspace(id);
         int invites = invitations.deleteAllInWorkspace(id);
         jdbc.update("delete from storage_uploads where workspace_id = ?", id);
@@ -115,7 +118,7 @@ public class WorkspaceMaintenance {
         w.purge(now);
         workspaces.saveAndFlush(w);
         audit.record(AuditEvent.inWorkspace("workspace.purged", id, null, null).on("WORKSPACE", id)
-                .with(Map.of("memberships", members, "invitations", invites)));
+                .with(Map.of("memberships", members, "invitations", invites, "documents", documents)));
         pendingKeys.forEach(avatars::deleteQuietly);
         return avatarKey;
     }

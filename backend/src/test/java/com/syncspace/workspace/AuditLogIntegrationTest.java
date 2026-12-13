@@ -179,6 +179,52 @@ class AuditLogIntegrationTest extends WorkspaceIntegrationTestBase {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void documentTargetsCanBeFilteredOnAndNeverCarryALabel() {
+        Actor owner = actor();
+        UUID ws = newWorkspace(owner, "Pages audit");
+        UUID other = newWorkspace(owner, "Other pages audit");
+        Instant t0 = Instant.parse("2026-02-01T00:00:00Z");
+        UUID page = UUID.randomUUID();
+        UUID file = UUID.randomUUID();
+        insert(ws, owner.id(), "document.created", "DOCUMENT", page, t0, "{\"visibility\":\"PRIVATE\"}");
+        insert(ws, owner.id(), "document.updated", "DOCUMENT", page, t0.plus(1, ChronoUnit.HOURS), "{\"fields\":[\"title\"]}");
+        insert(ws, owner.id(), "document.trashed", "DOCUMENT", UUID.randomUUID(), t0.plus(2, ChronoUnit.HOURS), "{\"count\":1}");
+        insert(ws, owner.id(), "attachment.uploaded", "ATTACHMENT", file, t0.plus(3, ChronoUnit.HOURS), "{}");
+        insert(ws, owner.id(), "member.role_changed", "USER", owner.id(), t0.plus(4, ChronoUnit.HOURS), "{}");
+        // The same page id in another workspace never shows up here.
+        insert(other, owner.id(), "document.updated", "DOCUMENT", page, t0.plus(5, ChronoUnit.HOURS), "{}");
+        String range = "&from=2026-01-31T00:00:00Z&to=2026-02-02T00:00:00Z";
+
+        assertThat(actions(owner.get(path(ws) + "?targetType=DOCUMENT" + range)))
+                .containsExactly("document.trashed", "document.updated", "document.created");
+        assertThat(actions(owner.get(path(ws) + "?targetType=DOCUMENT&targetId=" + page)))
+                .containsExactly("document.updated", "document.created");
+        assertThat(actions(owner.get(path(ws) + "?targetType=DOCUMENT&category=document&action=document.updated" + range)))
+                .containsExactly("document.updated");
+        // The existing filters are unchanged alongside it.
+        assertThat(actions(owner.get(path(ws) + "?targetType=USER" + range))).containsExactly("member.role_changed");
+        assertThat(actions(owner.get(path(ws) + "?category=attachment" + range))).containsExactly("attachment.uploaded");
+        assertThat(actions(owner.get(path(ws) + "?" + range.substring(1))))
+                .containsExactly("member.role_changed", "attachment.uploaded", "document.trashed", "document.updated",
+                        "document.created");
+
+        // Pages and files get no label: titles and file names never enter the log.
+        for (Map<String, Object> e : items(owner.get(path(ws) + "?category=document" + range))) {
+            Map<String, Object> target = (Map<String, Object>) e.get("target");
+            assertThat(target).containsEntry("type", "DOCUMENT").doesNotContainKey("label");
+        }
+        Map<String, Object> upload = (Map<String, Object>) items(owner.get(path(ws) + "?category=attachment" + range))
+                .get(0).get("target");
+        assertThat(upload).containsEntry("type", "ATTACHMENT").doesNotContainKey("label");
+
+        // Only the four documented target types can be filtered on.
+        for (String bad : List.of("?targetType=ATTACHMENT", "?targetType=document", "?targetType=DOCUMENTS")) {
+            assertThat(owner.get(path(ws) + bad).status()).as(bad).isEqualTo(400);
+        }
+    }
+
+    @Test
     void keysetPagingHasNoGapsOrDuplicatesEvenWithIdenticalTimestamps() {
         Actor owner = actor();
         UUID ws = newWorkspace(owner, "Paging");

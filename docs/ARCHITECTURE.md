@@ -28,6 +28,8 @@
 
 ## 1. System architecture
 
+Target design for the whole product. **Built so far (end of Phase 4):** browser UI, TipTap editor and Y.Doc (in memory, per open tab), Next.js rewrite proxy, the Spring Boot API with its outbox and cleanup schedulers, the Hocuspocus server with Postgres persistence, Postgres, Redis (revocation channel only) and S3-compatible storage (MinIO locally). **Not built yet:** IndexedDB (y-indexeddb, Dexie) and the service worker (Phase 6), Redis fan-out between several collaboration servers (Phase 5), SSE (later phases). Dashed boxes in later revisions of this diagram will mark what is still to come.
+
 ```mermaid
 flowchart LR
   subgraph Client["Browser (Next.js app)"]
@@ -79,7 +81,7 @@ flowchart LR
 
 | Service | Owns | Does **not** own |
 |---|---|---|
-| **Spring Boot backend** | Identity, sessions, workspaces, membership, RBAC + resource permissions (single source of truth), document *metadata*, folders, projects, tasks, comments, notifications, files, revisions metadata, search indexes, audit/activity, **all DB migrations (Flyway)** | Yjs protocol, live document content |
+| **Spring Boot backend** | Identity, sessions, workspaces, membership, RBAC + resource permissions (single source of truth), document *metadata* (one nested page tree), projects, tasks, comments, notifications, files, revisions metadata, search indexes, audit/activity, **all DB migrations (Flyway)** | Yjs protocol, live document content |
 | **Hocuspocus collab server** | WebSocket rooms, Yjs sync, awareness/presence, binary doc persistence (`document_snapshots`, `document_updates`, revision state blobs), plaintext extraction | Users, permissions decisions, schema |
 | **Next.js** | UI, SSR of public pages, same-origin `/api/*` proxy (so refresh cookie is first-party), service worker | Business logic |
 
@@ -94,7 +96,7 @@ com.syncspace
 ├── user          # profile, avatar, sessions, account deletion
 ├── workspace     # workspaces, members, roles, invitations
 ├── project       # projects, project members
-├── document      # folders, documents, permissions, share links, templates
+├── document      # documents (page tree), permissions, templates; share links in Phase 7
 ├── collab        # internal API for Hocuspocus (authorize, index, revision hooks)
 ├── revision      # version history, compare, restore orchestration
 ├── comment       # comments, threads, reactions, mentions
@@ -175,20 +177,59 @@ Decisions:
 
 ## 3. Authorization model
 
-Effective permission on a document, computed in one place (`DocumentAccessPolicy`) and used by REST **and** the collab authorize endpoint:
+Effective access to a document is computed in one place, `DocumentAccessPolicy` (implemented in Phase 4 M1, pure and exhaustively unit-tested), and used by REST **and** by the collab server's authorize call. Levels, lowest first: `NONE < VIEW < COMMENT < EDIT < MANAGE` (MANAGE = share, change visibility, trash).
 
 ```
-if workspace member missing           → NONE (404 to caller, never 403 — avoids existence leaks)
-if doc deleted                         → NONE
-if explicit document_permissions row   → that level (EDIT/COMMENT/VIEW)   # can grant or restrict
-else by visibility:
-  PRIVATE     → owner: EDIT; OWNER role in workspace: NONE unless granted (restricted means restricted)*
-  WORKSPACE   → role OWNER/ADMIN/EDITOR: EDIT, VIEWER: VIEW, GUEST: NONE
-  share link  → link's level, only while link valid
+not a member of the document's workspace   → NONE   (404 to the caller, never 403: no existence leaks)
+document in the trash                      → NONE   (restore first; see "trash" below)
+base level:
+  the document's owner                     → MANAGE
+  WORKSPACE visibility: OWNER/ADMIN role   → MANAGE, EDITOR → EDIT, VIEWER → VIEW
+  PRIVATE visibility: anyone else          → NONE   (workspace OWNER/ADMIN included)
+explicit grant (VIEW/COMMENT/EDIT)         → raises the base level, never lowers it, never gives MANAGE
+workspace VIEWER                           → capped at COMMENT, whatever the ownership or grant
 ```
-\* Proposal: workspace OWNER/ADMIN cannot read private docs but can **delete/transfer** them via admin action (audited). This honours "a workspace role must not automatically grant access to explicitly restricted resources". Flagged as a decision for the owner.
 
-Every repository query that loads a resource by id also filters by `workspace_id` derived from the authenticated membership — IDOR protection is structural, not per-controller. Integration tests cover each endpoint's cross-workspace case (Scenario F).
+**Private documents and workspace admins (decision C, approved 2026-12-11; enforced since Phase 4 M2–M3).** A workspace OWNER or ADMIN can **never** read a private document's content by virtue of their role. That holds through the API now and through the collab server, templates, duplicates and attachments as those arrive; each path has a test that asserts the refusal. On every read and sharing endpoint, someone else's private page answers 404 with the same body as a page that doesn't exist. What admins can do with private pages:
+- see that they exist, in `GET /documents/private` (title, owner and dates, never content), including pages left behind by former members (`ownerIsMember: false`);
+- **transfer** them to another member who can edit; never to themselves, which would be reading by another route (M3 finding);
+- **trash and delete** them.
+
+All three are audited and return no content. If the owner explicitly shares a page with an admin, that grant applies like any other.
+
+**Sharing (implemented in Phase 4 M3, `DocumentSharingService`).**
+- **Who may share.** Sharing means granting, changing or revoking member access and changing visibility. It is exactly MANAGE (`DocumentAccessPolicy.canShare`): the owner, unless capped as a VIEWER, and workspace OWNER/ADMIN on WORKSPACE pages only. A grantee never re-shares (a grant stops at EDIT), and nobody grants themselves.
+- **Who may be granted.**
+  - Only current members of the page's workspace. The service checks it, and the database enforces it with an FK from the grant to the membership, ON DELETE CASCADE.
+  - Never the page's owner.
+  - A workspace VIEWER at most COMMENT. That cap also applies to pages they own, to grants given while they were an editor, and immediately on demotion.
+- **Restricting.** Grants only add access. To restrict a page, make it PRIVATE. Making a page PRIVATE keeps only the grants its owner gave; grants last set by someone else, such as an admin while the page was open, are removed. Since only managers share, "private" then means the owner plus the people the owner chose.
+- **Ownership transfer.**
+  - The owner, or a workspace OWNER/ADMIN, can hand a page to a current member who isn't a VIEWER, with the page's version. The admin limit above applies to private pages.
+  - The new owner's grant is dropped, since it's superseded by MANAGE.
+  - The previous owner keeps nothing unless `previousOwnerAccess` is given.
+- **Concurrency.** Every sharing change locks the document row (`SELECT … FOR UPDATE`), so changes to one page run one at a time. Tests show that without this lock, a page going private while an admin shares it could keep the admin's grant.
+- **Departures.** When a member leaves or is removed, their grants go with the membership (FK cascade, counted in `member.left` / `member.removed`). Pages they own are kept as they are: private ones stay unreadable and are listed for admins; WORKSPACE ones stay in the tree. If the same person is later invited back, they own their pages again.
+- **Trash.** Trash, restore and purge are allowed for whoever has MANAGE (ignoring the trash state), plus OWNER/ADMIN for PRIVATE documents.
+
+**Revocation.**
+- **REST.** Requests need nothing extra: membership and grants are re-read on every request, so a revocation applies to the very next request, even one with the same access token (tested).
+- **Long-lived connections.** The collab rooms in M4 learn about changes from `RevocationPublisher`. It publishes on Redis `collab:revocations`, after commit only (tested with a rolled-back transaction). Events are re-check hints, not decisions:
+
+  | Scope | Published when |
+  |---|---|
+  | `GRANT` | a grant is given, changed or revoked |
+  | `DOCUMENT` | visibility changes, ownership is transferred, a page is trashed or purged |
+  | `MEMBER` | a member leaves, is removed or changes role, including both sides of a workspace ownership transfer |
+  | `WORKSPACE` | a workspace is archived or deleted |
+
+  Session and token-version events arrive with M4.
+
+**One tree (decision B).** Pages nest inside pages, and a page with children is the folder; there is no separate folders table. Each document is authorized on its own: having access to a parent gives nothing on a child.
+
+**Share links** (public links) are planned for Phase 7.
+
+Every repository query that loads a resource by id also filters by `workspace_id` derived from the authenticated membership, so IDOR protection is structural rather than per-controller (`DocumentRepository.findInWorkspace`). Integration tests cover each endpoint's cross-workspace case (Scenario F).
 
 ---
 
@@ -299,9 +340,160 @@ sequenceDiagram
 - **Room security:** `onAuthenticate` rejects without a valid JWT + `authorize` result ≠ NONE. VIEW/COMMENT ⇒ `connection.readOnly = true` (server drops their document updates). Permission changes publish `perm-changed` on Redis → affected connections are re-checked/closed.
 - **Document deletion:** soft delete closes rooms; hard purge job after 30 days deletes snapshots/updates/revision blobs.
 
+### 4a. Collaboration server as built (Phase 4 M4)
+
+`apps/collab`: Hocuspocus 4 on Node, one instance (the Redis fan-out between instances comes with scaling, Phase 11). Extensions, in order: **AccessControl** (priority 1000), then **Persistence** (500).
+
+**Rooms.** One room per page, named `ws:{workspaceId}:doc:{documentId}` with canonical lowercase UUIDs. Any other name is refused as `not-found` before anything else is asked.
+
+**Connecting.**
+1. The client sends its access token (the same short-lived RS256 JWT as the API).
+2. The server verifies it locally against the backend's JWKS: RS256 only, `kid` required, issuer, audience, `exp`/`nbf` (30 s leeway), UUID `sub` and `sid`. The JWKS is cached and refetched for an unknown `kid` at most every 10 s.
+   - A bad token is refused without reaching the backend.
+   - If the JWKS cannot be fetched, the server answers `unavailable` (never `unauthenticated` for its own outage).
+3. The server asks the backend over its private channel, `POST /internal/collab/authorize` (§ API "Collaboration server"). The backend:
+   - decodes the token again;
+   - checks the session is live and the token version current, exactly like the API;
+   - checks workspace membership and status;
+   - looks up the page, refusing a trashed one;
+   - applies `DocumentAccessPolicy`.
+
+   It answers `{access, readOnly, tokenExpiresAt}`, or 401 or 404. A refusal is identical for "no such page" and "not yours" (decision C: a workspace admin gets 404 for someone else's private page, and the refusal is audited as `document.action_denied {action: collab.open}`).
+4. VIEW and COMMENT connections are opened read-only: Hocuspocus drops their document updates and answers SyncStatus false. Awareness still flows.
+5. The document is loaded only after authorization succeeds, so a refused client never receives any content, not even an empty state.
+
+The channel is guarded by a separate Spring Security chain (`/internal/**`):
+- It accepts only the shared service token in `X-Collab-Service-Token`, compared on digests.
+- It never accepts user JWTs and has no anonymous access.
+- It is not in the OpenAPI document and is not proxied by the web app (`next.config.ts` rewrites `/api/*` only).
+- Production refuses a missing, development or short (< 32 characters) service token, in both the backend and collab.
+
+**Close reasons.** The server sends a CLOSE message whose reason is one of these strings, then closes the socket with the matching code:
+
+| Reason | Code |
+|---|---|
+| `unauthenticated` | 4401 |
+| `token-expired` | 4401 |
+| `access-revoked` | 4403 |
+| `not-found` | 4404 |
+| `document-deleted` | 4404 |
+| `too-large` | 4413 |
+| `invalid-content` | 4422 (M8, §4c) |
+| `unavailable` | 4503 |
+
+The provider must not reconnect silently after `access-revoked`, `not-found` or `document-deleted`, nor resend after `too-large` or `invalid-content`. After `unauthenticated` or `token-expired` it refreshes the token and reconnects.
+
+**Staying authorized.** An open connection is re-checked:
+- on every Redis event on `collab:revocations` that can affect it:
+  - `DOCUMENT`, `GRANT`, `MEMBER`, `WORKSPACE` (M3);
+  - `SESSION {userId, sessionId}` (logout, session revoked, refresh-token reuse);
+  - `USER {userId}` (password changed or reset);
+  - an event it cannot parse re-checks every connection;
+- after the Redis subscription reconnects (events may have been lost) — every connection;
+- every `COLLAB_RECHECK_INTERVAL_MS` (60 s) — every connection, as the backstop when Redis is down;
+- when the client sends a refreshed token (the same user is required; otherwise `unauthenticated`).
+
+A downgrade to VIEW or COMMENT switches the open connection to read-only. An upgrade switches it back. Either way the client is told with a stateless `{"type":"access","access","readOnly"}`. Losing read access closes the connection with `access-revoked`.
+
+Shortly before the token expires (60 s), the server asks the client for a new one. At `exp` it closes the connection with `token-expired`. A document closed with `unauthenticated` or `token-expired` stays closed by the provider; the web session refreshes its token and re-sends it on the same socket, and ends as signed out if the refresh fails (revoked session, changed password). Before M9 such an editor kept showing "Reconnecting".
+
+**The authorization race.** A user must not write after their access is revoked. Four rules enforce this:
+1. **Messages wait for checks.** Every incoming message waits (`beforeHandleMessage`) for any check of its connection that is in flight. The check starts the moment a revocation event arrives. So an update sent after the event is applied only if the backend still allows it, and a refusal closes the connection and discards everything queued behind it. Closing is not enough on its own, because Hocuspocus would still process messages already queued. A closed session therefore refuses every further message.
+2. **Answers that predate an event are discarded.** If an event arrives while a check is in flight, that answer may predate the revocation. It is discarded and the backend is asked again, also for the CONNECT check. So no connection is admitted on a stale "yes".
+3. **Fail-closed on events and at connect.** An event-driven re-check or a CONNECT check that cannot reach the backend closes the connection (`unavailable`). Only the periodic sweep fails open, so a backend blip does not disconnect everyone; the next sweep or event retries.
+4. **Residual window.** The time between the backend's COMMIT and the Redis delivery of the event (milliseconds) remains. When the channel cannot be trusted, the write lease below bounds it.
+
+Mutation-tested: removing rule 1 lets the racing writes through, and removing rule 2 admits the stale connection. The tests fail in both cases (`test/integration/revocation.test.ts`).
+
+**When revocation delivery can't be trusted (write lease).** Pub/sub keeps nothing, so a quiet channel and a broken one look the same. Redis may be down, or the connection half-open (still "ready", delivering nothing), or the backend may have failed to publish one event. Two parts handle this:
+
+- **Heartbeat.** The backend's `RevocationHeartbeat` publishes `{"scope":"HEARTBEAT","instance","failures"}` on the same channel every second, from its own thread. `failures` counts events the instance could not publish.
+  - A heartbeat proves every event published before it was delivered: one connection on each side, in order.
+  - The first heartbeat seen opens a gap. So does a new `instance`, a changed `failures` count, or more than one lease since the previous heartbeat. The subscriber's connection closing opens a gap at once.
+  - After a gap, earlier checks are no longer covered by heartbeats, and every connection is re-checked (fail-open).
+- **Write lease** (`COLLAB_WRITE_LEASE_MS`, 3 s; must exceed the heartbeat interval).
+  - A connection's access is *known good as of* the start of its last successful backend check. While the channel is trusted and no gap has opened since that check, it is known good as of the last heartbeat.
+  - A document write (sync step 2 or update) is applied only if that time is at most one lease ago. Otherwise the write waits for a backend check, which **fails closed**: revoked → `access-revoked`; backend unreachable → `unavailable` (the client keeps the edit unacknowledged and sends it again on reconnect).
+  - Read-only connections and non-write messages (sync step 1, awareness) never wait.
+- **Readers** are not disconnected for an untrusted channel. While it lasts, every connection is re-checked every `COLLAB_DEGRADED_RECHECK_INTERVAL_MS` (10 s, fail-open), instead of every 60 s.
+
+What it guarantees, and what it costs:
+
+| Situation | Writes by a revoked user | Writes by authorized users | Readers |
+|---|---|---|---|
+| Channel healthy | refused from the event's arrival (milliseconds) | no extra backend call | unaffected |
+| Redis down, half-open, or a lost publish | applied at most one lease (3 s) after the revocation; then refused, never stored or acknowledged | one backend check per lease per active writer (about 0.33 req/s each); writes in that period wait one backend round trip | re-checked every 10 s; a revoked reader may keep receiving updates until then |
+| Redis and the backend both down | refused | the write is refused and the connection closed (`unavailable`); nothing is lost (the client resends on reconnect) | stay connected (fail-open) |
+
+- **The trade-off:** while the channel is untrusted, availability for *writers* now depends on the backend being reachable. Before, writes continued without it. Readers keep the old fail-open behaviour.
+- **Persistence and acknowledgement are unchanged:** an update is acknowledged only after COMMIT, and only updates that passed the gate are ever applied.
+- **Tested** with a TCP proxy that cuts or blackholes the Redis connection on cue (`test/integration/redis-outage.test.ts`). Mutation-checked: without the lease gate, the half-open test sees the revoked write applied; without the failure-count rule, the lost-publish test never closes the revoked connections.
+- **Limitation (Phase 11, several backend instances):** heartbeats from one healthy instance would mask a second instance that lost Redis. That needs per-instance heartbeats with a known instance set, or a durable event log.
+
+**Persistence.** The `Persistence` extension uses its own `DocumentStore` (role `syncspace_collab`, which can touch only `document_snapshots`, `document_updates`, `document_content_backups` (M8: insert and read) and read `documents(id, workspace_id, deleted_at)`).
+
+- **Load.** In one `REPEATABLE READ` read-only transaction: the snapshot, then updates with `seq > last_seq`, in order. If the load fails, the client is refused with `unavailable`. It never gets an empty document that it could then "merge" over the stored one. A page with no stored state gets its first content here (§4b); a stored page is checked against the content rules (§4c, legacy pages).
+- **Store.**
+  - Every update a client sends is queued in memory as it is applied.
+  - Hocuspocus's debounced store (500 ms, at most 2 s) cuts the queue into a batch and records a Yjs snapshot of the document at that moment. It merges the batch into one update and appends it in its own transaction, holding a **shared** advisory lock (`0x53534443`, `hashtext(docId)`).
+  - Stores of one document run one after another.
+- **Acknowledgement.** Only after COMMIT is a stateless `{"type":"persisted","snapshot","stateVector"}` broadcast to the room. The client marks an update saved when `Y.snapshotContainsUpdate(snapshot, update)` is true. The snapshot is used instead of the state vector alone, because a deletion does not advance the state vector.
+- **On connect**, the latest acknowledgement (as of the last COMMIT) is sent to the joining connection alone, so a client that missed one clears updates it re-sends that are already stored (M9).
+- **A failed store sends no acknowledgement.** The batch goes back to the front of the queue, and the store is retried with backoff (1 s, doubling, at most 30 s) until the database is back, even if nobody edits again.
+- **If the instance stops before that,** the updates it held are lost from the server. The client still holds them as unacknowledged and sends them again on reconnect (Yjs sync), so an acknowledged update is never lost and an unacknowledged one is never reported saved. Both cases are tested with injected database failures.
+- **A purged page.** An append for a purged page fails on the foreign key. The room is then closed with `document-deleted` and nothing is retried.
+- **Compaction.** It runs after a store once the log has more than 500 rows or 1 MB since the snapshot, and on load. In one transaction under the **exclusive** advisory lock:
+  1. read the snapshot and log;
+  2. merge them through a `Y.Doc`, which garbage-collects deleted content;
+  3. upsert the snapshot;
+  4. delete the merged rows.
+
+  A crash rolls the whole thing back. Appends wait for it rather than interleave, so a row inserted during compaction is never deleted unmerged. This is tested with concurrent appends from separate connections.
+- **Limits.** A single update over `COLLAB_MAX_UPDATE_BYTES` (1 MB), or growth past `COLLAB_MAX_DOCUMENT_BYTES` (5 MB), closes the connection with `too-large` before the update is applied.
+
+**Redis down.** Editing and acknowledgements continue, since they need only Postgres, under the write lease above. The subscriber reconnects by itself and re-checks every connection when it does. Shutdown does not wait on a half-open Redis connection (QUIT is given 1 s).
+
+**Presence (M6).** Awareness is rewritten by the server (`extensions/presence.ts`) before it is relayed: `user.id` is stamped with the connection's verified user, the colour must be `#rrggbb`, the cursor must be exactly `{anchor, head}` of well-formed Yjs relative positions (`isCaretCursor`, shared with the web client, which also nulls any cursor that fails it before the editor sees it), and anything else is dropped. A connection can neither overwrite nor remove another open connection's awareness entries, and may introduce at most 4 client ids per page. Clients show names from the member list, never from awareness, so one member cannot appear as another.
+
+**Not yet (later milestones).** There is one instance with no cross-instance fan-out (Phase 11). Revision snapshots come in Phase 5.
+
+### 4b. First content of a page: templates and copies (Phase 4 M8)
+
+A page made from a template or as a copy is created **empty** by the backend, which records where its content comes from (`content_source_type`, `content_source_id`, `content_source_key`; V11) and copies its files at once (§7a, "Copies"). The collaboration server writes the content the first time the page is opened, server-side, so content never passes through a browser on the way and the backend never touches Yjs (its role can't).
+
+1. `Persistence.onLoadDocument` finds no stored state (no snapshot, no update) for the page.
+2. It calls `POST /internal/collab/initial-content` with the **opener's** token. The backend re-checks the opener exactly as a RECHECK `authorize` would, then walks the page's source chain (at most 4 steps: a copy of a never-opened copy…). Each step is `allowed` only if the source is still live, is (or isn't) a template as recorded, and the page's **creator** is still an active member whose access, by `DocumentAccessPolicy` today, lets them read it. Access is decided now, at first open, not only when the copy was requested: a source made private, trashed or unshared since then is not copied.
+3. The collab server builds the content (`content/initial-content.ts`):
+   - a built-in template: its ProseMirror JSON from `@syncspace/shared/editor` (`BUILT_IN_TEMPLATES`, stable keys);
+   - a workspace template or a page: the first step of the chain that has stored state, loaded from Postgres and read as ProseMirror JSON (`yXmlFragmentToProsemirrorJSON`).
+
+   Either way the JSON goes through `sanitizeDocumentJSON` (the content rules of §4c: unknown or misplaced nodes, bad attributes and marks are dropped, never copied), then `remapAttachmentIds` points every image and file node at **this page's** copy of the file (a node without a copy loses its id and shows as unavailable; it never points at the original). `prosemirrorJSONToYDoc` (`@tiptap/y-tiptap` 3.3.2, the binding the web editor uses) makes the Yjs state, which must itself pass `validateUpdate` and the size limit.
+4. `DocumentStore.initialize` writes it as the page's first update under the **exclusive** document lock, only if there is still no state: two servers opening the page at once write it once (tested), and the second loads what the first wrote.
+
+If a step is not allowed, the chain has no content, or the result is invalid or too large, the page simply starts empty (the outcome is counted in metrics). If the backend can't answer, the connection is refused with `unavailable` and retried: a page is never started empty because the backend was down, since an empty state, once stored, would stay.
+
+### 4c. Content rules on the server (Phase 4 M8)
+
+Until M8 the server checked size and access but not content: a modified client could store anything in the page, which other editors would then drop or (worse) render. Now the collaboration server checks **every** document update from a writer before Hocuspocus applies it (`AccessControl.beforeHandleMessage` → `content/validate-update.ts`), against the same schema the web editor uses (`documentExtensions()`) and explicit rules for every attribute of every node and mark (`content-rules.ts` in `@syncspace/shared/editor`).
+
+- **What is checked.** `Y.decodeUpdate` gives the structs an update adds. For each one the validator works out where it lands: a top-level type, an element (with its depth), the text of an element, or an attribute slot. Yjs infers an item's parent (and, for attributes, its key) from a neighbour when the update doesn't say; the validator follows the same rule through the room's document and the update's own structs. It refuses: any top-level type other than the `default` fragment; an element the schema doesn't know, or one in a place the schema doesn't allow (by node group, not by full content expressions); text where no text goes; an attribute an element doesn't have, or a value outside its rule; a mark not allowed there, or with bad attributes; embedded types, binary or JSON content in the page; nesting past 40; an item whose parent can't be found; malformed bytes.
+- **Where Yjs really puts things (M8 review).** The checks are only as good as their idea of where a struct lands, so the validator mirrors Yjs's integration (`integrateStructs`, `getMissing`, `integrate`) rather than trusting what the update says about itself:
+  - *Clocks the server already has* are skipped by Yjs, and references to them resolve to the server's items, never to the update's copy of them (which could claim, say, that they were collected: anything next to collected content is dropped, so it would pass unchecked and then land next to the real item).
+  - *A struct that partly overlaps* the server's clocks is linked by Yjs after the server's item at the clock before, whatever its origin says; that item must be live and in the parent (and attribute key) the struct resolves to, or the update is refused.
+  - *A client listed twice*: Yjs keeps only its last entry, while `decodeUpdate` runs them together; the entry headers are read like Yjs reads them, and such an update is refused (otherwise another client's struct could be checked against the ignored entry, wait in Yjs's pending queue, and land against different content later).
+  - *Clocks after a gap* (a client typing while it reconnects, before its sync reply) are kept aside by Yjs as pending and need no checks of their own: they are never applied from there, because an update that fills the gap must cover everything held for that client (so the held copy is superseded by checked content) and one that adds to the held part must start after it. Nothing may refer to held clocks.
+- **Checked and applied in one step.** Hocuspocus would apply an update only after the remaining message hooks, and other connections' writes can land in between and change what the update's references resolve to. So access control applies the update itself, synchronously, right after it passes (and after persistence's document size limit, `Persistence.admit`), with Hocuspocus's own transaction origin; Hocuspocus's apply that follows is a no-op, and it acknowledges as usual.
+- **What is not checked.** ProseMirror content expressions on the merged result (e.g. "a list has at least one item"). Concurrent valid edits can briefly break those, and the editor repairs them on load; requiring them would refuse legitimate merges. Deletions are always allowed.
+- **Attribute rules** (one per attribute, a test fails if an extension lacks one): links `safeHref` (`http`, `https`, `mailto`, relative), `target`/`rel` only as the editor writes them; colours from the palettes; text alignment, heading level 1–3, code languages from the list, list `start` a safe integer and `type` one of `1 a A i I`, task `checked` boolean; image `attachmentId` (UUID), `alt` (≤ 500, no control characters), `width` 25/50/75/100, `align`; file `attachmentId`. Nothing takes `style`, `class`, event handlers or HTML. The same rules guard ordered-list paste parsing in the browser (`SafeOrderedList`).
+- **Refusal.** Nothing of the update is applied, stored or relayed, and no `persisted` acknowledgement can cover it. The connection is closed with `invalid-content` (4422); the web app shows "Not saved" and asks for a reload, never "retrying". Counted by rule (`invalidUpdates`) and logged with the rule and page, never content.
+- **Pages stored before M8.** Their content is **not** rewritten or revalidated on load: changing it silently would lose data. When a stored page doesn't fit the rules, the server keeps its first non-conforming state once in `document_content_backups` (readable only by the collab role; the problems as counts by category, no content in logs), counts it (`nonConformingLoads`) and serves the page as it is. Editors can delete anything, so the junk can be removed; adding to it is refused like any new invalid content. The editor (y-tiptap) drops what it can't show further down the page by itself, but throws on anything other than an element at the top level, which would make such a page impossible to open for everyone; the web session therefore removes top-level non-elements before the editor binds (`lib/collab/root-guard.ts`, a type observer that runs before the binding's deep observer). An editor's removal is an ordinary deletion, sent and saved; a viewer's stays local. Strict validation of new updates is never relaxed for old pages. Restoring from the backup is an operator task (none was needed: the web editor only ever wrote conforming content).
+- **Tests.** Raw protocol clients that bypass the browser: every hostile case in `test/content.test.ts` (unit) and `test/integration/content.test.ts` (against Postgres and Redis: not applied, not stored, not relayed, no acknowledgement, metric), honest y-tiptap edits (concurrent, offline and merged, attribute changes with inferred keys; eight editors at once editing text, lists and tasks, online and offline, with resends, in random orders), raw structs crafted against Yjs's integration rules (re-sent clocks, overlaps, duplicate entries, held clocks), a write racing a slow hook, legacy pages opened in the real editor binding (`legacy-content.test.ts` in the web app), and the e2e suite (`templates.spec.ts`).
+
 ---
 
 ## 5. Offline-first synchronization
+
+> **Status:** the diagram and decisions below are the **target** for Phase 6 (Decision F of the Phase 4 plan). What exists at the end of Phase 4 is the online subset described under "As built in Phase 4 M6": no IndexedDB and no service worker, so pending changes live in the open tab until the server acknowledges them.
 
 ```mermaid
 flowchart TD
@@ -332,6 +524,21 @@ Decisions:
 - Statuses: `Online · Connecting · Reconnecting · Offline · Saving locally · Sync pending · Synchronizing · Synced · Sync failed`.
 - Reconnect: exponential backoff with full jitter (base 1s, cap 30s), immediate retry on `online` event.
 
+**As built in Phase 4 M6 (online subset; local persistence comes with the offline phase).** No y-indexeddb or service worker yet: unacknowledged changes live in the open tab only, which is why the client warns on sign-out and on closing the tab while any are pending. The web client (`apps/web/src/lib/collab`) shows:
+
+| Status | Shown when |
+|---|---|
+| Connecting | first connection, page not loaded yet |
+| Saving | connected; some local changes not yet covered by a `persisted` acknowledgement |
+| Saved | connected; every local change covered by a `persisted` snapshot (`Y.snapshotContainsUpdate`) |
+| Offline | the browser reports no network (changes are kept and sent on reconnect) |
+| Reconnecting | the connection dropped; retrying with backoff (1 s to 30 s, jitter), at once on `online` |
+| Not saved | changes waiting over 15 s while connected, or refused as too large |
+| Lost access / deleted | the server closed the room (`access-revoked`, `not-found`, `document-deleted`); no reconnect, content hidden |
+| Signed out | the session could not be refreshed; changes stay in the tab until sign-in |
+
+Tokens are refreshed through `refreshSession()` before the provider sends one that expires within 90 s, and after an `unauthenticated` / `token-expired` refusal (counted once per socket; three in a row mean signed out). A connection whose handshake (authenticated and synced) hasn't finished within 15 s is dropped and retried: the provider would otherwise wait forever on a socket that opened but never answers.
+
 ---
 
 ## 6. Version history
@@ -349,7 +556,16 @@ Decisions:
 - **Comments** live in Postgres (permission-aware, searchable, notifiable). Text anchors stored as encoded `Y.RelativePosition` start/end + quoted text. If anchored text is deleted, positions collapse → comment shown as "detached" with its original quote. Real-time: backend publishes to Redis `doc:{id}:events` → collab server forwards as stateless message → clients invalidate the comment query.
 - **Notifications:** transactional **outbox** written in the same transaction as the domain change; processor claims rows with `FOR UPDATE SKIP LOCKED`; notifications have a unique `dedupe_key` so retries never duplicate. Real-time delivery via **SSE** from Spring (Redis pub/sub across instances) — simpler and proxy-friendlier than STOMP for one-way pushes. Email per user preferences; due-date reminders via scheduled job guarded by ShedLock.
 - **Search:** Postgres FTS (`tsvector` + GIN) on titles, document plaintext (pushed by collab server, debounced), tasks, projects, comments; `pg_trgm` for fuzzy titles; `ts_headline` highlights; results filtered by the same access policy. Behind a `SearchService` interface.
-- **Files:** presigned **POST** (enforces `content-length-range` and content type) to S3/MinIO; attachment row starts `PENDING`, confirmed after server `HEAD` + magic-byte sniffing (Apache Tika) → `ACTIVE`. Object keys `ws/{workspaceId}/att/{uuid}` (never user filenames). Downloads via short-lived presigned GET with `Content-Disposition: attachment` except safe image types.
+- **Files (implemented in Phase 4 M7, see §7a).**
+
+### 7a. Attachments as built (Phase 4 M7)
+- **Where things live.** Bytes in a private MinIO/S3 bucket; metadata in `attachments` (V10). The page's Yjs content stores only the attachment id (image nodes: `attachmentId`, `alt`, `width` 25/50/75/100, `align`; file cards: `attachmentId`), never a URL, so links can't outlive access and stored content can't point anywhere else. The nodes render no `src` or `style`; pasted `<img>` tags from elsewhere are dropped by the schema.
+- **Upload** (reuses the avatar pipeline): `POST …/uploads` checks EDIT, type, size, the page's file count and the workspace quota (advisory lock), then returns a presigned PUT with the type and length signed; the browser PUTs directly to storage with progress; `POST …/confirm` re-reads the object, decides the type from its bytes (`AttachmentInspector`: PNG/JPEG/WebP signature and full decode via `ImageInspector`; PDF header and trailer), computes SHA-256, writes those exact bytes to a new key only the server writes (queued for deletion first, as a crash backstop), then, in one transaction holding the page's row lock (the lock sharing changes take), re-checks EDIT, inserts the row pointing at the new key and un-queues it. The served object is therefore never the one the presigned PUT can still overwrite (M7 review). The upload key is deleted, and queued for deletion again at the time its URL has expired, so bytes re-sent through the URL after a confirm, a refusal or a revocation can't stay behind untracked. A rejected file is deleted at once; abandoned uploads are swept with the avatar uploads. Confirm is idempotent (`unique(upload_id)`); a confirm that loses a race deletes its own copy. At most `max-concurrent-checks` (default 2) uploads are read and decoded at once per server (`CheckGate`): a ~400 KB progressive 8192×8192 JPEG needs ~400 MB of native memory to decode, so parallel confirms could otherwise exhaust memory; the others wait up to 20 s, then get 503 `UPLOAD_BUSY`.
+- **Download.** Every view asks the backend for a link (`…/url`), which checks VIEW on the live page and returns a presigned GET valid 60 s with the stored type and a forced `Content-Disposition` (images inline; PDFs as attachment, or inline for "Open" in a new tab on the storage origin). The web app caches a link for 40 s and asks again when an image fails to load. Revocation, trash and deletion stop new links at once; a link already handed out keeps working until it expires (≤ 60 s after issue), a download started in time completes, and the browser may reuse its cached copy for up to 30 s (`private, max-age=30`). Streaming through the backend would close that gap at the cost of proxying every byte; not done.
+- **Lifecycle.** Page trash keeps the rows but refuses access; restore brings them back; purge (page or workspace) deletes the rows by FK cascade or statement. An `AFTER DELETE` trigger queues each object key in `storage_deletions` in the same transaction; deletions run after commit and `AttachmentMaintenance` retries failures with backoff, so storage outages don't leave orphans or fail user actions.
+- **Editor.** Uploads from the toolbar (file picker), paste and drop; the Files section on the page lists every file (thumbnail or PDF icon, name, size, date), with Open, Download, Delete (confirmation) and an upload drop zone for editors. Nodes are inserted only after the server accepted the file, at a position tracked as a Yjs relative position (it stays put while others edit), and only if the editor is still open and writable; a failed or cancelled upload never writes to the Yjs document. VIEW and COMMENT see files but get no upload or delete controls (and the API refuses them anyway).
+- **Not done:** malware scanning (none; PDF internals are not inspected), image re-encoding or EXIF stripping (images are served as uploaded), thumbnails (the list scales the original), Images pasted into another page by copy-and-paste show as unavailable there (links are page-scoped); duplicates and templates copy their files (below).
+- **Copies (M8).** Duplicating a page, saving it as a template or using a workspace template copies each file to a new key (`ObjectStorage.copy`, server-side) with its own row (`source_attachment_id` → the original). Count and quota are checked first, nothing copied otherwise; each new key is queued in `storage_deletions` (1 h grace) **before** it is written, so a crash leaves nothing untracked; the rows are inserted in the page's creating transaction after re-checking the quota under the quota lock, which also un-queues the keys. Anything copied but not recorded (refused, rolled back, failed part-way) is deleted at once. Original and copy never share a key: purging one never touches the other. The page content is rewritten to the copies' ids at first open (§4b).
 
 ---
 

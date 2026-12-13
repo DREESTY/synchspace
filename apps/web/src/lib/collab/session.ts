@@ -1,0 +1,437 @@
+import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
+import { isCaretCursor } from '@syncspace/shared';
+import { DOCUMENT_FRAGMENT } from '@syncspace/shared/editor';
+import * as Y from 'yjs';
+import { refreshSession, subscribe as onAuthBroadcast } from '../auth/session';
+import { getAccessToken, isExpiring } from '../auth/token-store';
+import { AckTracker } from './ack-tracker';
+import { guardRootContent, ROOT_CLEANUP } from './root-guard';
+import {
+  canStillSave,
+  type CannotSaveReason,
+  deriveStatus,
+  type SaveStatus,
+  TERMINAL_CLOSE_REASONS,
+  type TerminalCloseReason,
+} from './save-status';
+
+/** Where the collaboration server listens. Same host as the page by default (port 1234 in dev). */
+export function collabUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_COLLAB_URL;
+  if (configured) return configured;
+  if (typeof window === 'undefined') return 'ws://localhost:1234';
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.hostname}:1234`;
+}
+
+/** The room of a page (ARCHITECTURE §4a, "Rooms"). */
+export function roomName(workspaceId: string, documentId: string): string {
+  return `ws:${workspaceId.toLowerCase()}:doc:${documentId.toLowerCase()}`;
+}
+
+/** Pending changes older than this while connected are shown as "Not saved" (still retrying). */
+export const STALL_MS = 15_000;
+/** Refresh the access token when it expires within this (the server asks 60 s ahead). */
+const TOKEN_LEAD_MS = 90_000;
+/**
+ * A connection that hasn't finished its handshake (authenticated and synced) by then is dropped and
+ * retried. A socket can open and then never answer (a half-open connection, a stuck proxy, a
+ * server that died mid-handshake); the provider then reports it connected but waits for the first
+ * message forever, as its own liveness check only covers sockets that have spoken.
+ */
+export const CONNECT_TIMEOUT_MS = 15_000;
+/** Consecutive authentication refusals before giving up as signed out. */
+const MAX_AUTH_FAILURES = 3;
+/** Wait before re-sending a token after a refusal, per failure so far (ms). */
+const REAUTH_DELAY_MS = 500;
+
+export interface CollabSnapshot {
+  status: SaveStatus;
+  /** Local changes not yet acknowledged as committed. */
+  pending: number;
+  /** The server treats this connection as read-only (VIEW or COMMENT). */
+  readOnly: boolean;
+  /** The current page content has arrived at least once. */
+  loaded: boolean;
+  closed: TerminalCloseReason | undefined;
+  /** Why changes can't be saved, when the status is `cannot-save`. */
+  why: CannotSaveReason | undefined;
+}
+
+export interface CollabSessionOptions {
+  workspaceId: string;
+  documentId: string;
+  /** Our own presence: the server stamps the real user id over it anyway. */
+  userId: string;
+  color: string;
+  url?: string;
+  /** Tests: a WebSocket implementation. */
+  WebSocketPolyfill?: unknown;
+}
+
+const live = new Set<CollabSession>();
+
+/**
+ * Some page (open, or closed with changes still on their way) holds changes the server hasn't
+ * confirmed and still could: the sign-out guard. Changes that can never be saved (access lost,
+ * view only, too large, signed out) don't count: staying wouldn't save them, and the page says so.
+ */
+export function hasUnsavedChanges(): boolean {
+  for (const s of live) if (s.holdsSaveableChanges()) return true;
+  return false;
+}
+
+/**
+ * One open page's connection to the collaboration server: the Yjs document, the Hocuspocus
+ * provider, and the truth about what has been saved.
+ *
+ * - **Authentication:** the access token goes in the auth message (never the URL); it is refreshed
+ *   through `refreshSession()` (one refresh in flight, Web Locks across tabs) before it expires,
+ *   when the server asks, and after `unauthenticated`/`token-expired`: then the token is sent
+ *   again on the same socket (the server closes one page, not the socket), and a session that
+ *   cannot be refreshed stops as signed out.
+ * - **Closing:** after `access-revoked`, `not-found` or `document-deleted` it stops for good (no
+ *   silent reconnect); after `too-large` and `invalid-content` it stops too (resending would be refused again).
+ *   Otherwise it reconnects with backoff, and at once when the browser comes back online.
+ * - **Saving:** see `AckTracker` and `deriveStatus`.
+ * - **Read-only:** from the server's answer (`readonly` scope, `access` messages), not from what
+ *   the page thinks the user may do; the server drops a read-only connection's writes anyway.
+ *
+ * Exposes an immutable snapshot for `useSyncExternalStore`.
+ */
+export class CollabSession {
+  readonly doc = new Y.Doc();
+  readonly provider: HocuspocusProvider;
+  private readonly socket: HocuspocusProviderWebsocket;
+  private readonly tracker: AckTracker;
+  private readonly listeners = new Set<() => void>();
+  private readonly cleanups: Array<() => void> = [];
+  private snapshot: CollabSnapshot;
+
+  private connected = false;
+  private everConnected = false;
+  private loaded = false;
+  private readOnly = true; // until the server says otherwise
+  private closed: TerminalCloseReason | undefined;
+  private signedOut = false;
+  private tooLarge = false;
+  private invalidContent = false;
+  private stopped = false;
+  private forceRefresh = false;
+  private authFailures = 0;
+  /** One refusal arrives up to three times (auth answer, CLOSE message, socket close). */
+  private refusalCounted = false;
+  private reauthTimer: ReturnType<typeof setTimeout> | undefined;
+  private connectingSince: number | undefined;
+  private released = false;
+  private destroyed = false;
+  private online = typeof navigator === 'undefined' ? true : navigator.onLine;
+
+  constructor(opts: CollabSessionOptions) {
+    this.socket = new HocuspocusProviderWebsocket({
+      url: opts.url ?? collabUrl(),
+      // Exponential backoff with jitter, 1 s to 30 s (ARCHITECTURE §5).
+      delay: 1000,
+      factor: 2,
+      minDelay: 1000,
+      maxDelay: 30_000,
+      jitter: true,
+      maxAttempts: 0,
+      ...(opts.WebSocketPolyfill ? { WebSocketPolyfill: opts.WebSocketPolyfill } : {}),
+    });
+    this.provider = new HocuspocusProvider({
+      websocketProvider: this.socket,
+      name: roomName(opts.workspaceId, opts.documentId),
+      document: this.doc,
+      token: () => this.token(),
+      onOpen: () => {
+        this.refusalCounted = false;
+      },
+      onAuthenticated: ({ scope }) => {
+        this.authFailures = 0;
+        this.readOnly = scope === 'readonly';
+        this.update();
+      },
+      onAuthenticationFailed: ({ reason }) => this.onRefused(reason),
+      onSynced: ({ state }) => {
+        if (!state) return;
+        this.connected = true;
+        this.everConnected = true;
+        this.loaded = true;
+        this.update();
+      },
+      onStatus: ({ status }) => {
+        if (status !== 'connected') {
+          this.connected = false;
+          this.update();
+        }
+      },
+      onClose: ({ event }) => {
+        this.connected = false;
+        if (event.reason) this.onRefused(event.reason);
+        this.update();
+      },
+      onStateless: ({ payload }) => this.onStateless(payload),
+    });
+    // A provider given its own socket doesn't attach by itself.
+    this.provider.attach();
+    this.provider.setAwarenessField('user', { id: opts.userId, color: opts.color });
+    // Defence in depth behind the server's filter: a peer cursor the editor can't decode would
+    // break its cursor plugin and, with it, remote changes (see @syncspace/shared presence.ts).
+    // Registered before the editor's own listener, so it sees the state already cleaned.
+    const awareness = this.provider.awareness;
+    if (awareness) {
+      const clean = ({ added, updated }: { added: number[]; updated: number[] }) => {
+        for (const id of [...added, ...updated]) {
+          const state = awareness.getStates().get(id);
+          if (state && 'cursor' in state && !isCaretCursor(state.cursor)) state.cursor = null;
+        }
+      };
+      awareness.on('change', clean);
+      this.cleanups.push(() => awareness.off('change', clean));
+    }
+    // Before the editor binds: a page stored before M8 may hold top-level content the editor
+    // can't show, and would otherwise fail to open for everyone.
+    this.cleanups.push(
+      guardRootContent(this.doc.getXmlFragment(DOCUMENT_FRAGMENT), () =>
+        this.readOnly ? this.provider : ROOT_CLEANUP,
+      ),
+    );
+    this.tracker = new AckTracker(this.doc, this.provider, () => this.update());
+    this.snapshot = this.compute();
+    live.add(this);
+
+    if (typeof window !== 'undefined') {
+      const goOnline = () => {
+        this.online = true;
+        this.update();
+        // Don't wait for the backoff timer when the network is back.
+        if (!this.stopped && this.socket.status === 'disconnected') void this.socket.connect();
+      };
+      const goOffline = () => {
+        this.online = false;
+        this.update();
+      };
+      window.addEventListener('online', goOnline);
+      window.addEventListener('offline', goOffline);
+      // Re-evaluate "stalled" while changes wait.
+      const tick = window.setInterval(() => {
+        this.watchConnecting();
+        this.update();
+      }, 1000);
+      // Closing the tab with unconfirmed changes loses them: let the browser ask first.
+      const beforeUnload = (e: BeforeUnloadEvent) => {
+        if (this.holdsSaveableChanges()) {
+          e.preventDefault();
+          e.returnValue = '';
+        }
+      };
+      window.addEventListener('beforeunload', beforeUnload);
+      this.cleanups.push(() => {
+        window.removeEventListener('online', goOnline);
+        window.removeEventListener('offline', goOffline);
+        window.removeEventListener('beforeunload', beforeUnload);
+        window.clearInterval(tick);
+      });
+    }
+    this.cleanups.push(
+      onAuthBroadcast((m) => {
+        if (m.type === 'logout') this.stop({ signedOut: true });
+      }),
+    );
+  }
+
+  // ---- for React ---------------------------------------------------------------------------------
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): CollabSnapshot => this.snapshot;
+
+  /** Unconfirmed changes that may still be saved if this session keeps going. */
+  holdsSaveableChanges(): boolean {
+    return this.snapshot.pending > 0 && canStillSave(this.snapshot.status);
+  }
+
+  /**
+   * The page is going away (in-app navigation). With changes still on their way, the connection
+   * stays up in the background, without presence, until the server confirms them, they become
+   * unsaveable, or the tab closes (the leave-page warning and the sign-out guard still apply).
+   * Otherwise it is destroyed at once. Destroying it with changes pending would drop them
+   * silently: client-side navigation fires no `beforeunload`.
+   */
+  release(): void {
+    if (this.released) return;
+    this.released = true;
+    if (!this.holdsSaveableChanges()) return this.destroy();
+    this.provider.awareness?.setLocalState(null);
+    this.subscribe(() => {
+      if (!this.holdsSaveableChanges()) queueMicrotask(() => this.destroy());
+    });
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    live.delete(this);
+    clearTimeout(this.reauthTimer);
+    for (const c of this.cleanups) c();
+    this.tracker.destroy();
+    this.provider.destroy();
+    this.socket.destroy();
+    this.doc.destroy();
+    this.listeners.clear();
+  }
+
+  // ---- internals ---------------------------------------------------------------------------------
+
+  /** Drops a connection whose handshake has hung (see CONNECT_TIMEOUT_MS); runs every second. */
+  watchConnecting(now = Date.now()): void {
+    // Read the socket itself: its first attempt starts before the provider relays statuses.
+    if (this.stopped || this.connected || this.socket.status === 'disconnected') {
+      this.connectingSince = undefined;
+      return;
+    }
+    this.connectingSince ??= now;
+    if (now - this.connectingSince < CONNECT_TIMEOUT_MS) return;
+    this.connectingSince = undefined;
+    // The provider's own way to give up on a dead socket (its checkConnection): a forced close
+    // event, which every close listener sees (the provider's included) and after which it retries
+    // with backoff as for any other drop. `emit` is protected in its typings only.
+    (this.socket as unknown as { emit(event: string, payload: unknown): void }).emit('close', {
+      event: { code: 4408, reason: 'forced' },
+    });
+  }
+
+  private async token(): Promise<string> {
+    if (this.forceRefresh || isExpiring(getAccessToken(), TOKEN_LEAD_MS)) {
+      this.forceRefresh = false;
+      try {
+        const refreshed = await refreshSession();
+        if (refreshed === null) this.stop({ signedOut: true });
+      } catch {
+        // Network trouble: try with what we have; a refusal brings us back here.
+      }
+    }
+    return getAccessToken()?.token ?? '';
+  }
+
+  private onRefused(reason: string): void {
+    if ((TERMINAL_CLOSE_REASONS as readonly string[]).includes(reason)) {
+      this.stop({ closed: reason as TerminalCloseReason });
+    } else if (reason === 'unauthenticated' || reason === 'token-expired') {
+      this.forceRefresh = true;
+      if (!this.refusalCounted) {
+        this.refusalCounted = true;
+        this.authFailures++;
+        if (this.authFailures > MAX_AUTH_FAILURES) this.stop({ signedOut: true });
+        else this.scheduleReauthentication();
+      }
+    } else if (reason === 'too-large') {
+      this.stop({ tooLarge: true });
+    } else if (reason === 'invalid-content') {
+      this.stop({ invalidContent: true });
+    }
+    // 'unavailable' and socket-level closes: the provider reconnects with backoff.
+    this.update();
+  }
+
+  private onStateless(payload: string): void {
+    let message: { type?: unknown; snapshot?: unknown; readOnly?: unknown };
+    try {
+      message = JSON.parse(payload) as typeof message;
+    } catch {
+      return;
+    }
+    if (message.type === 'persisted' && typeof message.snapshot === 'string') {
+      this.tracker.acknowledge(message.snapshot);
+    } else if (message.type === 'access' && typeof message.readOnly === 'boolean') {
+      this.readOnly = message.readOnly;
+      this.update();
+    }
+  }
+
+  /**
+   * The server ends one page's connection with a message on the shared socket (or refuses its
+   * handshake), and the socket itself stays open: nothing would reconnect, so the page would wait
+   * forever. Re-send a fresh token on the same socket instead; `token()` refreshes first, and a
+   * session that can no longer be refreshed (signed out elsewhere, password changed) stops as
+   * signed out. A dropped socket needs nothing here: its reconnect sends the token anyway.
+   */
+  private scheduleReauthentication(): void {
+    clearTimeout(this.reauthTimer);
+    this.reauthTimer = setTimeout(() => {
+      this.reauthTimer = undefined;
+      if (this.stopped || this.destroyed || this.socket.status !== 'connected') return;
+      this.refusalCounted = false; // a new attempt: its refusal counts again
+      void this.provider.sendToken();
+    }, REAUTH_DELAY_MS * this.authFailures);
+  }
+
+  private stop(why: {
+    closed?: TerminalCloseReason;
+    signedOut?: boolean;
+    tooLarge?: boolean;
+    invalidContent?: boolean;
+  }) {
+    if (why.closed) this.closed = why.closed;
+    if (why.signedOut) this.signedOut = true;
+    if (why.tooLarge) this.tooLarge = true;
+    if (why.invalidContent) this.invalidContent = true;
+    this.stopped = true;
+    clearTimeout(this.reauthTimer);
+    this.connected = false;
+    this.socket.disconnect();
+    this.update();
+  }
+
+  private compute(): CollabSnapshot {
+    const pending = this.tracker?.count ?? 0;
+    const status = deriveStatus({
+      online: this.online,
+      connected: this.connected,
+      everConnected: this.everConnected,
+      pending,
+      stalled: this.connected && (this.tracker?.waitingMs() ?? 0) > STALL_MS,
+      closed: this.closed,
+      signedOut: this.signedOut,
+      tooLarge: this.tooLarge,
+      invalidContent: this.invalidContent,
+      readOnly: this.loaded && this.readOnly,
+    });
+    return {
+      status,
+      pending,
+      // Nothing to write to until the content is here, nor after the server let us go.
+      readOnly: this.readOnly || !this.loaded || this.stopped,
+      loaded: this.loaded,
+      closed: this.closed,
+      why:
+        status !== 'cannot-save'
+          ? undefined
+          : this.tooLarge
+            ? 'too-large'
+            : this.invalidContent
+              ? 'invalid-content'
+              : 'read-only',
+    };
+  }
+
+  private update(): void {
+    const next = this.compute();
+    const prev = this.snapshot;
+    if (
+      prev &&
+      prev.status === next.status &&
+      prev.pending === next.pending &&
+      prev.readOnly === next.readOnly &&
+      prev.loaded === next.loaded &&
+      prev.closed === next.closed
+    )
+      return;
+    this.snapshot = next;
+    for (const l of this.listeners) l();
+  }
+}

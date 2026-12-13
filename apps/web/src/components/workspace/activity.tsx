@@ -17,10 +17,12 @@ import type { AuditFilters } from '@/lib/workspaces/api';
 import {
   AUDIT_ACTIONS,
   AUDIT_CATEGORIES,
+  AUDIT_TARGET_LABEL,
   auditChanges,
   describeAudit,
   displayValue,
   isDenied,
+  targetText,
 } from '@/lib/workspaces/audit-format';
 import { workspaceErrorMessage } from '@/lib/workspaces/errors';
 import { useAudit, useMembers } from '@/lib/workspaces/hooks';
@@ -35,8 +37,18 @@ interface UiFilters {
   from: string; // yyyy-mm-dd, local
   to: string;
   order: 'DESC' | 'ASC';
+  /** One page's history (target DOCUMENT), chosen from an event's details. */
+  pageId?: string;
 }
-const EMPTY: UiFilters = { actorId: '', category: '', action: '', from: '', to: '', order: 'DESC' };
+const EMPTY: UiFilters = {
+  actorId: '',
+  category: '',
+  action: '',
+  from: '',
+  to: '',
+  order: 'DESC',
+  pageId: '',
+};
 
 /** Local calendar dates → the API's [from, to) instants; `to` includes the whole chosen day. */
 export function toApiFilters(f: UiFilters): AuditFilters {
@@ -45,6 +57,10 @@ export function toApiFilters(f: UiFilters): AuditFilters {
   if (f.actorId) out.actorId = f.actorId;
   if (f.action) out.actions = [f.action];
   else if (f.category) out.category = f.category;
+  if (f.pageId) {
+    out.targetType = 'DOCUMENT';
+    out.targetId = f.pageId;
+  }
   if (f.from) out.from = startOf(f.from).toISOString();
   if (f.to) {
     const end = startOf(f.to);
@@ -182,6 +198,17 @@ function AuditHistory() {
           )}
         </div>
       </div>
+      {f.pageId && (
+        <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
+          <Badge tone="neutral">One page&apos;s history</Badge>
+          <span className="text-muted-foreground">
+            Events about a single page (titles are never recorded).
+          </span>
+          <Button variant="ghost" size="sm" onClick={() => set({ pageId: '' })}>
+            Show all pages
+          </Button>
+        </div>
+      )}
       {rangeError && (
         <Alert tone="error" className="mb-4">
           {rangeError}
@@ -241,6 +268,11 @@ function AuditHistory() {
                   e={e}
                   open={expanded.has(e.id)}
                   onToggle={() => toggle(e.id)}
+                  onPageHistory={
+                    e.target?.type === 'DOCUMENT' && e.target.id && e.target.id !== f.pageId
+                      ? () => set({ pageId: e.target!.id!, category: '', action: '' })
+                      : undefined
+                  }
                 />
               ))}
             </tbody>
@@ -263,7 +295,17 @@ function AuditHistory() {
   );
 }
 
-function EventRow({ e, open, onToggle }: { e: AuditEvent; open: boolean; onToggle: () => void }) {
+function EventRow({
+  e,
+  open,
+  onToggle,
+  onPageHistory,
+}: {
+  e: AuditEvent;
+  open: boolean;
+  onToggle: () => void;
+  onPageHistory?: (() => void) | undefined;
+}) {
   const { toast } = useToast();
   const changes = auditChanges(e);
   const extra = Object.entries(e.metadata ?? {}).filter(([k]) => !SHOWN.has(k));
@@ -330,7 +372,7 @@ function EventRow({ e, open, onToggle }: { e: AuditEvent; open: boolean; onToggl
           </div>
         </td>
         <td className="hidden max-w-48 truncate px-3 py-3 align-top text-muted-foreground md:table-cell">
-          {e.target ? (e.target.label ?? e.target.type.toLowerCase()) : '—'}
+          {targetText(e.target)}
         </td>
         <td className="whitespace-nowrap px-3 py-3 text-right align-top text-xs text-muted-foreground">
           <time dateTime={e.createdAt} title={formatDateTime(e.createdAt)}>
@@ -349,9 +391,21 @@ function EventRow({ e, open, onToggle }: { e: AuditEvent; open: boolean; onToggl
                 {e.actor?.username ? ` (@${e.actor.username})` : ''}
               </Detail>
               <Detail label="Target">
-                {e.target
-                  ? `${e.target.type.charAt(0)}${e.target.type.slice(1).toLowerCase()}${e.target.label ? `: ${e.target.label}` : ''}`
-                  : '—'}
+                {e.target ? (
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="capitalize">
+                      {AUDIT_TARGET_LABEL[e.target.type] ?? e.target.type.toLowerCase()}
+                      {e.target.label ? `: ${e.target.label}` : ''}
+                    </span>
+                    {onPageHistory && (
+                      <Button variant="secondary" size="sm" onClick={onPageHistory}>
+                        Show this page&apos;s history
+                      </Button>
+                    )}
+                  </span>
+                ) : (
+                  '—'
+                )}
               </Detail>
               <Detail label="Trace ID">
                 {e.traceId ? (

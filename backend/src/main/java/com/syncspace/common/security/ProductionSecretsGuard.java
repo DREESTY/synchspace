@@ -1,5 +1,6 @@
 package com.syncspace.common.security;
 
+import com.syncspace.collab.CollabProperties;
 import com.syncspace.file.storage.StorageProperties;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,10 +18,12 @@ class ProductionSecretsGuard {
 
     private final SecurityProperties props;
     private final StorageProperties storage;
+    private final CollabProperties collab;
 
-    ProductionSecretsGuard(SecurityProperties props, StorageProperties storage) {
+    ProductionSecretsGuard(SecurityProperties props, StorageProperties storage, CollabProperties collab) {
         this.props = props;
         this.storage = storage;
+        this.collab = collab;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -32,6 +35,10 @@ class ProductionSecretsGuard {
         if (props.jwt().privateKeyPem() == null || props.jwt().privateKeyPem().isBlank()) problems.add("jwt.private-key-pem");
         if (!props.cookies().secure()) problems.add("cookies.secure must be true");
         if (storage.secretKey() != null && storage.secretKey().contains(DEV_MARKER)) problems.add("storage.secret-key");
+        if (collab.serviceToken() == null || collab.serviceToken().isBlank()
+                || collab.serviceToken().contains(DEV_MARKER) || collab.serviceToken().length() < 32) {
+            problems.add("collab.service-token (COLLAB_SERVICE_TOKEN, at least 32 characters)");
+        }
         if (storage.createBucket()) problems.add("storage.create-bucket must be false (provision the bucket explicitly)");
         if (!problems.isEmpty()) {
             throw new IllegalStateException("Refusing to start with insecure production settings: " + problems);

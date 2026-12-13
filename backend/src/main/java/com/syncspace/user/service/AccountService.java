@@ -8,6 +8,7 @@ import com.syncspace.auth.service.AuthMailer;
 import com.syncspace.auth.service.Emails;
 import com.syncspace.auth.service.RequestContext;
 import com.syncspace.common.error.ApiException;
+import com.syncspace.common.revocation.RevocationPublisher;
 import com.syncspace.common.security.AccessTokenService;
 import com.syncspace.common.security.AuthenticatedUser;
 import com.syncspace.common.security.ClientInfo;
@@ -53,11 +54,12 @@ public class AccountService {
     private final AuditService audit;
     private final EntityManager em;
     private final Clock clock;
+    private final RevocationPublisher revocations;
 
     public AccountService(UserRepository users, UserProfileRepository profiles, UserSessionRepository sessions,
             RefreshTokenRepository refreshTokens, PasswordHasher hasher, PasswordPolicy policy, RateLimiter limiter,
             ClientInfo clientInfo, AccessTokenService accessTokens, AuthMailer mailer, AuditService audit,
-            EntityManager em, Clock clock) {
+            EntityManager em, Clock clock, RevocationPublisher revocations) {
         this.users = users;
         this.profiles = profiles;
         this.sessions = sessions;
@@ -71,6 +73,7 @@ public class AccountService {
         this.audit = audit;
         this.em = em;
         this.clock = clock;
+        this.revocations = revocations;
     }
 
     @Transactional(readOnly = true)
@@ -127,6 +130,7 @@ public class AccountService {
             throw fieldError(HttpStatus.UNPROCESSABLE_ENTITY, "WEAK_PASSWORD", "newPassword", "PASSWORD_UNCHANGED");
         }
         user.changePassword(hasher.hash(next));
+        revocations.user(user.getId());
         int revoked = revokeOthers(principal, "PASSWORD_CHANGED");
         mailer.sendNotice(AuthEvents.EMAIL_PASSWORD_CHANGED, user.getId(), user.getEmail(), displayName(principal));
         audit.record(AuditEvent.of(AuthEvents.PASSWORD_CHANGED, user.getId(), ctx.ipHash())
@@ -176,6 +180,7 @@ public class AccountService {
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Session not found."));
         Instant now = clock.instant();
         s.revoke(now, "USER_REVOKED");
+        revocations.session(s.getUserId(), s.getId());
         refreshTokens.revokeBySession(s.getId(), now); refreshTokens.clearSealedInSession(s.getId());
         audit.record(AuditEvent.of(AuthEvents.SESSION_REVOKED, principal.userId(), ctx.ipHash())
                 .on("SESSION", s.getId()));
@@ -195,6 +200,7 @@ public class AccountService {
         for (UserSession s : sessions.findActiveByUserId(principal.userId())) {
             if (s.getId().equals(principal.sessionId())) continue;
             s.revoke(now, reason);
+            revocations.session(s.getUserId(), s.getId());
             refreshTokens.revokeBySession(s.getId(), now); refreshTokens.clearSealedInSession(s.getId());
             n++;
         }

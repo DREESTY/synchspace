@@ -4,6 +4,24 @@
  */
 
 export interface paths {
+    "/api/v1/workspaces/{id}/documents/{docId}/access/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Give a member VIEW, COMMENT or EDIT, or change it (MANAGE); idempotent */
+        put: operations["grant"];
+        post?: never;
+        /** Remove a member's grant (MANAGE); idempotent */
+        delete: operations["revoke"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces": {
         parameters: {
             query?: never;
@@ -119,6 +137,160 @@ export interface paths {
         put?: never;
         /** Email a new link (the old link stops working; expiry restarts) */
         post: operations["resend"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Child pages you can see, in order (top-level pages without parentId); keyset-paginated */
+        get: operations["children"];
+        put?: never;
+        /** Create a page (201), blank, from a template or as a copy of a page; repeating a create with the same client id returns it (200) */
+        post: operations["create_2"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/visits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record that you opened the page (for the recent list) */
+        post: operations["visit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Move a page and its sub-pages to the trash */
+        post: operations["moveToTrash"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/transfer-owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Hand the page to another member who can edit (its owner, or workspace OWNER/ADMIN) */
+        post: operations["transfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/save-as-template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save a copy of a page as a workspace template (201); the page is unchanged */
+        post: operations["saveAsTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore a trashed page with the sub-pages trashed with it */
+        post: operations["restore_1"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Move or reorder (EDIT on the page and on both parents) */
+        post: operations["move"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/attachments/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start an upload (EDIT): a presigned PUT for a server-chosen key */
+        post: operations["startUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/attachments/uploads/{uploadId}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate the uploaded bytes and record the attachment (201; 200 when repeated) */
+        post: operations["confirm"];
         delete?: never;
         options?: never;
         head?: never;
@@ -453,6 +625,42 @@ export interface paths {
         patch: operations["changeRole"];
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/documents/{docId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A page's details, your access and its path */
+        get: operations["get_2"];
+        put?: never;
+        post?: never;
+        /** Delete a trashed page and its sub-pages for good */
+        delete: operations["purge"];
+        options?: never;
+        head?: never;
+        /** Rename or change the icon (EDIT) */
+        patch: operations["update_1"];
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** PRIVATE or WORKSPACE (MANAGE); going private drops grants the owner didn't give */
+        patch: operations["visibility"];
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -466,7 +674,41 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch: operations["update_1"];
+        patch: operations["update_2"];
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Built-in templates and the workspace templates you can read */
+        get: operations["list_2"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Attachment storage used by the workspace, its quota and the per-file limit */
+        get: operations["storage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/workspaces/{id}/members": {
@@ -477,7 +719,127 @@ export interface paths {
             cookie?: never;
         };
         /** Members, searchable and filterable by role; keyset-paginated */
-        get: operations["list_2"];
+        get: operations["list_3"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The page's attachments, oldest first (VIEW) */
+        get: operations["list_4"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/attachments/{attId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One attachment's details (VIEW) */
+        get: operations["get_3"];
+        put?: never;
+        post?: never;
+        /** Delete an attachment and its file (EDIT) */
+        delete: operations["delete_1"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/attachments/{attId}/url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A short-lived link to the file (VIEW); download=true forces a download */
+        get: operations["url"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/{docId}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Visibility, owner and your access; the member grants if you may share the page */
+        get: operations["access"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Trashed pages you may restore or delete, newest first */
+        get: operations["trash"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/recent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pages you opened lately and can still read (up to 50) */
+        get: operations["recent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/documents/private": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Private pages, for workspace OWNER/ADMIN to transfer or delete: metadata only, never content */
+        get: operations["privateDocuments"];
         put?: never;
         post?: never;
         delete?: never;
@@ -494,7 +856,7 @@ export interface paths {
             cookie?: never;
         };
         /** Audit history (owner and admins): filter by actor, actions, category, target, date range */
-        get: operations["list_3"];
+        get: operations["list_5"];
         put?: never;
         post?: never;
         delete?: never;
@@ -595,7 +957,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete: operations["revoke"];
+        delete: operations["revoke_1"];
         options?: never;
         head?: never;
         patch?: never;
@@ -627,7 +989,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete: operations["revoke_1"];
+        delete: operations["revoke_2"];
         options?: never;
         head?: never;
         patch?: never;
@@ -637,6 +999,69 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        GrantRequest: {
+            /**
+             * @description VIEW, COMMENT or EDIT
+             * @enum {string}
+             */
+            access: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+        };
+        /** @description Who can reach a page. `grants` is present only for those who may share it */
+        AccessView: {
+            /** Format: uuid */
+            documentId?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            owner?: components["schemas"]["DocumentPersonRef"];
+            /** @description False once the owner has left or been removed from the workspace */
+            ownerIsMember?: boolean;
+            /** @enum {string} */
+            yourAccess?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** @description You may share, change grants, change visibility */
+            canShare?: boolean;
+            /** @description You may hand the page to another member */
+            canTransfer?: boolean;
+            grants?: components["schemas"]["GrantView"][];
+            /**
+             * Format: int64
+             * @description The page's version, for visibility and transfer requests
+             */
+            version?: number;
+        };
+        DocumentPersonRef: {
+            /** Format: uuid */
+            id?: string;
+            fullName?: string;
+            username?: string;
+        };
+        /** @description One member's explicit access to a page */
+        GrantView: {
+            /** Format: uuid */
+            userId?: string;
+            fullName?: string;
+            username?: string;
+            /**
+             * @description Their workspace role
+             * @enum {string}
+             */
+            role?: "OWNER" | "ADMIN" | "EDITOR" | "VIEWER";
+            /**
+             * @description The level granted
+             * @enum {string}
+             */
+            access?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /**
+             * @description What they can actually do: the grant, the role's own access and the VIEWER cap together
+             * @enum {string}
+             */
+            effectiveAccess?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** Format: uuid */
+            grantedBy?: string;
+            /** Format: date-time */
+            grantedAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+        };
         CreateWorkspaceRequest: {
             name: string;
             slug?: string;
@@ -742,6 +1167,167 @@ export interface components {
             /** Format: uuid */
             id?: string;
             fullName?: string;
+        };
+        CreateDocumentRequest: {
+            /**
+             * Format: uuid
+             * @description Optional client-generated UUIDv7. Repeating a create with the same id is safe: the same user gets 200 with the document's current state; any other use is 409 DOCUMENT_ID_CONFLICT
+             */
+            id?: string;
+            /**
+             * Format: uuid
+             * @description Parent page (EDIT required); omit for a top-level page
+             */
+            parentId?: string;
+            title?: string;
+            /**
+             * @description Default: the parent's visibility, or WORKSPACE at the top level. A copy of a PRIVATE page or template is PRIVATE (WORKSPACE is refused: 400 PRIVATE_SOURCE)
+             * @enum {string}
+             */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            /** @description Start from a built-in template (GET /templates). At most one source */
+            templateKey?: string;
+            /**
+             * Format: uuid
+             * @description Start from a workspace template you can read; its files are copied
+             */
+            templateId?: string;
+            /**
+             * Format: uuid
+             * @description Copy this page (not its sub-pages, never its sharing); its files are copied. Default title "Copy of …", placed right after it
+             */
+            duplicateOf?: string;
+        };
+        DocumentDetail: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            workspaceId?: string;
+            /** Format: uuid */
+            parentId?: string;
+            title?: string;
+            iconEmoji?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            template?: boolean;
+            /**
+             * @description Your effective access
+             * @enum {string}
+             */
+            access?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** @description You may move it to the trash */
+            canTrash?: boolean;
+            hasChildren?: boolean;
+            /** @description Ancestors you can see, top level first */
+            path?: components["schemas"]["PathItem"][];
+            /** Format: uuid */
+            ownerId?: string;
+            /** Format: uuid */
+            createdBy?: string;
+            /** Format: uuid */
+            lastEditorId?: string;
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: int64 */
+            version?: number;
+        };
+        PathItem: {
+            /** Format: uuid */
+            id?: string;
+            title?: string;
+            iconEmoji?: string;
+        };
+        TransferRequest: {
+            /** Format: uuid */
+            newOwnerId: string;
+            /** Format: int64 */
+            version: number;
+            /**
+             * @description Optional: keep the previous owner on the page with this grant (VIEW, COMMENT or EDIT)
+             * @enum {string}
+             */
+            previousOwnerAccess?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+        };
+        /** @description The outcome of a transfer: identifiers only, never content */
+        TransferResult: {
+            /** Format: uuid */
+            documentId?: string;
+            /** Format: uuid */
+            ownerId?: string;
+            /** Format: int64 */
+            version?: number;
+        };
+        SaveAsTemplateRequest: {
+            /**
+             * Format: uuid
+             * @description Optional client-generated UUIDv7 for the template (safe to retry)
+             */
+            id?: string;
+            /** @description Default: the page's title */
+            title?: string;
+        };
+        MoveDocumentRequest: {
+            /**
+             * Format: uuid
+             * @description New parent; omit for the top level
+             */
+            parentId?: string;
+            /**
+             * Format: uuid
+             * @description Place right after this sibling
+             */
+            afterId?: string;
+            /**
+             * Format: uuid
+             * @description Place right before this sibling. Neither: at the end
+             */
+            beforeId?: string;
+            /**
+             * Format: int64
+             * @description The version you moved; 409 VERSION_CONFLICT if it changed
+             */
+            version: number;
+        };
+        StartUploadRequest: {
+            filename: string;
+            contentType: string;
+            /** Format: int64 */
+            size: number;
+        };
+        UploadTicket: {
+            /** Format: uuid */
+            uploadId?: string;
+            /** Format: uri */
+            url?: string;
+            method?: string;
+            headers?: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            expiresAt?: string;
+            /** Format: int64 */
+            maxBytes?: number;
+        };
+        AttachmentView: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            documentId?: string;
+            filename?: string;
+            mimeType?: string;
+            kind?: string;
+            /** Format: int64 */
+            sizeBytes?: number;
+            /** Format: int32 */
+            width?: number;
+            /** Format: int32 */
+            height?: number;
+            /** Format: uuid */
+            uploaderId?: string;
+            /** Format: date-time */
+            createdAt?: string;
         };
         AvatarUploadRequest: {
             contentType: string;
@@ -890,6 +1476,23 @@ export interface components {
             /** Format: int64 */
             version?: number;
         };
+        UpdateDocumentRequest: {
+            /** @description Omit to keep; '' for untitled */
+            title?: string;
+            /** @description Omit to keep; '' to remove the icon */
+            iconEmoji?: string;
+            /**
+             * Format: int64
+             * @description The version you edited; 409 VERSION_CONFLICT if it changed
+             */
+            version: number;
+        };
+        VisibilityRequest: {
+            /** @enum {string} */
+            visibility: "PRIVATE" | "WORKSPACE";
+            /** Format: int64 */
+            version: number;
+        };
         UpdateMeRequest: {
             fullName?: string;
             username?: string;
@@ -955,6 +1558,44 @@ export interface components {
             /** Format: date-time */
             purgeAfter?: string;
         };
+        BuiltInTemplateSummary: {
+            key?: string;
+            title?: string;
+            description?: string;
+        };
+        TemplateList: {
+            /** @description Always available, in this order */
+            builtIn?: components["schemas"]["BuiltInTemplateSummary"][];
+            /** @description Workspace templates you can read, most recently changed first */
+            workspace?: components["schemas"]["TemplateSummary"][];
+        };
+        TemplateSummary: {
+            /** Format: uuid */
+            id?: string;
+            title?: string;
+            iconEmoji?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            /**
+             * @description Your effective access
+             * @enum {string}
+             */
+            access?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** Format: uuid */
+            ownerId?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: int64 */
+            version?: number;
+        };
+        StorageUsage: {
+            /** Format: int64 */
+            usedBytes?: number;
+            /** Format: int64 */
+            quotaBytes?: number;
+            /** Format: int64 */
+            maxFileBytes?: number;
+        };
         MemberPage: {
             items?: components["schemas"]["MemberView"][];
             /** @description Opaque; pass back as ?cursor= for the next page. Null on the last page */
@@ -966,6 +1607,102 @@ export interface components {
         };
         InvitationPage: {
             items?: components["schemas"]["InvitationView"][];
+            nextCursor?: string;
+        };
+        DocumentPage: {
+            items?: components["schemas"]["DocumentSummary"][];
+            /** @description Opaque; pass back as ?cursor= for the next page. Null on the last page */
+            nextCursor?: string;
+        };
+        DocumentSummary: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            parentId?: string;
+            title?: string;
+            iconEmoji?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            /**
+             * @description Your effective access
+             * @enum {string}
+             */
+            access?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** @description Has child pages you can see */
+            hasChildren?: boolean;
+            /** Format: uuid */
+            ownerId?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: int64 */
+            version?: number;
+        };
+        AttachmentList: {
+            items?: components["schemas"]["AttachmentView"][];
+        };
+        DownloadLink: {
+            /** Format: uri */
+            url?: string;
+            /** Format: date-time */
+            expiresAt?: string;
+        };
+        TrashItem: {
+            /** Format: uuid */
+            id?: string;
+            title?: string;
+            iconEmoji?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            /** Format: uuid */
+            ownerId?: string;
+            /** Format: uuid */
+            deletedBy?: string;
+            /** Format: date-time */
+            deletedAt?: string;
+            /**
+             * Format: date-time
+             * @description Deleted for good after this
+             */
+            purgeAfter?: string;
+        };
+        TrashPage: {
+            items?: components["schemas"]["TrashItem"][];
+            nextCursor?: string;
+        };
+        RecentItem: {
+            /** Format: uuid */
+            id?: string;
+            title?: string;
+            iconEmoji?: string;
+            /** @enum {string} */
+            visibility?: "PRIVATE" | "WORKSPACE";
+            /** @enum {string} */
+            access?: "NONE" | "VIEW" | "COMMENT" | "EDIT" | "MANAGE";
+            /** Format: date-time */
+            visitedAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+        };
+        RecentList: {
+            items?: components["schemas"]["RecentItem"][];
+        };
+        /** @description A private page as workspace OWNER/ADMIN see it: metadata only, never content */
+        PrivateDocumentItem: {
+            /** Format: uuid */
+            id?: string;
+            title?: string;
+            iconEmoji?: string;
+            owner?: components["schemas"]["DocumentPersonRef"];
+            ownerIsMember?: boolean;
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: int64 */
+            version?: number;
+        };
+        PrivateDocumentPage: {
+            items?: components["schemas"]["PrivateDocumentItem"][];
             nextCursor?: string;
         };
         ActorRef: {
@@ -996,11 +1733,11 @@ export interface components {
             nextCursor?: string;
         };
         TargetRef: {
-            /** @description WORKSPACE, USER or INVITATION */
+            /** @description WORKSPACE, USER, INVITATION, DOCUMENT or ATTACHMENT (only the first four can be filtered on) */
             type?: string;
             /** Format: uuid */
             id?: string;
-            /** @description Display label: a member's name, an invitation's address or the workspace name */
+            /** @description Display label: a member's name, an invitation's address or the workspace name; none for pages and files (titles and file names are never in the log) */
             label?: string;
         };
         SessionView: {
@@ -1048,6 +1785,58 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GrantRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AccessView"];
+                };
+            };
+        };
+    };
+    revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AccessView"];
+                };
+            };
+        };
+    };
     list: {
         parameters: {
             query?: {
@@ -1255,6 +2044,253 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["InvitationView"];
+                };
+            };
+        };
+    };
+    children: {
+        parameters: {
+            query?: {
+                parentId?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentPage"];
+                };
+            };
+        };
+    };
+    create_2: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDocumentRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentDetail"];
+                };
+            };
+        };
+    };
+    visit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    moveToTrash: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    transfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["TransferResult"];
+                };
+            };
+        };
+    };
+    saveAsTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveAsTemplateRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentDetail"];
+                };
+            };
+        };
+    };
+    restore_1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    move: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveDocumentRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentDetail"];
+                };
+            };
+        };
+    };
+    startUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["UploadTicket"];
+                };
+            };
+        };
+    };
+    confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                uploadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AttachmentView"];
                 };
             };
         };
@@ -1815,6 +2851,104 @@ export interface operations {
             };
         };
     };
+    get_2: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentDetail"];
+                };
+            };
+        };
+    };
+    purge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateDocumentRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DocumentDetail"];
+                };
+            };
+        };
+    };
+    visibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VisibilityRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AccessView"];
+                };
+            };
+        };
+    };
     me: {
         parameters: {
             query?: never;
@@ -1835,7 +2969,7 @@ export interface operations {
             };
         };
     };
-    update_1: {
+    update_2: {
         parameters: {
             query?: never;
             header?: never;
@@ -1860,6 +2994,50 @@ export interface operations {
         };
     };
     list_2: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["TemplateList"];
+                };
+            };
+        };
+    };
+    storage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["StorageUsage"];
+                };
+            };
+        };
+    };
+    list_3: {
         parameters: {
             query?: {
                 query?: string;
@@ -1887,7 +3065,198 @@ export interface operations {
             };
         };
     };
-    list_3: {
+    list_4: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AttachmentList"];
+                };
+            };
+        };
+    };
+    get_3: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                attId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AttachmentView"];
+                };
+            };
+        };
+    };
+    delete_1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                attId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    url: {
+        parameters: {
+            query?: {
+                download?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+                attId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["DownloadLink"];
+                };
+            };
+        };
+    };
+    access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["AccessView"];
+                };
+            };
+        };
+    };
+    trash: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["TrashPage"];
+                };
+            };
+        };
+    };
+    recent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["RecentList"];
+                };
+            };
+        };
+    };
+    privateDocuments: {
+        parameters: {
+            query?: {
+                formerMembersOnly?: boolean;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["PrivateDocumentPage"];
+                };
+            };
+        };
+    };
+    list_5: {
         parameters: {
             query?: {
                 actorId?: string;
@@ -2048,7 +3417,7 @@ export interface operations {
             };
         };
     };
-    revoke: {
+    revoke_1: {
         parameters: {
             query?: never;
             header?: never;
@@ -2091,7 +3460,7 @@ export interface operations {
             };
         };
     };
-    revoke_1: {
+    revoke_2: {
         parameters: {
             query?: never;
             header?: never;

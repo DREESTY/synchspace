@@ -1,4 +1,4 @@
-import { Server } from '@hocuspocus/server';
+import { type Extension, Server } from '@hocuspocus/server';
 import type { Logger } from 'pino';
 import { checkHealth, type HealthProbe } from './health.js';
 
@@ -7,28 +7,53 @@ export interface CollabServerOptions {
   host: string;
   logger: Logger;
   probes: Record<string, HealthProbe>;
+  /** Access control, persistence: see app.ts. */
+  extensions?: Extension[];
+  /** Persist after this many ms of quiet, and at least every `maxDebounce` ms. */
+  debounce?: number;
+  maxDebounce?: number;
+  /** Counters served at GET /metrics (ids and counts only). */
+  metrics?: () => Record<string, unknown>;
+}
+
+function json(response: import('node:http').ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  response.end(JSON.stringify(body));
 }
 
 /**
- * Phase 1 collab server: Hocuspocus with an HTTP `/health` route.
- * Authentication (onAuthenticate) and persistence extensions arrive in Phase 5.
+ * Hocuspocus with two HTTP routes, `/health` and `/metrics`; everything else is the WebSocket
+ * protocol, with the extensions doing authorization and persistence.
  */
-export function createCollabServer({ port, host, logger, probes }: CollabServerOptions): Server {
+export function createCollabServer({
+  port,
+  host,
+  logger,
+  probes,
+  extensions = [],
+  debounce,
+  maxDebounce,
+  metrics,
+}: CollabServerOptions): Server {
   return new Server({
     name: 'syncspace-collab',
     port,
     address: host,
     quiet: true,
     stopOnSignals: false,
+    extensions,
+    ...(debounce !== undefined ? { debounce } : {}),
+    ...(maxDebounce !== undefined ? { maxDebounce } : {}),
     async onRequest({ request, response }) {
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
-      if (path !== '/health') return;
-      const health = await checkHealth(probes);
-      response.writeHead(health.status === 'UP' ? 200 : 503, {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-store',
-      });
-      response.end(JSON.stringify(health));
+      if (path === '/health') {
+        const health = await checkHealth(probes);
+        json(response, health.status === 'UP' ? 200 : 503, health);
+      } else if (path === '/metrics' && metrics) {
+        json(response, 200, metrics());
+      } else {
+        return;
+      }
       // Rejecting with no error tells Hocuspocus the request was handled.
       return Promise.reject();
     },

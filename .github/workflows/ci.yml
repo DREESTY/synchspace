@@ -90,12 +90,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # The trailing '...' also builds workspace dependencies (@syncspace/shared → dist/) first.
       - run: pnpm --filter "@syncspace/web..." build
+      - run: pnpm --filter @syncspace/collab build
       - name: Install Chromium for Playwright
         working-directory: e2e
         run: pnpm exec playwright install --with-deps chromium
       - name: Run end-to-end tests
         working-directory: e2e
         run: pnpm test:e2e
+      # Against the schema the backend migrated above: real Postgres and Redis, with database
+      # failures injected (persistence, acknowledgement, revocation races, compaction).
+      - name: Collaboration server integration tests
+        run: pnpm --filter @syncspace/collab test:integration
       - name: Collect service logs
         if: failure()
         run: |
