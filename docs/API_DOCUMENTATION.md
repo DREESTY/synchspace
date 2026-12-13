@@ -71,7 +71,7 @@ Authorization: every `/workspaces/{id}…` route is checked by `WorkspaceAccess`
 | DELETE | /workspaces/{id} | DELETE (owner) | `{password, confirmName}`; soft delete, restorable for 30 days, then purged to a tombstone. 400 `INVALID_CURRENT_PASSWORD` / `CONFIRMATION_MISMATCH`, 429 (5/h) |
 | POST | /workspaces/{id}/switch | VIEW | records the caller's last workspace (no server-side "current workspace" in authorization) |
 | POST | /workspaces/{id}/avatar/uploads | UPDATE_SETTINGS | `{contentType: image/png\|jpeg\|webp, size ≤ 1 MiB}` → `{uploadId, url, method: PUT, headers, expiresAt, maxBytes}` (URL valid 5 min; Content-Type and Content-Length are signed). 413 `FILE_TOO_LARGE`, 429 (20/h) |
-| POST | /workspaces/{id}/avatar/uploads/{uploadId}/confirm | UPDATE_SETTINGS | server re-reads the object and decodes it; 422 `INVALID_IMAGE` (wrong/corrupt content, dimensions outside 16–4096 px, type mismatch), 409 `UPLOAD_INCOMPLETE`, 404 `UPLOAD_NOT_FOUND` (expired, used, other workspace or other uploader) |
+| POST | /workspaces/{id}/avatar/uploads/{uploadId}/confirm | UPDATE_SETTINGS | server re-reads the object and decodes it, then stores the validated bytes under a new key no upload URL can write (that copy is the avatar; the upload object is deleted, again once its URL expires); not repeatable: a second confirm of the same upload is 404; 422 `INVALID_IMAGE` (wrong/corrupt content, dimensions outside 16–4096 px, type mismatch), 409 `UPLOAD_INCOMPLETE`, 404 `UPLOAD_NOT_FOUND` (expired, used, other workspace or other uploader) |
 | DELETE | /workspaces/{id}/avatar | UPDATE_SETTINGS | removes the avatar and its object |
 
 `avatarUrl` in responses is a presigned GET valid for 10 minutes; the bucket itself is private.

@@ -2,6 +2,7 @@ package com.syncspace.workspace;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.syncspace.document.attachment.AttachmentMaintenance;
 import com.syncspace.file.storage.ObjectStorage;
 import com.syncspace.support.AuthTestClient.Res;
 import com.syncspace.workspace.service.WorkspaceAvatarService;
@@ -13,8 +14,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -28,6 +33,9 @@ class WorkspaceAvatarIntegrationTest extends WorkspaceIntegrationTestBase {
 
     @Autowired
     WorkspaceAvatarService avatars;
+
+    @Autowired
+    AttachmentMaintenance deletionQueue;
 
     static byte[] fixture(String name) {
         try (InputStream in = WorkspaceAvatarIntegrationTest.class.getResourceAsStream("/images/" + name)) {
@@ -206,5 +214,137 @@ class WorkspaceAvatarIntegrationTest extends WorkspaceIntegrationTestBase {
         assertThat(avatars.sweepExpiredUploads()).isGreaterThanOrEqualTo(1);
         assertThat(storage.head(key)).isEmpty();
         assertThat(confirm(a, ws, up).status()).isEqualTo(404);
+    }
+
+    private String avatarKeyOf(UUID ws) {
+        return jdbc.queryForObject("select avatar_key from workspaces where id = ?", String.class, ws);
+    }
+
+    private boolean queuedForDeletion(String key) {
+        return jdbc.queryForObject("select count(*) from storage_deletions where object_key = ?", Integer.class, key) > 0;
+    }
+
+    /** Makes every queued deletion due and runs the deletion queue. */
+    private void runDeletionQueueNow() {
+        jdbc.update("update storage_deletions set next_try_at = now() - interval '1 second'");
+        deletionQueue.sweep();
+    }
+
+    /** Same length as {@code valid} (the presigned URL signs it) but not an image. */
+    private static byte[] forgedLike(byte[] valid) {
+        byte[] forged = valid.clone();
+        Arrays.fill(forged, 0, forged.length, (byte) 0x41);
+        return forged;
+    }
+
+    @Test
+    void overwritingTheUploadObjectAfterConfirmCannotChangeThePublishedAvatar() throws Exception {
+        Actor a = actor();
+        UUID ws = newWorkspace(a, "Swap");
+        byte[] png = fixture("avatar.png");
+        Res up = start(a, ws, "image/png", png.length);
+        String uploadKey = keyOf(up);
+        assertThat(put(up, png, null).statusCode()).isEqualTo(200);
+        assertThat(confirm(a, ws, up).status()).isEqualTo(200);
+
+        // The avatar is a server-written copy of the validated bytes, under a key no URL can write.
+        String avatarKey = avatarKeyOf(ws);
+        assertThat(avatarKey).startsWith("ws/" + ws + "/avatar/").endsWith(".png").isNotEqualTo(uploadKey);
+        assertThat(storage.read(avatarKey, png.length)).isEqualTo(png);
+        assertThat(storage.head(uploadKey)).as("upload object deleted on confirm").isEmpty();
+        assertThat(queuedForDeletion(avatarKey)).isFalse();
+        assertThat(queuedForDeletion(uploadKey)).as("upload key queued until its URL expires").isTrue();
+
+        // The presigned PUT is still valid: write unvalidated bytes through it after the confirm.
+        byte[] forged = forgedLike(png);
+        assertThat(put(up, forged, null).statusCode()).isEqualTo(200);
+        assertThat(storage.read(uploadKey, png.length)).isEqualTo(forged);
+
+        // Nothing published changes: the stored avatar, the key, and what members download.
+        assertThat(avatarKeyOf(ws)).isEqualTo(avatarKey);
+        assertThat(storage.read(avatarKey, png.length)).isEqualTo(png);
+        HttpResponse<byte[]> served = get(a.get("/api/v1/workspaces/" + ws).str("avatarUrl"));
+        assertThat(served.statusCode()).isEqualTo(200);
+        assertThat(served.body()).isEqualTo(png);
+        // Confirming the same upload again cannot promote the overwritten object.
+        assertThat(confirm(a, ws, up).status()).isEqualTo(404);
+        assertThat(avatarKeyOf(ws)).isEqualTo(avatarKey);
+
+        // The queue deletes whatever was re-sent to the upload key; the avatar itself is never queued.
+        runDeletionQueueNow();
+        assertThat(storage.head(uploadKey)).isEmpty();
+        assertThat(storage.read(avatarKey, png.length)).isEqualTo(png);
+    }
+
+    @Test
+    void aRejectedUploadIsQueuedForDeletionUntilItsUrlExpires() throws Exception {
+        Actor a = actor();
+        UUID ws = newWorkspace(a, "Rejected");
+        byte[] png = fixture("avatar.png");
+        Res up = start(a, ws, "image/png", png.length);
+        String uploadKey = keyOf(up);
+        put(up, forgedLike(png), null);
+        assertThat(code(confirm(a, ws, up))).isEqualTo("INVALID_IMAGE");
+        assertThat(storage.head(uploadKey)).isEmpty();
+        assertThat(queuedForDeletion(uploadKey)).isTrue();
+
+        // Re-sending through the still-valid URL leaves an object nothing references; the queue removes it.
+        put(up, png, null);
+        assertThat(confirm(a, ws, up).status()).isEqualTo(404);
+        assertThat(avatarKeyOf(ws)).isNull();
+        runDeletionQueueNow();
+        assertThat(storage.head(uploadKey)).isEmpty();
+    }
+
+    @Test
+    void concurrentConfirmsPublishOneAvatarAndLeaveNoStrayCopies() throws Exception {
+        Actor a = actor();
+        UUID ws = newWorkspace(a, "Race");
+        byte[] png = fixture("avatar.png");
+        Res up = start(a, ws, "image/png", png.length);
+        String uploadKey = keyOf(up);
+        put(up, png, null);
+
+        List<CompletableFuture<Integer>> calls = new ArrayList<>();
+        for (int i = 0; i < 4; i++) calls.add(CompletableFuture.supplyAsync(() -> confirm(a, ws, up).status()));
+        List<Integer> statuses = calls.stream().map(CompletableFuture::join).sorted().toList();
+        assertThat(statuses).containsExactly(200, 404, 404, 404);
+
+        String avatarKey = avatarKeyOf(ws);
+        assertThat(storage.read(avatarKey, png.length)).isEqualTo(png);
+        assertThat(queuedForDeletion(avatarKey)).isFalse();
+        // Copies written by confirms that lost the race are deleted (and queued as a backstop).
+        List<String> queued = jdbc.queryForList("select object_key from storage_deletions where object_key like ?",
+                String.class, "ws/" + ws + "/avatar/%");
+        for (String k : queued) {
+            if (!k.equals(uploadKey)) assertThat(storage.head(k)).as("stray copy %s", k).isEmpty();
+        }
+        runDeletionQueueNow();
+        assertThat(storage.read(avatarKey, png.length)).isEqualTo(png);
+    }
+
+    @Test
+    void replacingAndRemovingQueueThePreviousAvatarForDeletion() throws Exception {
+        Actor a = actor();
+        UUID ws = newWorkspace(a, "Replace");
+        byte[] png = fixture("avatar.png");
+        Res first = start(a, ws, "image/png", png.length);
+        put(first, png, null);
+        assertThat(confirm(a, ws, first).status()).isEqualTo(200);
+        String firstKey = avatarKeyOf(ws);
+
+        byte[] jpg = fixture("avatar.jpg");
+        Res second = start(a, ws, "image/jpeg", jpg.length);
+        put(second, jpg, null);
+        assertThat(confirm(a, ws, second).status()).isEqualTo(200);
+        String secondKey = avatarKeyOf(ws);
+        assertThat(secondKey).isNotEqualTo(firstKey).endsWith(".jpg");
+        assertThat(storage.head(firstKey)).isEmpty();
+
+        assertThat(a.delete("/api/v1/workspaces/" + ws + "/avatar", null).status()).isEqualTo(200);
+        assertThat(storage.head(secondKey)).isEmpty();
+        runDeletionQueueNow();
+        assertThat(jdbc.queryForObject("select count(*) from storage_deletions where object_key like ?",
+                Integer.class, "ws/" + ws + "/avatar/%")).isZero();
     }
 }
