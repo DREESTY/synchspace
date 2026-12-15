@@ -9,6 +9,17 @@ export class Metrics {
   heartbeats = 0;
   /** The revocation channel was found untrustworthy (lost, stale, or a lost event reported). */
   channelGaps = 0;
+  /** Authentic heartbeats too old or too far in the future to count (clock skew or delay). */
+  staleHeartbeats = 0;
+  /** A backend instance's clock was seen ahead of ours or jumping: its heartbeats were ignored. */
+  clockDistrust = 0;
+  /**
+   * Our wall clock minus the last authentic heartbeat's `sentAt` (delivery delay plus clock skew):
+   * the spec's `revocation_clock_skew_ms`. Outside -1000..1500 heartbeats count as stale.
+   */
+  revocationClockSkewMs = 0;
+  /** Revocation-channel messages refused (forged, malformed, replayed…), by reason. */
+  revocationRejected: Record<string, number> = {};
   /** Writes that waited for a backend check because the write lease had run out. */
   leaseChecks = 0;
   rechecks = 0;
@@ -28,6 +39,10 @@ export class Metrics {
 
   refused(reason: string): void {
     this.connectionsRefused[reason] = (this.connectionsRefused[reason] ?? 0) + 1;
+  }
+
+  revocationRejectedFor(reason: string): void {
+    this.revocationRejected[reason] = (this.revocationRejected[reason] ?? 0) + 1;
   }
 
   invalidUpdate(rule: string): void {
@@ -53,6 +68,10 @@ export class Metrics {
       revocationEvents: this.revocationEvents,
       heartbeats: this.heartbeats,
       channelGaps: this.channelGaps,
+      staleHeartbeats: this.staleHeartbeats,
+      clockDistrust: this.clockDistrust,
+      revocationClockSkewMs: this.revocationClockSkewMs,
+      revocationRejected: { ...this.revocationRejected },
       leaseChecks: this.leaseChecks,
       rechecks: this.rechecks,
       persisted: this.persisted,

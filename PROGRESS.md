@@ -924,6 +924,44 @@ findings draft.
   - collab integration tests 74/74;
   - typecheck, ESLint and Prettier clean.
 
+### Coverage gate (owner Decision 1, 2026-12-15)
+- `@vitest/coverage-v8` 5.1.2 (exact: its peer requires vitest 5.1.2, the installed version) as a collab devDependency.
+- `pnpm --filter @syncspace/collab test:coverage:fanout` enforces 100 % statements, branches, functions and lines on `apps/collab/src/fanout/` only; CI runs it after the TypeScript tests.
+
+### M2r — authenticated revocation channel (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+- **Backend:**
+  - every revocation message, heartbeats included, is signed with Ed25519 (`SSRV1.<keyId>.<payload>.<signature>`) and carries the instance, a sequence number and `sentAt`;
+  - one publisher thread numbers, signs and publishes in order; request threads only queue;
+  - a failed or refused message leaves a hole in the numbers and counts as a failure, without affecting the transaction;
+  - DOCUMENT events are split into chunks of at most 500 ids;
+  - `SYNCSPACE_REVOCATION_SIGNING_KEY` holds the key. The prod profile refuses to start without it, or with a malformed, non-Ed25519 or development key; only the key id is logged.
+- **Collab:**
+  - the subscriber verifies the signature (`COLLAB_REVOCATION_VERIFY_KEYS`, 1–2 public keys; production requires them and refuses the development key), the strict payload, per-instance order and heartbeat freshness;
+  - forged, malformed, replayed or stale messages are counted (`revocationRejected`), logged at most once a minute per reason, and change nothing;
+  - a hole, a new instance or a changed failure count re-checks every room.
+- **Phase 4 fix:** `AccessControl` measured the write lease with `Date.now()`, so setting the clock back stretched it. The lease, coverage and gaps now run on the monotonic clock, and a heartbeat covers only up to when it was sent. Token expiry stays on wall-clock time.
+- **Guarantee (tested):** a revoked editor's write is never applied later than `COLLAB_WRITE_LEASE_MS` + 1 s after the revocation is published, and never acknowledged.
+- **Results, 2026-12-15:**
+  - backend `mvnw verify` 474/474;
+  - e2e `revocation`, `collab`, `sessions`, `access` specs 18/18 (real servers, signed channel);
+  - collab unit 215/215 and integration 78/78;
+  - fuzz of 100 000 inputs;
+  - mutation checks 14/14 (collab) and 9/9 (backend);
+  - fan-out coverage gate 100 %;
+  - typecheck, ESLint, Prettier and build clean.
+  Details: spec §14.
+- **Finalisation (owner approval 2026-12-15, spec §14.4):**
+  - backend publisher metrics: queue depth, publish latency (by kind and outcome), drops, failures; a saturation test proves request threads never wait for a hung Redis;
+  - the known capacity limit (≈270 signed messages/s per backend instance) is recorded, and M5 measures the queue under load;
+  - Redis ACLs are a production-readiness requirement;
+  - an independent adversarial review found 6 issues, all fixed with tests: two backend instances (F1), clock skew combined with delay (F2), the verification cost under a forged flood (F3), stale authentic messages (F4), the published test key in production (F5), and the missing development-key warning (F6). One F2 corner case remains and needs an owner decision (§14.4);
+  - results after the fixes:
+    - backend `mvnw verify` 477/477;
+    - collab unit 223/223 and integration 78/78;
+    - collab mutation checks 23/23 and backend 10/10 detected;
+    - e2e `revocation`, `collab`, `sessions`, `access` specs 18/18;
+    - coverage gate, typecheck, ESLint and Prettier clean.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -1002,5 +1040,5 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 5: M2a and M2b await the owner's review on `phase-5-m2ab-fanout-core` (not pushed). M2r (authenticated revocation channel), then M2c and M2d, start only after that approval. Scenarios B, F and G remain blocked (not defined in the repository).
+- Phase 5: M2a, M2b and M2r are approved (M2r finalised after an independent review, §14.4). M2c and M2d are authorised to follow on `phase-5-m2ab-fanout-core` (not pushed). Scenarios B, F and G remain blocked (not defined in the repository).
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.

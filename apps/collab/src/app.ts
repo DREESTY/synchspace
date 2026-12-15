@@ -7,6 +7,8 @@ import { JwksCache } from './auth/jwks.js';
 import type { Config } from './config.js';
 import { AccessControl } from './extensions/access-control.js';
 import { Presence } from './extensions/presence.js';
+import type { Clock } from './extensions/access-control.js';
+import { DEV_REVOCATION_KEY_ID } from './extensions/revocation-auth.js';
 import { RevocationSubscriber } from './extensions/revocation-subscriber.js';
 import { createLogger } from './logger.js';
 import { Metrics } from './metrics.js';
@@ -21,6 +23,8 @@ export interface CollabDeps {
   authorizer?: Authorizer;
   keys?: JwksCache;
   tokenRefreshLeadMs?: number;
+  /** Clocks for access control and the revocation subscriber (tests use fakes). */
+  clock?: Clock;
   retryInitialMs?: number;
 }
 
@@ -71,6 +75,7 @@ export function createCollabApp(config: Config, deps: CollabDeps = {}): CollabAp
     degradedRecheckIntervalMs: config.COLLAB_DEGRADED_RECHECK_INTERVAL_MS,
     // The size limit, checked again just before access control applies a write itself.
     beforeApply: (name, message) => persistence.admit(name, message),
+    ...(deps.clock ? { clock: deps.clock } : {}),
     ...(deps.tokenRefreshLeadMs !== undefined
       ? { tokenRefreshLeadMs: deps.tokenRefreshLeadMs }
       : {}),
@@ -88,10 +93,20 @@ export function createCollabApp(config: Config, deps: CollabDeps = {}): CollabAp
   const subscriber = new RevocationSubscriber({
     redisUrl: config.REDIS_URL,
     logger,
-    onEvent: (event) => access.onRevocation(event),
+    metrics,
+    keys: config.revocationVerifyKeys,
+    ...(deps.clock ? { clock: deps.clock } : {}),
+    onMessage: (m) => access.onRevocationMessage(m),
     onResync: () => void access.recheckAll('fail-open'),
     onLost: () => access.onChannelLost(),
+    onUntrusted: () => access.onUntrustedMessage(),
   });
+  if (config.revocationVerifyKeys.some((k) => k.id === DEV_REVOCATION_KEY_ID)) {
+    logger.warn(
+      { keyId: DEV_REVOCATION_KEY_ID },
+      'Revocation messages verified with the development key: never use it in production',
+    );
+  }
 
   const server = createCollabServer({
     port: config.COLLAB_PORT,

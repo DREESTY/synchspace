@@ -8,6 +8,7 @@ import {
   type RevocationEvent,
 } from '../src/extensions/revocation-events.js';
 import { parseRoomName, roomName } from '../src/rooms.js';
+import { keyFromLabel, verifyKeyValue } from './support/revocation-signing.js';
 import { AUDIENCE, FakeBackend, ISSUER } from './support/fake-backend.js';
 
 const USER = '0192f0b4-1e2a-7c3d-8e4f-5a6b7c8d9e0f';
@@ -193,8 +194,12 @@ describe('configuration', () => {
       /COLLAB_SERVICE_TOKEN/,
     );
     expect(
-      loadConfig({ NODE_ENV: 'production', COLLAB_SERVICE_TOKEN: 'x'.repeat(40) })
-        .COLLAB_SERVICE_TOKEN,
+      loadConfig({
+        NODE_ENV: 'production',
+        COLLAB_SERVICE_TOKEN: 'x'.repeat(40),
+        // Production also needs the backend's revocation key (Phase 5 M2r; revocation-auth.test.ts).
+        COLLAB_REVOCATION_VERIFY_KEYS: verifyKeyValue(keyFromLabel('prod-like')),
+      }).COLLAB_SERVICE_TOKEN,
     ).toBe('x'.repeat(40));
     expect(loadConfig({}).COLLAB_SERVICE_TOKEN).toContain('dev-only');
   });

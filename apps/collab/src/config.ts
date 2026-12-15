@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseVerifyKeys, type VerifyKey } from './extensions/revocation-auth.js';
 
 /** The development value of the shared service secret; production refuses it. */
 export const DEV_SERVICE_TOKEN = 'dev-only-collab-service-token-change-me';
@@ -43,21 +44,29 @@ const Env = z.object({
   COLLAB_MAX_DOCUMENT_BYTES: int(5_242_880),
 });
 
-export type Config = z.infer<typeof Env>;
+export type Config = z.infer<typeof Env> & {
+  /**
+   * COLLAB_REVOCATION_VERIFY_KEYS: the backend's Ed25519 public keys (base64 SPKI DER, 1–2,
+   * comma separated); revocation messages signed by anything else are refused. Defaults to the
+   * development key outside production; production requires it and refuses the development key.
+   */
+  revocationVerifyKeys: VerifyKey[];
+};
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const parsed = Env.safeParse(env);
+  const { COLLAB_REVOCATION_VERIFY_KEYS: verifyKeys, ...rest } = env;
+  const parsed = Env.safeParse(rest);
   if (!parsed.success) {
     throw new Error(`Invalid collab configuration:\n${z.prettifyError(parsed.error)}`);
   }
-  const config = parsed.data;
-  if (config.NODE_ENV === 'production') {
-    const token = config.COLLAB_SERVICE_TOKEN;
+  const production = parsed.data.NODE_ENV === 'production';
+  if (production) {
+    const token = parsed.data.COLLAB_SERVICE_TOKEN;
     if (token.includes('dev-only') || token.length < 32) {
       throw new Error(
         'Invalid collab configuration: COLLAB_SERVICE_TOKEN must be set to a secret of at least 32 characters in production',
       );
     }
   }
-  return config;
+  return { ...parsed.data, revocationVerifyKeys: parseVerifyKeys(verifyKeys, production) };
 }

@@ -16,8 +16,9 @@
 > - implementation of **M2a and M2b only**.
 >
 > **Implementation status (2026-12-15):** M2a and M2b are implemented on branch
-> `phase-5-m2ab-fanout-core` (not pushed, not merged), awaiting independent review. §13 records
-> what was built and where it refines this text. M2r, M2c and M2d have not started.
+> `phase-5-m2ab-fanout-core` (not pushed, not merged) and approved by the owner (§13). M2r is
+> implemented on the same branch as a separate commit and awaits the owner's review (§14). M2c and
+> M2d have not started.
 >
 > **Approved direction (owner, 2026-12-14):** Option B, a first-party Redis fan-out extension with
 > authenticated messages. `@hocuspocus/extension-redis` will not be added. Evidence:
@@ -833,7 +834,7 @@ flowchart LR
 | **M2r** | M2b, for the shared sequence/freshness window and the config/metrics helpers only | independent of fan-out. It fixes a gap that exists today with **one** instance too |
 | M2c | M2a (internals proven), M2b (envelope) | — |
 | M2d | M2c | recovery acts on a working fan-out |
-| Production-ready multi-instance | M2c, M2d, **M2r**, M3, M4, the M5 measurements, D9 deployment requirements | owner condition on D8 |
+| Production-ready multi-instance | M2c, M2d, **M2r**, M3, M4, the M5 measurements, D9 deployment requirements: **Redis ACLs (required, owner 2026-12-15)** and NTP on every host | owner condition on D8; §14.4 |
 
 **Proposed order: M2a → M2b → M2r → M2c → M2d.**
 - **M2r before M2c:** it closes an existing security gap sooner, and it is smaller. M2c's
@@ -1324,3 +1325,115 @@ nothing calls it.
 for the run, then unlinked. Adding it as a devDependency, so CI can enforce coverage, is an open
 question for the owner.
 
+
+## 14. M2r as implemented (2026-12-15, branch `phase-5-m2ab-fanout-core`, DRAFT until reviewed)
+
+**Files:**
+- **Backend:**
+  - `common/revocation/RevocationSigner.java`: Ed25519, `SSRV1` format, development key derived from a published label, key validation;
+  - `RevocationSigningConfig.java`: the signer bean, refused at startup when the key isn't allowed;
+  - `RevocationPublisher.java`: signed, numbered, ordered, chunked;
+  - `CollabProperties` (`revocationSigningKey`, redacted in `toString`); `application.yml` (`SYNCSPACE_REVOCATION_SIGNING_KEY`).
+- **Collab:**
+  - `extensions/revocation-auth.ts`: keys, verifier, sequence tracker;
+  - `revocation-subscriber.ts`: verify, then order, then dispatch; rejections counted and rate-limited;
+  - `access-control.ts`: monotonic clock, coverage from `sentAt`, gaps;
+  - `config.ts`: `COLLAB_REVOCATION_VERIFY_KEYS`;
+  - `metrics.ts`: `staleHeartbeats`, `revocationRejected{reason}`, `revocationClockSkewMs`.
+- **Shared:** `packages/shared/test-vectors/revocation-v1.json`, the known-answer vectors both sides must reproduce.
+- **No key material is committed.** The development key is SHA-256 of the label
+  `syncspace/dev-only/revocation-signing-key/v1`. Both production sides refuse it.
+
+**Refinements of §12, made during implementation:**
+
+| Topic | §12 said | Implemented | Why |
+|---|---|---|---|
+| Ordering on the backend | sign + publish under one lock on the calling thread | one publisher thread (queue of 10 000) numbers, signs and publishes; `afterCommit` only queues | no request thread ever waits for Redis. A message refused by a full queue still uses up its number (a hole) and counts as a failure |
+| `sentAt` | send time | the time the message was **queued** (taken with queue order under one lock) | a heartbeat vouches only for what was queued before it. If the queue backs up, heartbeats arrive old, are refused as stale, and writes fall back to backend checks |
+| Event freshness (±30 s) | every event | only the **first** message of an instance not seen before; later ones need only a higher `seq` | an authentic, new event is never dropped for clock skew (acting on it is always safe), and replays are already refused by `seq` |
+| Gaps after a gap | coverage restarts | a heartbeat counts for checks started at or after the gap, and its coverage is its send time, so the heartbeat that reveals a gap doesn't vouch for anything before the gap | stricter |
+| `failures` | compared with the previous heartbeat | compared per backend instance | several backend instances no longer look like a gap on every heartbeat (§12 left this to Phase 11) |
+| PKCS#8 | any | RFC 8410 48-byte form only (what `openssl genpkey -algorithm ed25519` and Node produce) | the JDK can't derive the public key from other encodings without a dependency |
+| Clock-skew metric | `revocation_clock_skew_ms` | `revocationClockSkewMs`: our wall clock minus the last authentic heartbeat's `sentAt` | — |
+
+**Cost measured on this machine:** JDK 21 Ed25519 signing takes **≈3.7 ms** (not the ≈50 µs §12.2
+estimated; Node signs in ≈0.2 ms and verifies in ≈0.6 ms). So one backend instance publishes at
+most ≈270 signed messages per second. The safety effect of a backlog is covered by queue-time
+`sentAt`, which turns delayed heartbeats stale and puts the collab server in degraded mode.
+Throughput is listed under open issues.
+
+**Results (2026-12-15, Windows 11, JDK 21.0.13, Node 22.17.1):**
+
+| Check | Result |
+|---|---|
+| Backend `mvnw verify` (Postgres, Redis, MinIO) | 474/474 |
+| B1: shared vectors, reproduced byte for byte by the Java signer + envelope serializer and by the TS signer and verifier | pass |
+| B2: 32 threads, strictly +1 `seq` in arrival order, both unit and over real Redis; `sentAt` non-decreasing | pass |
+| B3–B5, B7: hole + failure on a publish error (transaction commits), queue refusal uses up a number, 1 200 ids → 3 chunks ≤ 64 KiB, startup refusals, rollback publishes nothing and uses no number | pass |
+| B6: `RevocationCapture` and `RevocationHeartbeatTest` read the signed format; no assertion removed | pass |
+| R1–R12: `test/revocation-auth.test.ts` (31), `test/write-lease.test.ts` (15), and the integration files | pass |
+| Maximum window: sweep of backend clock skew −1 s…+1 s and delivery delays 0–2.5 s | never more than `LEASE` + 1 s after publication; the bound is reached (3 999 ms at a 3 000 ms lease) |
+| Clock jumps ±10 s and ±1 h, collab wall clock and backend clock, each direction | the lease never stretches; heartbeats become stale; writes go to the backend |
+| Fuzz | 100 000 inputs through the unguarded verifier, no exception, nothing accepted that isn't byte-for-byte a signed message |
+| Mutation checks | collab 14/14, backend 9/9 detected |
+| Collab unit 215/215, integration 78/78; fan-out coverage gate 100 %; typecheck, ESLint, Prettier, build | pass |
+| End to end (real backend, collab and web; development key on both sides): `revocation`, `collab`, `sessions`, `access` specs | 18/18 |
+
+### 14.4 M2r finalisation: owner decisions, independent review, fixes (2026-12-15)
+
+**Owner decisions recorded (approval of M2r):**
+- JDK Ed25519 stays: no native provider, no batching. **Known capacity limit: ≈270 signed
+  messages per second per backend instance** (≈3.7 ms per signature). M5 measures the queue under
+  realistic load; batching or another implementation is reconsidered only if those measurements
+  justify it.
+- **Redis ACLs are a production-readiness requirement** (not optional, D9): only the backend's
+  Redis user may publish on `collab:revocations`; only collab users may publish on the fan-out
+  channels. SyncSpace is not production-ready without them.
+
+**Backend metrics added** (Micrometer, already in the backend; no new dependency), at
+`/actuator/prometheus` (authenticated):
+
+| Meter | Type | Meaning |
+|---|---|---|
+| `syncspace.revocation.queue.depth` | gauge | messages waiting to be signed and published |
+| `syncspace.revocation.publish{kind=event\|heartbeat, outcome=published\|failed}` | timer | queueing → end of the publish |
+| `syncspace.revocation.dropped{kind}` | counter | refused by a full or stopped queue |
+| `syncspace.revocation.failures` | function counter | events not delivered since start (the value heartbeats carry) |
+
+A test hangs the Redis call, fills a 5-slot queue with 50 events from request threads and checks
+that they return in well under 2 s (measured ≈70 ms), that the gauge shows 5, that 44 events
+were refused and counted, and that the holes are visible once Redis is back. The refusal warning
+on the request thread is rate-limited (one line per 10 s).
+
+**Independent adversarial review** (a separate reviewer with no part in writing M2r; read-only,
+with proof-of-concept scripts against the real verifier, tracker and access control):
+
+| # | Finding | Severity | Fix | Test |
+|---|---|---|---|---|
+| F1 | With **two backend instances**, one can lose an event and never send again; its hole is never seen, and the other's heartbeats kept every lease valid (PoC: 29 s). Comparing failures per instance hid this; before M2r any change of instance was a gap | high | Heartbeats are evidence only while **exactly one** instance has been heard from within a lease. With several, the channel is untrusted (writes need backend checks) and an error is logged (`revocation_several_backends`). An instance going quiet while another stays is a gap: every room is re-checked. Multi-backend coverage remains Phase 11 | `write-lease`: two instances; rolling deploy |
+| F2 | The +1 s bound assumed the two clocks within 1 s. Backend clock S ahead plus delivery delay D overstates coverage by min(S, D) (PoC: 9.45 s with a 10 s skew and a 9.5 s backlog; 12.45 s with an attacker dropping the revocation) | medium-high | Per instance: a message (of any kind, stale heartbeats included) more than 1 s from the future, or a send time advancing more than 1 s beyond what the receive times allow (a jump of either clock), **distrusts that instance's heartbeats for a minute** and re-checks every room. A delivery stall followed by a burst looks the same (safe, slower) | `write-lease`: skew + backlog; jump hidden behind a matching delay; stall + burst |
+| F3 | Forged messages with a valid key id cost a full verify (≈0.6 ms): ≈1 700/s stall the event loop | medium | A verification budget (500/s, burst 1 000, ≤ ≈30 % of the loop). Beyond it, messages are dropped **unverified** and the channel stops vouching (one re-check of every room per 5 s at most). Redis ACLs remain the real control | `write-lease`: 20 000 at once, ≤ 1 000 verified, 1 re-check |
+| F4 | An authentic message refused as stale (a new instance with a clock > 30 s off) was dropped silently: it might be a revocation | low-medium | An authentic message refused as stale ends heartbeat coverage and re-checks every room (rate-limited); the §14 claim "an authentic event is never dropped for clock skew" is corrected accordingly | `write-lease`: F4 |
+| F5 | Committed test-vector key (`aNQ4zePg9O0`) accepted in production | low | Refused in production on both sides (`PUBLIC_TEST_KEY_IDS`); a test keeps the list in step with the vector file | both sides |
+| F6 | Collab used the development key without saying so | low | Warning at startup, like the backend | — |
+
+**Residual risks (not fixed; recorded):**
+- **F2, remaining case:** a backend clock fault of more than 1 s *ahead* present **from that
+  instance's very first message**, combined with an attacker on Redis delaying every one of its
+  messages by about the same amount, is not detectable from timestamps alone. Closing it fully
+  needs a clock-free proof of freshness (collab mints a nonce; the backend echoes the latest one in
+  heartbeats), a protocol change that needs an owner decision (see the M2 report). Until then:
+  NTP on every host (a deployment requirement) plus Redis ACLs (which keep that attacker off the
+  bus).
+- **VM suspend:** `performance.now()` stops during a system or VM suspend; a lease taken before
+  it is still "valid" right after resume (a plain process freeze is fine). Production hosts don't
+  suspend; recorded for Phase 11.
+- **Recheck storms:** an attacker who can drop messages on Redis can force a fail-open re-check
+  of every room about once per message dropped (rate-limited for refusals, not for holes). That is
+  inherent to W4 and costs backend load, never trust.
+- **Replay after a collab restart:** an authentic message ≤ 30 s old counts as an instance's first
+  message and triggers a re-check (backend load, no trust extended).
+
+**Re-verified after the fixes:** the maximum-window sweep still peaks at `LEASE` + 999 ms; all
+mutation checks are detected (collab 14 earlier + 9 new; backend 9 earlier + the test-key refusal),
+and the suites are green (PROGRESS.md, M2r).

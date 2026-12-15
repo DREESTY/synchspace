@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -10,11 +9,13 @@ import { admin, COLLAB_URL, fixture, newId, REDIS_URL, type Fixture } from '../s
 import { FakeBackend } from '../support/fake-backend.js';
 import { startCollab, type Started } from '../support/harness.js';
 import { RedisProxy } from '../support/redis-proxy.js';
+import { keyFromLabel, TestRevocationPublisher } from '../support/revocation-signing.js';
 
 /**
  * The revocation channel failing while people edit: Redis down, Redis half-open, the backend
  * failing to publish. Deterministic: the test publishes the heartbeats itself (as the backend's
  * RevocationHeartbeat does every second) and breaks the channel through a proxy at chosen moments.
+ * Every message is signed and numbered as the backend does it (Phase 5 M2r).
  * The guarantee under test: when events can't be trusted, no write is applied, stored or
  * acknowledged unless the backend confirmed access at most one write lease (here 600 ms) earlier;
  * and nobody who only reads is disconnected for it.
@@ -28,8 +29,8 @@ let proxy: RedisProxy;
 let running: Started[] = [];
 let clients: TestClient[] = [];
 let beating: NodeJS.Timeout | undefined;
-let instance = randomUUID();
-let failures = 0;
+/** The backend's side of the channel: signs, numbers, counts failures. */
+const rev = new TestRevocationPublisher(pub);
 
 beforeAll(() => backend.start());
 afterAll(async () => {
@@ -40,8 +41,7 @@ afterAll(async () => {
 beforeEach(async () => {
   proxy = new RedisProxy();
   await proxy.start();
-  instance = randomUUID();
-  failures = 0;
+  rev.restart();
 });
 afterEach(async () => {
   stopHeartbeats();
@@ -55,10 +55,7 @@ afterEach(async () => {
 });
 
 function heartbeat(): Promise<number> {
-  return pub.publish(
-    REVOCATION_CHANNEL,
-    JSON.stringify({ scope: 'HEARTBEAT', instance, failures }),
-  );
+  return rev.heartbeat();
 }
 
 function startHeartbeats(): void {
@@ -172,15 +169,12 @@ describe('revocation channel outages', () => {
     proxy.blackhole();
     backend.setAccess(userOf(mallory), f.documentId, null);
     expect(
-      await pub.publish(
-        REVOCATION_CHANNEL,
-        JSON.stringify({
-          scope: 'GRANT',
-          workspaceId: f.workspaceId,
-          documentId: f.documentId,
-          userId: userOf(mallory),
-        }),
-      ),
+      await rev.publish({
+        scope: 'GRANT',
+        workspaceId: f.workspaceId,
+        documentId: f.documentId,
+        userId: userOf(mallory),
+      }),
     ).toBe(1); // published, received by nobody useful: lost in the half-open connection
 
     await waitFor(() => !s.app.access.channelTrusted(), 3_000, 'distrust');
@@ -266,8 +260,9 @@ describe('revocation channel outages', () => {
     const bystander = await join(s, f);
     backend.setAccess(userOf(writer), f.documentId, null);
     backend.setAccess(userOf(reader), f.documentId, null);
-    // No event: the backend's publish failed. Its next heartbeat says so.
-    failures = 1;
+    // No event: the backend's publish failed. Its next heartbeat says so (the number it would
+    // have used is skipped too, as the real backend does: either alone is enough, see below).
+    rev.lose();
     expect(await writer.waitClosed(2_000)).toBe('access-revoked');
     expect(await reader.waitClosed(2_000)).toBe('access-revoked');
     expect(bystander.state).toBe('authenticated');
@@ -279,8 +274,74 @@ describe('revocation channel outages', () => {
     const s = await startTrusted();
     const reader = await join(s, f, 'VIEW');
     backend.setAccess(userOf(reader), f.documentId, null);
-    instance = randomUUID();
+    rev.restart();
     expect(await reader.waitClosed(2_000)).toBe('access-revoked');
+  });
+
+  it('a changed failure count alone (no hole) is a gap', async () => {
+    const f = await fixture();
+    const s = await startTrusted();
+    const reader = await join(s, f, 'VIEW');
+    backend.setAccess(userOf(reader), f.documentId, null);
+    rev.failures++;
+    expect(await reader.waitClosed(2_000)).toBe('access-revoked');
+    expect(s.app.metrics.channelGaps).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a message lost in transit (a hole in the numbers) is caught at the next message (R7)', async () => {
+    const f = await fixture();
+    const s = await startTrusted();
+    const reader = await join(s, f, 'VIEW');
+    const bystander = await join(s, f, 'VIEW');
+    backend.setAccess(userOf(reader), f.documentId, null);
+    rev.seq++; // the GRANT event went missing between the backend and this server
+    expect(await reader.waitClosed(2_000)).toBe('access-revoked');
+    expect(bystander.state).toBe('authenticated');
+  });
+
+  it('forged and replayed heartbeats cannot keep a revoked editor writing once real ones stop (R2, R3)', async () => {
+    const f = await fixture();
+    const s = await startTrusted();
+    const mallory = await join(s, f);
+    mallory.type('before ');
+    await mallory.waitPersisted();
+    await sleep(LEASE + 100);
+    // The backend's heartbeats stop reaching us; someone with access to Redis publishes forged
+    // ones (unsigned, other key) and replays captured real ones, as often as the real ones came.
+    stopHeartbeats();
+    const captured = rev.sent.slice(-3);
+    const attacker = new TestRevocationPublisher(pub);
+    attacker.instance = rev.instance;
+    attacker.seq = rev.seq;
+    attacker.key = keyFromLabel('syncspace/test/attacker-key');
+    const forging = setInterval(() => {
+      void pub.publish(
+        REVOCATION_CHANNEL,
+        JSON.stringify({ scope: 'HEARTBEAT', instance: rev.instance, failures: 0 }),
+      );
+      void attacker.heartbeat();
+      for (const m of captured) void attacker.raw(m);
+    }, BEAT);
+    try {
+      backend.setAccess(userOf(mallory), f.documentId, null); // revoked; the event is lost
+      await waitFor(() => !s.app.access.channelTrusted(), LEASE + 500, 'distrust');
+      const heartbeats = s.app.metrics.heartbeats;
+      const calls = rechecks();
+      mallory.type('AFTER ', 7);
+      const attempted = mallory.unacked.at(-1)!;
+      expect(await mallory.waitClosed(3_000)).toBe('access-revoked');
+      expect(rechecks()).toBeGreaterThan(calls); // refused only after asking the backend
+      expect(s.app.metrics.heartbeats).toBe(heartbeats); // no forged one ever counted
+      expect(s.app.metrics.revocationRejected['unknown-key']).toBeGreaterThan(0);
+      expect(s.app.metrics.revocationRejected['malformed']).toBeGreaterThan(0);
+      expect(s.app.metrics.revocationRejected['replay']).toBeGreaterThan(0);
+      // Her only room closed with her (unloaded): what is stored is what counts.
+      await sleep(300);
+      expect(await storedText(f.documentId)).toBe('before ');
+      expect(everAcknowledged(mallory, attempted)).toBe(false);
+    } finally {
+      clearInterval(forging);
+    }
   });
 
   it('after an outage, every connection is re-checked before heartbeats are trusted again', async () => {

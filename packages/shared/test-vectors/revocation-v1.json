@@ -1,0 +1,85 @@
+{
+  "description": "Known-answer vectors for signed revocation messages (SSRV1, Ed25519). Generated once; the backend (RevocationSignerTest) and the collab server (revocation-auth.test.ts) must both reproduce them exactly. Keys are derived from public labels: seed = SHA-256(label); none is secret, and the development key is refused in production.",
+  "keys": [
+    {
+      "label": "syncspace/dev-only/revocation-signing-key/v1",
+      "publicKeySpki": "MCowBQYDK2VwAyEAfzOKhh4AaQWshampAqJ6yPvdnSjXhQ5wHE6FZ2EyoUk=",
+      "keyId": "80_i5y1Y0MQ"
+    },
+    {
+      "label": "syncspace/test-vector/revocation-signing-key-2",
+      "publicKeySpki": "MCowBQYDK2VwAyEA8HoL1ppQwS7CRTHnbX9M/WFMvdD8K7VYh00MJOY4L9s=",
+      "keyId": "aNQ4zePg9O0"
+    }
+  ],
+  "vectors": [
+    {
+      "key": 0,
+      "instance": "3f1c9a52-6d1e-4c7b-9a0e-2b7d5f8c1e40",
+      "seq": 1,
+      "sentAt": 1765000000000,
+      "event": {
+        "scope": "HEARTBEAT",
+        "instance": "3f1c9a52-6d1e-4c7b-9a0e-2b7d5f8c1e40",
+        "failures": 0
+      },
+      "payloadJson": "{\"v\":1,\"instance\":\"3f1c9a52-6d1e-4c7b-9a0e-2b7d5f8c1e40\",\"seq\":1,\"sentAt\":1765000000000,\"event\":{\"scope\":\"HEARTBEAT\",\"instance\":\"3f1c9a52-6d1e-4c7b-9a0e-2b7d5f8c1e40\",\"failures\":0}}",
+      "message": "SSRV1.80_i5y1Y0MQ.eyJ2IjoxLCJpbnN0YW5jZSI6IjNmMWM5YTUyLTZkMWUtNGM3Yi05YTBlLTJiN2Q1ZjhjMWU0MCIsInNlcSI6MSwic2VudEF0IjoxNzY1MDAwMDAwMDAwLCJldmVudCI6eyJzY29wZSI6IkhFQVJUQkVBVCIsImluc3RhbmNlIjoiM2YxYzlhNTItNmQxZS00YzdiLTlhMGUtMmI3ZDVmOGMxZTQwIiwiZmFpbHVyZXMiOjB9fQ.B6gQ8YuS4iLThat6d-LhzkAqf8rABv3d6UpUXXoejJ7r9vxxsjfWnsWTIjyIckIrodfSFZqgj6SS6gmw0dAwCw"
+    },
+    {
+      "key": 0,
+      "instance": "3f1c9a52-6d1e-4c7b-9a0e-2b7d5f8c1e40",
+      "seq": 2,
+      "sentAt": 1765000000123,
+      "event": {
+        "scope": "GRANT",
+        "workspaceId": "0b6f2a1e-1111-4a2b-8c3d-000000000001",
+        "documentId": "0b6f2a1e-2222-4a2b-8c3d-000000000002",
+        "userId": "0b6f2a1e-3333-4a2b-8c3d-000000000003"
+      },
+      "payloadJson": "{\"v\":1,\"instance\":\"3f1c9a52-6d1e-4c7b-9a0e-2b7d5f8c1e40\",\"seq\":2,\"sentAt\":1765000000123,\"event\":{\"scope\":\"GRANT\",\"workspaceId\":\"0b6f2a1e-1111-4a2b-8c3d-000000000001\",\"documentId\":\"0b6f2a1e-2222-4a2b-8c3d-000000000002\",\"userId\":\"0b6f2a1e-3333-4a2b-8c3d-000000000003\"}}",
+      "message": "SSRV1.80_i5y1Y0MQ.eyJ2IjoxLCJpbnN0YW5jZSI6IjNmMWM5YTUyLTZkMWUtNGM3Yi05YTBlLTJiN2Q1ZjhjMWU0MCIsInNlcSI6Miwic2VudEF0IjoxNzY1MDAwMDAwMTIzLCJldmVudCI6eyJzY29wZSI6IkdSQU5UIiwid29ya3NwYWNlSWQiOiIwYjZmMmExZS0xMTExLTRhMmItOGMzZC0wMDAwMDAwMDAwMDEiLCJkb2N1bWVudElkIjoiMGI2ZjJhMWUtMjIyMi00YTJiLThjM2QtMDAwMDAwMDAwMDAyIiwidXNlcklkIjoiMGI2ZjJhMWUtMzMzMy00YTJiLThjM2QtMDAwMDAwMDAwMDAzIn19.cFa9oHsy8enzdc3yWzKXa-gx8VLoJ6TkQ7FeF6xBBPLDyk_FuiM_b2XvV44YCuPFJBw5j8vDgVq5F-X6deZiBw"
+    },
+    {
+      "key": 0,
+      "instance": "3f1c9a52-6d1e-4c7b-9a0e-2b7d5f8c1e40",
+      "seq": 9007199254740991,
+      "sentAt": 1765000000999,
+      "event": {
+        "scope": "DOCUMENT",
+        "workspaceId": "0b6f2a1e-1111-4a2b-8c3d-000000000001",
+        "documentIds": [
+          "0b6f2a1e-2222-4a2b-8c3d-000000000002",
+          "0b6f2a1e-4444-4a2b-8c3d-000000000004"
+        ]
+      },
+      "payloadJson": "{\"v\":1,\"instance\":\"3f1c9a52-6d1e-4c7b-9a0e-2b7d5f8c1e40\",\"seq\":9007199254740991,\"sentAt\":1765000000999,\"event\":{\"scope\":\"DOCUMENT\",\"workspaceId\":\"0b6f2a1e-1111-4a2b-8c3d-000000000001\",\"documentIds\":[\"0b6f2a1e-2222-4a2b-8c3d-000000000002\",\"0b6f2a1e-4444-4a2b-8c3d-000000000004\"]}}",
+      "message": "SSRV1.80_i5y1Y0MQ.eyJ2IjoxLCJpbnN0YW5jZSI6IjNmMWM5YTUyLTZkMWUtNGM3Yi05YTBlLTJiN2Q1ZjhjMWU0MCIsInNlcSI6OTAwNzE5OTI1NDc0MDk5MSwic2VudEF0IjoxNzY1MDAwMDAwOTk5LCJldmVudCI6eyJzY29wZSI6IkRPQ1VNRU5UIiwid29ya3NwYWNlSWQiOiIwYjZmMmExZS0xMTExLTRhMmItOGMzZC0wMDAwMDAwMDAwMDEiLCJkb2N1bWVudElkcyI6WyIwYjZmMmExZS0yMjIyLTRhMmItOGMzZC0wMDAwMDAwMDAwMDIiLCIwYjZmMmExZS00NDQ0LTRhMmItOGMzZC0wMDAwMDAwMDAwMDQiXX19.8phTTwCaiXiZc7oPnICRfFGu9V1hCu5JbA8d543FoMaKfp7U05mIpQQxX9FrFqQGtBZFIEv1kdmYbWPartEZDg"
+    },
+    {
+      "key": 1,
+      "instance": "a9e0d7c4-0f3b-4e6a-8d2c-7b1e5f9a3c60",
+      "seq": 42,
+      "sentAt": 1765000001000,
+      "event": {
+        "scope": "SESSION",
+        "userId": "0b6f2a1e-3333-4a2b-8c3d-000000000003",
+        "sessionId": "0b6f2a1e-5555-4a2b-8c3d-000000000005"
+      },
+      "payloadJson": "{\"v\":1,\"instance\":\"a9e0d7c4-0f3b-4e6a-8d2c-7b1e5f9a3c60\",\"seq\":42,\"sentAt\":1765000001000,\"event\":{\"scope\":\"SESSION\",\"userId\":\"0b6f2a1e-3333-4a2b-8c3d-000000000003\",\"sessionId\":\"0b6f2a1e-5555-4a2b-8c3d-000000000005\"}}",
+      "message": "SSRV1.aNQ4zePg9O0.eyJ2IjoxLCJpbnN0YW5jZSI6ImE5ZTBkN2M0LTBmM2ItNGU2YS04ZDJjLTdiMWU1ZjlhM2M2MCIsInNlcSI6NDIsInNlbnRBdCI6MTc2NTAwMDAwMTAwMCwiZXZlbnQiOnsic2NvcGUiOiJTRVNTSU9OIiwidXNlcklkIjoiMGI2ZjJhMWUtMzMzMy00YTJiLThjM2QtMDAwMDAwMDAwMDAzIiwic2Vzc2lvbklkIjoiMGI2ZjJhMWUtNTU1NS00YTJiLThjM2QtMDAwMDAwMDAwMDA1In19.Un1BQVL9zc3hyLrAVGBe5TJt-jfBtYZ8KedS66X0JY0LOISrRz5QVE683E5q2FEOxG9HoMhcouDRBpp9ToN_Dg"
+    },
+    {
+      "key": 1,
+      "instance": "a9e0d7c4-0f3b-4e6a-8d2c-7b1e5f9a3c60",
+      "seq": 43,
+      "sentAt": 1765000001001,
+      "event": {
+        "scope": "USER",
+        "userId": "0b6f2a1e-3333-4a2b-8c3d-000000000003"
+      },
+      "payloadJson": "{\"v\":1,\"instance\":\"a9e0d7c4-0f3b-4e6a-8d2c-7b1e5f9a3c60\",\"seq\":43,\"sentAt\":1765000001001,\"event\":{\"scope\":\"USER\",\"userId\":\"0b6f2a1e-3333-4a2b-8c3d-000000000003\"}}",
+      "message": "SSRV1.aNQ4zePg9O0.eyJ2IjoxLCJpbnN0YW5jZSI6ImE5ZTBkN2M0LTBmM2ItNGU2YS04ZDJjLTdiMWU1ZjlhM2M2MCIsInNlcSI6NDMsInNlbnRBdCI6MTc2NTAwMDAwMTAwMSwiZXZlbnQiOnsic2NvcGUiOiJVU0VSIiwidXNlcklkIjoiMGI2ZjJhMWUtMzMzMy00YTJiLThjM2QtMDAwMDAwMDAwMDAzIn19.k0tHFkxVrvR88mxTs0Ow7OiBZzWtiC4mIrGQUrtjzf_1dtiAakm5P1CeT6bHq6vlmJ9Qcs_CHIHpIoVWO7PnAQ"
+    }
+  ]
+}
