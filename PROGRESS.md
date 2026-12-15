@@ -10,7 +10,7 @@ _Last updated: 2026-12-12 (Phase 4 M7 security and reliability review)_
 | 2 Authentication | ✅ Merged (PR #2), CI green |
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
 | 4 Documents | ✅ Merged (PR #5, merge commit `b3d0979`, 2026-12-13), CI green; plan: `docs/PHASE_4_PLAN.md` (approved 2026-12-11) |
-| 5 Real-time collaboration | ⏳ Pending: scope narrowed by Phase 4 decision A (see "Phase 5 scope" in `docs/ARCHITECTURE.md` §11) |
+| 5 Real-time collaboration | 🔄 In progress: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2a and M2b implemented on `phase-5-m2ab-fanout-core`, awaiting review. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
 | 6 Offline-first | ⏳ Pending |
 | 7 History & comments | ⏳ Pending |
 | 8 Project management | ⏳ Pending |
@@ -855,6 +855,75 @@ Owner decisions: **C1** correct the docs, no `Idempotency-Key` header; **C5** `D
 - the D12 CI action bumps and a Firefox project (D8), which need a CI run to verify;
 - the workspace avatar presigned-PUT follow-up (Phase 3).
 
+## Phase 5 — Distributed collaboration (in progress)
+
+Plan: `docs/PHASE_5_PLAN_DRAFT.md`. Architecture and security specification:
+`docs/PHASE_5_FANOUT_SPEC_DRAFT.md` (revision 2). Spike evidence: `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
+All three are DRAFTs until the owner's review.
+
+**Decisions (owner, 2026-12-14/15):**
+- Option B: a first-party Redis fan-out with HMAC-SHA256-signed messages. `@hocuspocus/extension-redis` is not used.
+- Approved: D1, D3, D5, D6, D7, D9, D8a–D8d and D10.
+- Approved with conditions: D2 (bounded re-validation of remote content) and D4 (2 s remote store delay, provisional until M5 measures it).
+- D8 changed: the backend's revocation channel is authenticated in Phase 5 (milestone M2r, Ed25519) before multi-instance collaboration counts as production-ready.
+- Milestone order: M2a → M2b → M2r → M2c → M2d.
+
+### M0 — workspace avatar storage swap + CI action updates (merged, PR #6)
+See "Follow-ups" item 1 below.
+
+### M1 — fan-out spike (done)
+Upstream `@hocuspocus/extension-redis` accepted forged content and presence and crashed the process
+on malformed input and during a Redis outage. A signed prototype passed every check. Details in the
+findings draft.
+
+### M2a — Hocuspocus contract and version pin (branch `phase-5-m2ab-fanout-core`, not merged)
+- `@hocuspocus/server` range `^4.10.0` → `~4.10.0` (lockfile specifier only; 4.10.0 stays installed).
+- `apps/collab/test/hocuspocus-contract.test.ts`, 13 tests against a bare Hocuspocus server:
+  - H1/H2: store hooks by origin;
+  - H2: `onChange` is not awaited;
+  - H3: relay of every origin;
+  - H4/H5: load-hook order;
+  - H6/H7: `redis` awareness;
+  - H8: debounced `storeDocumentHooks`;
+  - H9: `beforeBroadcastStateless` not awaited, plus a static check;
+  - H10: priority order;
+  - H11: unload order;
+  - H12: Yjs delta, merge and awareness semantics;
+  - a version guard.
+- They run with the unit tests (no Postgres or Redis needed).
+- **New finding:** Hocuspocus doesn't await `onChange` either. A rejecting `onChange` hook is an
+  unhandled rejection, so the fan-out's must never reject. This is recorded in the specification
+  (§7.1, H2).
+
+### M2b — fan-out protocol core (branch `phase-5-m2ab-fanout-core`, not merged; not wired into the server)
+- **`apps/collab/src/fanout/`:**
+  - `keys.ts`: secret decoding and strength rules, HKDF-SHA256 key derivation, key ids, keyring;
+  - `envelope.ts`: the v1 binary envelope, HMAC-SHA256 over a domain tag + channel + header +
+    payload, constant-time verification, size limits, room/channel binding;
+  - `payloads.ts`: per-type payload codecs with exact-length, bounds-checked decoding;
+  - `replay.ts`: sender ids, sequence numbers, freshness window, replay refusal, bounded sender table;
+  - `config.ts`: `COLLAB_FANOUT*` settings with fail-fast validation.
+- `app.ts` and the main `config.ts` are unchanged, so fan-out can't be switched on yet.
+- **Tests:** `apps/collab/test/fanout/` has 79 tests:
+  - known-answer vectors, including an independent RFC 5869 HKDF;
+  - every refusal reason;
+  - every single-bit change refused;
+  - the startup-validation matrix;
+  - secrets never appearing in errors, `inspect`, JSON or pino logs;
+  - development keys refused in production.
+- **Fuzzing:** 133 729 seeded inputs through the unguarded parsers: random bytes, mutated
+  envelopes, mutations re-signed by a key holder, and payloads of every type. No exception, and
+  nothing malformed accepted.
+- **Coverage** (V8, measured with a coverage provider installed outside the repository; the repo
+  has none): 100 % statements, branches, functions and lines of `src/fanout/`.
+- **Mutation checks:** 15 of 15 deliberate weakenings fail tests, among them skipping the MAC,
+  dropping channel binding, accepting an equal seq, skipping freshness or size limits, allowing the
+  development secret in production, and printing a key.
+- **Results, 2026-12-15:**
+  - collab unit tests 169/169;
+  - collab integration tests 74/74;
+  - typecheck, ESLint and Prettier clean.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -933,6 +1002,5 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 is merged (PR #5). Phase 5 has not started; it needs a plan and the owner's approval first. Its scope as the approved decisions leave it, and what must be recovered first (Scenarios B, F and G), are in `docs/ARCHITECTURE.md` §11, "Phase 5 scope".
-- M0 (before Phase 5, approved 2026-12-14): the workspace avatar security fix and the D12 CI action updates, in their own PR. Phase 5 M1 (the fan-out spike) starts only after M0 is merged.
+- Phase 5: M2a and M2b await the owner's review on `phase-5-m2ab-fanout-core` (not pushed). M2r (authenticated revocation channel), then M2c and M2d, start only after that approval. Scenarios B, F and G remain blocked (not defined in the repository).
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.
