@@ -56,6 +56,8 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Coverage gate for the collab fan-out modules (100 %)
+        run: pnpm --filter @syncspace/collab test:coverage:fanout
       - run: pnpm build
 
   e2e:
