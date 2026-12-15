@@ -928,7 +928,7 @@ findings draft.
 - `@vitest/coverage-v8` 5.1.2 (exact: its peer requires vitest 5.1.2, the installed version) as a collab devDependency.
 - `pnpm --filter @syncspace/collab test:coverage:fanout` enforces 100 % statements, branches, functions and lines on `apps/collab/src/fanout/` only; CI runs it after the TypeScript tests.
 
-### M2r — authenticated revocation channel (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+### M2r — authenticated revocation channel (branch `phase-5-m2ab-fanout-core`, not merged; approved and finalised)
 - **Backend:**
   - every revocation message, heartbeats included, is signed with Ed25519 (`SSRV1.<keyId>.<payload>.<signature>`) and carries the instance, a sequence number and `sentAt`;
   - one publisher thread numbers, signs and publishes in order; request threads only queue;
@@ -961,6 +961,50 @@ findings draft.
     - collab mutation checks 23/23 and backend 10/10 detected;
     - e2e `revocation`, `collab`, `sessions`, `access` specs 18/18;
     - coverage gate, typecheck, ESLint and Prettier clean.
+
+### M2c — multi-instance document editing (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+- **What it does:** with `COLLAB_FANOUT=on`, every collab instance holding a document shares its updates with the others over signed Redis pub/sub (spec §15). Off by default; nothing changes for one instance.
+- **Built:**
+  - the `Fanout` extension:
+    - subscribes before the database read, buffers what arrives meanwhile, and catches up with its peers on load;
+    - publishes once per turn and checks each received message in order: signature, replay, quarantine, payload, content;
+    - stores remote changes after a short delay and tracks presence ownership across instances;
+  - `RemoteContent`: re-validation, deferral with memory and CPU caps, catch-up, a 5-minute quarantine;
+  - `RedisBus` and strict awareness decoding;
+  - `HeldContentGuard` (every server).
+- **Guarantees (tested):**
+  - remote content is authenticated and re-validated before it touches a document;
+  - forbidden content is never applied, stored or relayed;
+  - duplicates, reordering and drops converge;
+  - every instance stores what it holds, and "Saved" still means this instance's own commit;
+  - an instance killed mid-edit loses nothing acknowledged;
+  - authorization, permissions and revocation stay per instance;
+  - nobody can show presence under another user's id or take over another instance's.
+- **Independent reviews:** two passes (the code, then the fixes). 8 + 4 findings, all fixed with tests (spec §15.2). Among them:
+  - an editor's held part leaked to browsers across instances and could become a script (reproduced);
+  - honest peers could be quarantined;
+  - the quarantine had no end;
+  - catch-up replies could be amplified;
+  - presence entries were unbounded;
+  - presence could be wiped before Presence decided;
+  - the CPU budget was per document;
+  - second pass: a catch-up reply could wait behind its sender's held update; cached diffs went stale after deletions; held *deletions* could erase another person's future text; any local connection could take over another instance's user's presence id.
+- **Needs owner approval:** held parts and held deletions are no longer kept on any server (spec §15.3; also `ARCHITECTURE.md`). This replaces the approved rule "held parts stay pending" in §4.3. Phase 4 behaviour is the same for honest clients.
+- **Other changes outside the fan-out:**
+  - `validateUpdate` refuses a delete set with an empty range. The fuzz found that such an update was half-applied before Yjs threw;
+  - the CI `web` job gets a Redis service for the bus tests.
+- **Results, 2026-12-16:**
+  - collab unit 312/312 (19 files, includes the receive-pipeline fuzz) and integration 101/101;
+  - fan-out coverage gate 100 %;
+  - mutation checks 53/53 killed;
+  - e2e `revocation`, `collab`, `sessions`, `access`, `editor`, `templates` specs 30/30 (real stack, Edge);
+  - typecheck, ESLint and Prettier clean.
+- **Measured (M5 baseline):**
+  - 50 edits over 2 instances → 0.94 rows per edit;
+  - remote validation averaged ≈ 0.1 ms; the worst case (≈ 1 MiB) took 72 ms, more than one pass budget; M5 measures real loads.
+- **Not yet (M2d):** reconnect handling, anti-entropy, heartbeats, key-mismatch detection, health reporting, rotation tests.
+
+  Details: spec §15.
 
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
@@ -1040,5 +1084,5 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 5: M2a, M2b and M2r are approved (M2r finalised after an independent review, §14.4). M2c and M2d are authorised to follow on `phase-5-m2ab-fanout-core` (not pushed). Scenarios B, F and G remain blocked (not defined in the repository).
+- Phase 5: M2a, M2b and M2r are approved (M2r finalised after an independent review, §14.4). M2c is implemented on `phase-5-m2ab-fanout-core` (not pushed) and awaits review; the held-content change (spec §15.3) needs owner approval. M2d follows on the same branch. Scenarios B, F and G remain blocked (not defined in the repository).
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.

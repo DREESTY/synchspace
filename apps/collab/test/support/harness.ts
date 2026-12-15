@@ -4,6 +4,7 @@ import { createCollabApp, type CollabApp, type CollabDeps } from '../../src/app.
 import { HttpAuthorizer } from '../../src/auth/authorizer.js';
 import { JwksCache } from '../../src/auth/jwks.js';
 import { loadConfig } from '../../src/config.js';
+import { loadFanoutConfig } from '../../src/fanout/config.js';
 import { roomName } from '../../src/rooms.js';
 import { COLLAB_URL, REDIS_URL } from './db.js';
 import { AUDIENCE, ISSUER, SERVICE_TOKEN, type FakeBackend } from './fake-backend.js';
@@ -42,11 +43,13 @@ export async function startCollab(
     LOG_LEVEL: process.env.COLLAB_TEST_LOG_LEVEL ?? 'silent',
     ...env,
   });
+  const fanout = loadFanoutConfig({ ...env }, config);
   const logger = pino({ level: config.LOG_LEVEL });
   const app = createCollabApp(config, {
     logger,
     keys: new JwksCache(`${backend.url}/.well-known/jwks.json`, { minRefreshMs: 0 }),
     authorizer: new HttpAuthorizer(backend.url, SERVICE_TOKEN, 2_000),
+    fanout,
     ...deps,
   });
   await app.start();

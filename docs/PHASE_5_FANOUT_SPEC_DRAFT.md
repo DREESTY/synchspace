@@ -1,7 +1,7 @@
 # Phase 5 — Signed Redis Fan-out: Architecture & Security Specification
 
-> **DRAFT, revision 2 (2026-12-15), for owner review.** Nothing here is built yet: no code,
-> dependency, migration or configuration change has been made.
+> **DRAFT, revision 2 (2026-12-15), for owner review.** Sections 13–15 record what has been
+> built on branch `phase-5-m2ab-fanout-core` since then. No migration or dependency was added.
 >
 > **Owner review of revision 1 (2026-12-15):**
 > - **Approved:** D1, D3, D5, D6, D7, D9.
@@ -16,9 +16,9 @@
 > - implementation of **M2a and M2b only**.
 >
 > **Implementation status (2026-12-15):** M2a and M2b are implemented on branch
-> `phase-5-m2ab-fanout-core` (not pushed, not merged) and approved by the owner (§13). M2r is
-> implemented on the same branch as a separate commit and awaits the owner's review (§14). M2c and
-> M2d have not started.
+> `phase-5-m2ab-fanout-core` (not pushed, not merged) and approved by the owner (§13). M2r was
+> approved and finalised (§14). M2c is implemented as a separate commit on the same branch (§15).
+> One change to an approved rule needs the owner's approval: held parts (§4.3, §15.3).
 >
 > **Approved direction (owner, 2026-12-14):** Option B, a first-party Redis fan-out extension with
 > authenticated messages. `@hocuspocus/extension-redis` will not be added. Evidence:
@@ -331,19 +331,29 @@ delivery). The owner approved doing it, with deferral, under the conditions in �
 
 - Each `UPDATE` / `SYNC_REPLY` diff runs through the existing `validateUpdate(doc, update, model)`
   before it is applied.
-- `ok` / `ok + held` → apply. A `held` part stays pending inside Yjs, as for clients.
+- `ok` → apply.
+- `ok + held` → **defer, like `unknown-parent`** *(changed in M2c after the independent review,
+  §15.3; owner approval pending)*. Revision 2 said: "apply; a `held` part stays pending inside
+  Yjs, as for clients". The review showed that a held part's content is never checked and that
+  Yjs sends pending structs to every browser and peer that syncs. So no server document keeps
+  pending structs or pending deletions any more, whether they come from a client or a peer
+  (`HeldContentGuard`). A remote update that deletes clocks not yet here waits too.
 - `unknown-parent` → **defer, don't refuse**. Updates from *different* senders aren't ordered, so
   a reference to a peer's item can arrive first. The update joins a per-document deferral queue
   (at most 256 updates / 8 MiB / 10 s). It is re-validated after every applied remote update.
   - On expiry, the instance sends `SYNC_REQUEST` to all peers and drops the queue; the diff
     replies bring the same content, complete.
   - The queue overflowing has the same effect.
-- Any other refusal (`unknown-node`, `invalid-mark`, `malformed`, …) is a **security event**:
+- `malformed` → **drop and catch up, never quarantine** *(changed in M2c, §15.3)*: some
+  structural verdicts depend on what the receiver holds (for example, an overlap with an item it
+  has garbage-collected), so they don't prove malice.
+- Any other refusal (`unknown-node`, `invalid-mark`, …) is a **security event**:
   - the message is dropped and logged at error level with sender id, key id and rejection
     category;
   - `fanout_invalid_content_total` is incremented;
-  - the sender id is **quarantined**: all further messages from it are dropped until it restarts
-    with a new id, and an alert is raised.
+  - the sender id is **quarantined**: all further messages from it are dropped for 5 minutes
+    (until M2c's review: until it restarts), and an alert is raised. The time limit exists because
+    sender ids are not secret: a key holder can get an honest instance quarantined.
 
   An honest peer never sends such content; it validated it already.
 - **Determinism rule:** a receiver may only refuse remote content for reasons that depend on the
@@ -1437,3 +1447,171 @@ with proof-of-concept scripts against the real verifier, tracker and access cont
 **Re-verified after the fixes:** the maximum-window sweep still peaks at `LEASE` + 999 ms; all
 mutation checks are detected (collab 14 earlier + 9 new; backend 9 earlier + the test-key refusal),
 and the suites are green (PROGRESS.md, M2r).
+
+## 15. M2c as implemented (2026-12-16, branch `phase-5-m2ab-fanout-core`, DRAFT until reviewed)
+
+Multi-instance document editing: every collab instance holding a document shares its updates
+with the others over signed Redis pub/sub (Option B). Off by default (`COLLAB_FANOUT=off`);
+nothing changes for a single instance.
+
+**Files:**
+- `apps/collab/src/fanout/fanout.ts`: the Hocuspocus extension (priority 1000): subscription
+  before the database read, load buffering, first catch-up, coalesced publishing, the receive
+  pipeline, presence rules, remote stores, metrics.
+- `apps/collab/src/fanout/remote-content.ts`: re-validation, deferral queue, quarantine, the V4/V5
+  limits.
+- `apps/collab/src/fanout/awareness.ts`: strict decoding of awareness updates, the stamped-state
+  check.
+- `apps/collab/src/fanout/bus.ts`: the `FanoutBus` interface and `RedisBus` (two ioredis
+  connections, no offline queue, no automatic re-subscribe).
+- `apps/collab/src/app.ts`, `index.ts`: wiring when `COLLAB_FANOUT=on`; `/metrics` gains `fanout`.
+- `apps/collab/src/extensions/presence.ts`: `owns()` / `ownedClients()` (read-only accessors).
+- `apps/collab/src/content/validate-update.ts`: one stricter rule (below).
+- `apps/collab/src/extensions/held-content.ts` (new, every server, fan-out or not): no server
+  document keeps held parts (§15.3).
+- Tests: `test/fanout/{fanout,remote-content,awareness,bus,fanout-fuzz}.test.ts`,
+  `test/held-content.test.ts`,
+  `test/integration/fanout.test.ts`, `test/support/{memory-bus,fanout-attacker}.ts`.
+- CI: the `web` job gets a `redis:7-alpine` service (the bus adapter's tests need a real Redis
+  for the coverage gate).
+- No migration, no new dependency.
+
+### 15.1 Behaviour, as built
+
+| Topic | Implemented |
+|---|---|
+| Publish | Changes from connections (`onChange`, any origin but `FANOUT_REMOTE`) are queued and published once per event-loop turn, merged if the total is ≤ min(1 MiB, `maxUpdateBytes`), one by one otherwise. A change too large for one message is not published; the instance asks its peers for a sync at once, and its answer carries the change (two-way delta, up to `maxDocumentBytes`) |
+| Receive (§2.7) | subscribed channel → envelope (MAC, key, channel binding) → replay/freshness (own messages ignored) → quarantine → payload decode → document. Each step refuses with a counted reason; nothing throws (`onChange` and the bus listener are guarded) |
+| Content (§4.3, D2) | every `UPDATE` and `SYNC_REPLY` diff runs through `validateUpdate` before `Y.applyUpdate`. `unknown-parent` and `ok + held` wait in the deferral queue (bytes outside the Y.Doc). `malformed` is dropped and the document asks for a catch-up. Any other refusal quarantines the sender for 5 minutes and is logged at error level (`fanout_invalid_content`) |
+| Per-sender order | catch-up diffs are exempt (they are complete). Otherwise an update from a sender that already has one waiting waits behind it, and a re-check never lets a sender's later update overtake its waiting one (otherwise Yjs would hold a gap the rules then refuse as `malformed`, quarantining an honest peer). Content a rule forbids is still refused at once, waiting or not |
+| Duplicates, reordering | duplicates are refused by the replay guard (same sender) or stored once (same bytes from another sender). Redis keeps one publisher's order; across publishers, deferral handles it |
+| Loading | the channel is subscribed (awaited, 2 s timeout → degraded) **before** Persistence reads the database. Messages that arrive meanwhile are buffered (1 000 / 16 MiB; overflow → catch-up). After the load, if NUMSUB shows peers (or the buffer overflowed), `SYNC_REQUEST` and wait for the first reply or `COLLAB_FANOUT_INITIAL_SYNC_MS` |
+| Catch-up | `SYNC_REQUEST` (own state vector) → each peer answers `SYNC_REPLY` (addressed to the requester: diff + its own state vector), at most once a second per requester and **8 a second per document in all**. The slot is taken before encoding; bytes are capped at twice `maxDocumentBytes` a second. A diff is reused for 1 s per pair of state vectors, until the document changes. Diffs above `maxDocumentBytes` are skipped, and a diff never carries anything pending. The requester sends back what the responder lacks (second half, own per-peer throttle, same per-document budget) |
+| Persistence (§6.1) | remote content is applied with `FANOUT_REMOTE` (`skipStoreHooks`), so the extension schedules `storeDocumentHooks` after `COLLAB_FANOUT_REMOTE_STORE_DELAY_MS`, once per burst. Every instance holding the document stores it; save confirmations still mean this instance's own commit (Persistence unchanged) |
+| Presence (§4.4) | an instance publishes only states of client ids its own connections own (Presence), and the removal of ids it published. It applies a remote state only if well stamped (`user.id` a UUID, `color` a presence colour, `cursor` a caret, nothing else), not owned here, and not already held by another sender; a removal only from the sender that set it. At most 64 remote ids per sender and 1 024 per document; an id's remote owner is forgotten whenever its state goes (any cause). Before Presence (priority 950), an id another instance's user holds can be claimed only by that same user. After Presence (800), such a claim removes the remote state first. Local connections can't remove another instance's ids |
+| Leaving | `stop()` publishes `INSTANCE_LEAVING`; peers remove that sender's presence states |
+| Failure model | a Redis outage never blocks a client: publishes fail at once and are counted; the document is served from the database; the subscription isn't re-created until M2d's reconnect handling |
+
+**Refinements of the specification, made during implementation:**
+
+| Topic | Specification said | Implemented | Why |
+|---|---|---|---|
+| Deferral order | per document | per document **and per sender** (above) | found by the randomized-delivery test: an honest peer was quarantined |
+| Per-sender deferral cap | drop that sender's newest message | the same, and the document asks its peers for a sync | the dropped update would otherwise be lost until anti-entropy |
+| Oversize local change | "left to catch-up" | catch-up is started at once (`SYNC_REQUEST`, forced) | found by a unit test: peers diverged until something else synced |
+| Second-half throttle | — | separate from the reply throttle | found by a unit test: having just answered a peer suppressed sending it what it lacked |
+| Room close | `afterUnloadDocument` | the document's `destroy` event (Hocuspocus destroys before the hook, and on a failed load without it) | one path for both cases |
+| `validateUpdate` | — | refuses a delete set with an empty range (`malformed`) | found by the receive-pipeline fuzz: such an update passed the rules, then Yjs threw after integrating its structs (half applied). The structs had been validated, so no forbidden content could land; the rule applies to clients too and is strictly stricter |
+| NUMSUB at start-up | — | waits for the publisher connection's first connect (≤ 2 s), like publish | found by the bus tests: right after start, the peer count failed and a load skipped its catch-up |
+
+**Owner conditions (§4.3.1) and the tests that prove them:**
+
+| Condition | Tests |
+|---|---|
+| Validate before state changes | V1, V6 (unit and integration); mutation "skip remote validation", "deferred applied without re-validation" |
+| Bounded buffering | V4: entries, bytes per document, per sender, whole instance, age (unit); flood with small limits (integration) |
+| Catch-up when necessary | queue drop / expiry / per-sender cap → `SYNC_REQUEST` (unit, integration) |
+| Never apply, persist or broadcast invalid updates | V6 integration: refused, quarantined, not stored, not relayed, a dependent deferred update dropped |
+| Out-of-order, concurrent, duplicated | V1–V3: seeds 1–5 over 3 instances with delays ≤ 200 ms and 1–3 copies, all converge, DB matches; triple delivery stores nothing extra |
+| No memory/CPU exhaustion | V4; V5: pass budget, over-budget drop (unit), ≈1 MiB worst-case update timed |
+
+### 15.2 Independent adversarial review (M2c) and fixes
+
+A separate reviewer read the code cold (sources only) and wrote proofs of concept against the
+real Yjs, validator and fan-out. Its findings, all genuine, and what was done:
+
+| # | Severity | Finding | Fix | Test (mutation killed) |
+|---|---|---|---|---|
+| D1 | High | State-dependent `malformed` verdicts (an overlap with an item the receiver has garbage-collected; a filler not covering what this instance held) quarantined honest peers permanently | `malformed` is dropped and the document asks for a catch-up, never a quarantine | `remote-content.test.ts` D1 ("D1 malformed quarantined", "D1 malformed without catch-up") |
+| D2 | High, **reproduced** | A `ok + held` update was applied; its held part is unchecked and Yjs keeps it pending, then ships it in sync step 2 to browsers, in catch-up diffs and in snapshots. An ordinary editor on two instances (held part via A, its filler via B) made a browser integrate `<script src=…>` (PoC output: `<paragraph>a</paragraph><script src="https://evil.example/x.js"></script>`) | §15.3: no server document keeps pending structs (`HeldContentGuard`); remote held updates wait in the deferral queue; catch-up diffs are encoded without pending structs in any case | `held-content.test.ts`; integration "an editor's held script on A never reaches a browser, even through B's filler"; `fanout.test.ts` D2 ("D2 held kept on server docs" unit and integration, "D2 held applied from peers", "D2 diff includes pending") |
+| D3 | High | A forged held range under someone else's Yjs client id made that person's next edit `malformed` (their tab closed with 4422; via fan-out, their instance quarantined) | Same as D2: nothing is held, so nothing can be forged there. Partly Phase 4 (client ids are not bound to connections; recorded below) | `held-content.test.ts` D3 |
+| D4 | Medium | Quarantine was keyed on a sender id anyone with the key can claim, with no end: a key holder could silence an honest instance until restart | Quarantine lasts 5 minutes (`quarantineMs`); a new refusal starts it again with a new alert. Bounded at 1 024 senders | "D4 quarantine forever" |
+| D5 | Medium | Catch-up amplification: replies were limited per requester only; with many sender ids, ×38 traffic on a 3 KB document | Per-document budget: 8 replies and 2 × `maxDocumentBytes` a second, whoever asks, shared with second-half deltas; diff cache per pair of state vectors for 1 s; throttle tables pruned | `fanout.test.ts` D5 (three mutations) |
+| D6 | Medium | `remoteClients` unbounded, and not cleaned when a state timed out (40 messages → 10 240 entries) | ≤ 64 ids per sender, ≤ 1 024 per document; entries removed whenever a state is removed, whatever the origin | `fanout.test.ts` D6 (three mutations) |
+| D7 | Low | The reclaim ran before Presence decided (priority 1000 > 900): a reader, or a connection over its cap, could wipe another instance's user | The reclaim runs after Presence (`presenceGuard`, priority 800) and only for ids Presence gave to that connection; local connections can't remove remote ids | presence spoof test (two mutations) |
+| D8 | Low–medium | The re-check CPU budget was per document, not per instance | One 20 ms budget per event-loop turn for all documents | `remote-content.test.ts` D8 |
+
+**Second review (of the fixes, 2026-12-16).** A fresh reviewer tried to break the fixes, with
+proofs of concept. Three genuine defects, one lower-priority finding fixed too:
+
+| # | Severity | Finding | Fix | Test (mutation killed) |
+|---|---|---|---|---|
+| R1 | Regression | A catch-up reply waited behind its own sender's held update (now deferred), and both expired: ≥ 10 s stale, and a first load could miss content | Catch-up diffs (complete) skip per-sender ordering, on arrival and in re-checks; after they apply, the waiting update re-checks as a no-op | `remote-content.test.ts` R1 (two mutations) |
+| R2 | Medium | The diff cache keyed on state vectors served stale diffs after deletions (state vectors don't change); entries were not evicted by age; the diff was encoded before the budget was taken | Cache cleared on every document update; entries evicted after 1 s; the reply slot is taken before encoding (bytes after) | `fanout.test.ts` R2, D5 (four mutations) |
+| R3 | High (pre-existing) | Held *deletions* (`pendingDs`) were kept: an editor could delete another person's future text, and the deletion travelled to browsers and peers | `HeldContentGuard` discards `pendingDs` too; remote updates deleting clocks not yet here wait for them; diffs leave out pending deletions | `held-content.test.ts` R3, `remote-content.test.ts` R3 (three mutations) |
+| R4 | Low (cosmetic) | Any local connection could take over another instance's user's client id (Presence gives unowned ids to the first connection), replacing their caret on that instance or hiding it with a huge clock | `presenceClaimGuard` (priority 950, before Presence): an id another instance's user holds can be claimed here only by that same user | `fanout.test.ts`, integration presence test (two mutations) |
+| — | Risk | A room whose re-check found the turn's shared budget spent waited for its next remote update or its expiry | It re-checks itself the next turn | "recheck not rescheduled" |
+
+Recorded, not changed: a key holder can still use up a document's reply budget (8/s), which
+delays honest catch-up. This is bounded and better than the earlier amplification, and a key
+holder can already do more. A browser moving between instances can stay invisible on the new one
+until its next two presence changes when the old instance's removal arrives first. This race also
+exists on one instance, and presence across instances is M3. The integration presence test now
+asserts R4's rule: someone else's claim is refused, and the same user's claim succeeds.
+
+Observations recorded, not changed: remote updates have no size limit (deterministic by design,
+counted toward Persistence's size); replay-guard sender slots can be filled by a key holder
+(≤ 1 024, oldest evicted); `RedisBus` has no command timeout (M2d, with reconnects).
+
+### 15.3 Held parts: a change to an approved rule (needs owner approval)
+
+**Approved rule (revision 2, §4.3):** "`ok + held` → apply. A `held` part stays pending inside
+Yjs, as for clients." Phase 4 kept held parts for clients the same way.
+
+**Why it can't stand:** a held part is the part of an update after a gap in one client's clocks.
+The content rules check only what is integrated now, so a held part is unchecked. Phase 4 was
+safe on one server because the gap's filler had to cover everything held there. But Yjs includes
+pending structs in every state it encodes, so browsers received the unchecked part. With a second
+instance, which never held it, the filler reached the browser unchecked against the held part.
+The reviewer's PoC was confirmed here. No fan-out key is needed: one authorized editor with two
+tabs is enough.
+
+**Change made (implemented, needs approval):**
+- every collab server discards a document's pending structs **and pending deletions** at the end
+  of each transaction (`HeldContentGuard`, priority 1100, on load). This covers clients, peers and
+  stored snapshots alike;
+- remote `ok + held` updates, and remote updates deleting clocks not yet here, wait in the
+  deferral queue as bytes, like `unknown-parent`, and are checked whole once their gap is filled;
+- catch-up diffs are encoded without anything pending (a second safeguard).
+
+**Effect:** held parts and held deletions are no longer kept, so nothing unchecked is stored or
+sent. Honest content
+is not lost: Phase 4's cover rule already meant a held part was never applied as it was. The
+client still has the content as unacknowledged and sends it again with its next sync (tested).
+Pending deletions stay. Single-instance behaviour: same documents and acknowledgements. One
+difference: a held part now arrives once more, with the client's resend.
+
+**Alternatives considered:** refusing held updates outright (closes honest clients that type
+while reconnecting); keeping them but stripping pending structs from every outgoing encoding (it
+would need hooks into Hocuspocus internals for sync step 2 and snapshots).
+
+### 15.4 Results (2026-12-16, after both reviews' fixes)
+
+| Check | Result |
+|---|---|
+| Collab unit (all files, includes the receive-pipeline fuzz: 6 seeds × 1 500 messages) | 19 files, 312/312 |
+| Fan-out coverage gate (`src/fanout/**`) | 100 % statements 1089/1089, branches 612/612, functions 190/190, lines 918/918 |
+| Collab integration (Postgres, Redis; fan-out file 23 tests) | 10 files, 101/101 |
+| Mutation checks (`fanout`, `remote-content`, `bus`, `held-content`, `validate-update`; unit and integration) | 53/53 killed (41 earlier, 12 for the second review's fixes) |
+| e2e on the real stack (Edge): `revocation`, `collab`, `sessions`, `access`, `editor`, `templates` | 30/30 |
+| Typecheck, ESLint, Prettier | clean |
+
+**Measured (a baseline for M5, not a target):**
+- 50 edits over 2 instances → 47 rows (0.94 per edit, because every instance stores what it
+  holds); converged in 1 541 ms;
+- remote validation averaged 0.11 / 0.13 ms (max 0.70 ms);
+- the worst-case remote update (≈ 1 MiB) took 72 ms to validate;
+- 20 writers × 25 edits on one instance converged in 196–496 ms (Phase 4 figure, unchanged).
+
+**Known limits recorded:**
+- One ≈ 1 MiB worst-case remote update takes ≈ 72 ms to validate, more than one pass's 20 ms
+  budget. A single validation can't be split; M5 measures real loads.
+- Yjs client ids are still not bound to connections for *content* (Phase 4); D3's lockout is
+  closed by the held-part change, not by binding.
+- A quarantine can still be triggered against an honest instance by a key holder, for 5 minutes
+  at a time (alert raised each time).
+
+**Not in M2c (M2d):** re-subscribing after a Redis reconnect, anti-entropy, heartbeats and
+key-mismatch detection, `/health` reporting, rotation tests. Until then a lost subscription
+or a lost message is healed only by the next sync of that document (a later load, a deferral
+drop or an oversize change).
