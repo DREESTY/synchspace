@@ -44,6 +44,13 @@ jobs:
   web:
     name: TypeScript (lint, typecheck, test, build)
     runs-on: ubuntu-latest
+    # The fan-out's Redis adapter is tested against a real Redis (same image as infra/).
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v5
@@ -56,6 +63,8 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Coverage gate for the collab fan-out modules (100 %)
+        run: pnpm --filter @syncspace/collab test:coverage:fanout
       - run: pnpm build
 
   e2e:

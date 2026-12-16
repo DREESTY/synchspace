@@ -100,6 +100,7 @@ Set in the root `.env` (defaults in `apps/collab/src/config.ts`):
 | `REDIS_URL` | `redis://localhost:6379` | Revocation events |
 | `BACKEND_URL` | `http://localhost:8080` | JWKS for tokens and the private authorization channel |
 | `COLLAB_SERVICE_TOKEN` | a dev-only value | Shared with the backend's `COLLAB_SERVICE_TOKEN`; must be a 32+ character secret in production |
+| `COLLAB_REVOCATION_VERIFY_KEYS` | the development key | The backend's Ed25519 public key(s) for signed revocation messages: base64 SPKI DER, at most 2, comma separated (two only during a rotation). Required in production, where the development key and the published test-vector keys are refused. Production also requires Redis ACLs (only the backend may publish revocations) and NTP on every host (spec §14.4). The backend signs with `SYNCSPACE_REVOCATION_SIGNING_KEY` (base64 PKCS#8 Ed25519 private key, provisioned outside the app; required in production) |
 | `COLLAB_MAX_UPDATE_BYTES` / `COLLAB_MAX_DOCUMENT_BYTES` | 1 MiB / 5 MiB | Size limits |
 | `COLLAB_PERSIST_DEBOUNCE_MS` / `COLLAB_PERSIST_MAX_DEBOUNCE_MS` | 500 / 2000 | Write batching |
 | `COLLAB_COMPACT_AFTER_UPDATES` / `COLLAB_COMPACT_AFTER_BYTES` | 500 / 1 MiB | Compaction thresholds |

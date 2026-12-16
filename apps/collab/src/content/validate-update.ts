@@ -96,7 +96,13 @@ export function validateUpdate(doc: Y.Doc, update: Uint8Array, model: ContentMod
     // `decodeUpdate` runs a client's entries together; Yjs keeps only its last one.
     const clients = clientEntries(update);
     if (new Set(clients).size !== clients.length) return { ok: false, reason: 'malformed' };
-    structs = Y.decodeUpdate(update).structs as Struct[];
+    const decoded = Y.decodeUpdate(update);
+    // An empty deletion range: Yjs integrates the structs, then throws while keeping the range
+    // for later, leaving the update half applied. No encoder writes one.
+    for (const ranges of decoded.ds.clients.values()) {
+      if (ranges.some((r) => r.len < 1)) return { ok: false, reason: 'malformed' };
+    }
+    structs = decoded.structs as Struct[];
   } catch {
     return { ok: false, reason: 'malformed' };
   }

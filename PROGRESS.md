@@ -10,7 +10,7 @@ _Last updated: 2026-12-12 (Phase 4 M7 security and reliability review)_
 | 2 Authentication | ✅ Merged (PR #2), CI green |
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
 | 4 Documents | ✅ Merged (PR #5, merge commit `b3d0979`, 2026-12-13), CI green; plan: `docs/PHASE_4_PLAN.md` (approved 2026-12-11) |
-| 5 Real-time collaboration | ⏳ Pending: scope narrowed by Phase 4 decision A (see "Phase 5 scope" in `docs/ARCHITECTURE.md` §11) |
+| 5 Real-time collaboration | 🔄 In progress: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2a and M2b implemented on `phase-5-m2ab-fanout-core`, awaiting review. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
 | 6 Offline-first | ⏳ Pending |
 | 7 History & comments | ⏳ Pending |
 | 8 Project management | ⏳ Pending |
@@ -855,6 +855,195 @@ Owner decisions: **C1** correct the docs, no `Idempotency-Key` header; **C5** `D
 - the D12 CI action bumps and a Firefox project (D8), which need a CI run to verify;
 - the workspace avatar presigned-PUT follow-up (Phase 3).
 
+## Phase 5 — Distributed collaboration (in progress)
+
+Plan: `docs/PHASE_5_PLAN_DRAFT.md`. Architecture and security specification:
+`docs/PHASE_5_FANOUT_SPEC_DRAFT.md` (revision 2). Spike evidence: `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
+All three are DRAFTs until the owner's review.
+
+**Decisions (owner, 2026-12-14/15):**
+- Option B: a first-party Redis fan-out with HMAC-SHA256-signed messages. `@hocuspocus/extension-redis` is not used.
+- Approved: D1, D3, D5, D6, D7, D9, D8a–D8d and D10.
+- Approved with conditions: D2 (bounded re-validation of remote content) and D4 (2 s remote store delay, provisional until M5 measures it).
+- D8 changed: the backend's revocation channel is authenticated in Phase 5 (milestone M2r, Ed25519) before multi-instance collaboration counts as production-ready.
+- Milestone order: M2a → M2b → M2r → M2c → M2d.
+
+### M0 — workspace avatar storage swap + CI action updates (merged, PR #6)
+See "Follow-ups" item 1 below.
+
+### M1 — fan-out spike (done)
+Upstream `@hocuspocus/extension-redis` accepted forged content and presence and crashed the process
+on malformed input and during a Redis outage. A signed prototype passed every check. Details in the
+findings draft.
+
+### M2a — Hocuspocus contract and version pin (branch `phase-5-m2ab-fanout-core`, not merged)
+- `@hocuspocus/server` range `^4.10.0` → `~4.10.0` (lockfile specifier only; 4.10.0 stays installed).
+- `apps/collab/test/hocuspocus-contract.test.ts`, 13 tests against a bare Hocuspocus server:
+  - H1/H2: store hooks by origin;
+  - H2: `onChange` is not awaited;
+  - H3: relay of every origin;
+  - H4/H5: load-hook order;
+  - H6/H7: `redis` awareness;
+  - H8: debounced `storeDocumentHooks`;
+  - H9: `beforeBroadcastStateless` not awaited, plus a static check;
+  - H10: priority order;
+  - H11: unload order;
+  - H12: Yjs delta, merge and awareness semantics;
+  - a version guard.
+- They run with the unit tests (no Postgres or Redis needed).
+- **New finding:** Hocuspocus doesn't await `onChange` either. A rejecting `onChange` hook is an
+  unhandled rejection, so the fan-out's must never reject. This is recorded in the specification
+  (§7.1, H2).
+
+### M2b — fan-out protocol core (branch `phase-5-m2ab-fanout-core`, not merged; not wired into the server)
+- **`apps/collab/src/fanout/`:**
+  - `keys.ts`: secret decoding and strength rules, HKDF-SHA256 key derivation, key ids, keyring;
+  - `envelope.ts`: the v1 binary envelope, HMAC-SHA256 over a domain tag + channel + header +
+    payload, constant-time verification, size limits, room/channel binding;
+  - `payloads.ts`: per-type payload codecs with exact-length, bounds-checked decoding;
+  - `replay.ts`: sender ids, sequence numbers, freshness window, replay refusal, bounded sender table;
+  - `config.ts`: `COLLAB_FANOUT*` settings with fail-fast validation.
+- `app.ts` and the main `config.ts` are unchanged, so fan-out can't be switched on yet.
+- **Tests:** `apps/collab/test/fanout/` has 79 tests:
+  - known-answer vectors, including an independent RFC 5869 HKDF;
+  - every refusal reason;
+  - every single-bit change refused;
+  - the startup-validation matrix;
+  - secrets never appearing in errors, `inspect`, JSON or pino logs;
+  - development keys refused in production.
+- **Fuzzing:** 133 729 seeded inputs through the unguarded parsers: random bytes, mutated
+  envelopes, mutations re-signed by a key holder, and payloads of every type. No exception, and
+  nothing malformed accepted.
+- **Coverage** (V8, measured with a coverage provider installed outside the repository; the repo
+  has none): 100 % statements, branches, functions and lines of `src/fanout/`.
+- **Mutation checks:** 15 of 15 deliberate weakenings fail tests, among them skipping the MAC,
+  dropping channel binding, accepting an equal seq, skipping freshness or size limits, allowing the
+  development secret in production, and printing a key.
+- **Results, 2026-12-15:**
+  - collab unit tests 169/169;
+  - collab integration tests 74/74;
+  - typecheck, ESLint and Prettier clean.
+
+### Coverage gate (owner Decision 1, 2026-12-15)
+- `@vitest/coverage-v8` 5.1.2 (exact: its peer requires vitest 5.1.2, the installed version) as a collab devDependency.
+- `pnpm --filter @syncspace/collab test:coverage:fanout` enforces 100 % statements, branches, functions and lines on `apps/collab/src/fanout/` only; CI runs it after the TypeScript tests.
+
+### M2r — authenticated revocation channel (branch `phase-5-m2ab-fanout-core`, not merged; approved and finalised)
+- **Backend:**
+  - every revocation message, heartbeats included, is signed with Ed25519 (`SSRV1.<keyId>.<payload>.<signature>`) and carries the instance, a sequence number and `sentAt`;
+  - one publisher thread numbers, signs and publishes in order; request threads only queue;
+  - a failed or refused message leaves a hole in the numbers and counts as a failure, without affecting the transaction;
+  - DOCUMENT events are split into chunks of at most 500 ids;
+  - `SYNCSPACE_REVOCATION_SIGNING_KEY` holds the key. The prod profile refuses to start without it, or with a malformed, non-Ed25519 or development key; only the key id is logged.
+- **Collab:**
+  - the subscriber verifies the signature (`COLLAB_REVOCATION_VERIFY_KEYS`, 1–2 public keys; production requires them and refuses the development key), the strict payload, per-instance order and heartbeat freshness;
+  - forged, malformed, replayed or stale messages are counted (`revocationRejected`), logged at most once a minute per reason, and change nothing;
+  - a hole, a new instance or a changed failure count re-checks every room.
+- **Phase 4 fix:** `AccessControl` measured the write lease with `Date.now()`, so setting the clock back stretched it. The lease, coverage and gaps now run on the monotonic clock, and a heartbeat covers only up to when it was sent. Token expiry stays on wall-clock time.
+- **Guarantee (tested):** a revoked editor's write is never applied later than `COLLAB_WRITE_LEASE_MS` + 1 s after the revocation is published, and never acknowledged.
+- **Results, 2026-12-15:**
+  - backend `mvnw verify` 474/474;
+  - e2e `revocation`, `collab`, `sessions`, `access` specs 18/18 (real servers, signed channel);
+  - collab unit 215/215 and integration 78/78;
+  - fuzz of 100 000 inputs;
+  - mutation checks 14/14 (collab) and 9/9 (backend);
+  - fan-out coverage gate 100 %;
+  - typecheck, ESLint, Prettier and build clean.
+  Details: spec §14.
+- **Finalisation (owner approval 2026-12-15, spec §14.4):**
+  - backend publisher metrics: queue depth, publish latency (by kind and outcome), drops, failures; a saturation test proves request threads never wait for a hung Redis;
+  - the known capacity limit (≈270 signed messages/s per backend instance) is recorded, and M5 measures the queue under load;
+  - Redis ACLs are a production-readiness requirement;
+  - an independent adversarial review found 6 issues, all fixed with tests: two backend instances (F1), clock skew combined with delay (F2), the verification cost under a forged flood (F3), stale authentic messages (F4), the published test key in production (F5), and the missing development-key warning (F6). One F2 corner case remains and needs an owner decision (§14.4);
+  - results after the fixes:
+    - backend `mvnw verify` 477/477;
+    - collab unit 223/223 and integration 78/78;
+    - collab mutation checks 23/23 and backend 10/10 detected;
+    - e2e `revocation`, `collab`, `sessions`, `access` specs 18/18;
+    - coverage gate, typecheck, ESLint and Prettier clean.
+
+### M2c — multi-instance document editing (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+- **What it does:** with `COLLAB_FANOUT=on`, every collab instance holding a document shares its updates with the others over signed Redis pub/sub (spec §15). Off by default; nothing changes for one instance.
+- **Built:**
+  - the `Fanout` extension:
+    - subscribes before the database read, buffers what arrives meanwhile, and catches up with its peers on load;
+    - publishes once per turn and checks each received message in order: signature, replay, quarantine, payload, content;
+    - stores remote changes after a short delay and tracks presence ownership across instances;
+  - `RemoteContent`: re-validation, deferral with memory and CPU caps, catch-up, a 5-minute quarantine;
+  - `RedisBus` and strict awareness decoding;
+  - `HeldContentGuard` (every server).
+- **Guarantees (tested):**
+  - remote content is authenticated and re-validated before it touches a document;
+  - forbidden content is never applied, stored or relayed;
+  - duplicates, reordering and drops converge;
+  - every instance stores what it holds, and "Saved" still means this instance's own commit;
+  - an instance killed mid-edit loses nothing acknowledged;
+  - authorization, permissions and revocation stay per instance;
+  - nobody can show presence under another user's id or take over another instance's.
+- **Independent reviews:** two passes (the code, then the fixes). 8 + 4 findings, all fixed with tests (spec §15.2). Among them:
+  - an editor's held part leaked to browsers across instances and could become a script (reproduced);
+  - honest peers could be quarantined;
+  - the quarantine had no end;
+  - catch-up replies could be amplified;
+  - presence entries were unbounded;
+  - presence could be wiped before Presence decided;
+  - the CPU budget was per document;
+  - second pass: a catch-up reply could wait behind its sender's held update; cached diffs went stale after deletions; held *deletions* could erase another person's future text; any local connection could take over another instance's user's presence id.
+- **Needs owner approval:** held parts and held deletions are no longer kept on any server (spec §15.3; also `ARCHITECTURE.md`). This replaces the approved rule "held parts stay pending" in §4.3. Phase 4 behaviour is the same for honest clients.
+- **Other changes outside the fan-out:**
+  - `validateUpdate` refuses a delete set with an empty range. The fuzz found that such an update was half-applied before Yjs threw;
+  - the CI `web` job gets a Redis service for the bus tests.
+- **Results, 2026-12-16:**
+  - collab unit 312/312 (19 files, includes the receive-pipeline fuzz) and integration 101/101;
+  - fan-out coverage gate 100 %;
+  - mutation checks 53/53 killed;
+  - e2e `revocation`, `collab`, `sessions`, `access`, `editor`, `templates` specs 30/30 (real stack, Edge);
+  - typecheck, ESLint and Prettier clean.
+- **Measured (M5 baseline):**
+  - 50 edits over 2 instances → 0.94 rows per edit;
+  - remote validation averaged ≈ 0.1 ms; the worst case (≈ 1 MiB) took 72 ms, more than one pass budget; M5 measures real loads.
+- **Then (M2d, below):** reconnect handling, anti-entropy, heartbeats, key-mismatch detection, health reporting, rotation tests.
+
+  Details: spec §15.
+
+### M2d — recovery, synchronization and key rotation (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+- **What it does:** the fan-out of M2c recovers by itself from Redis outages, lost messages and silent subscription loss, detects instances whose signing keys don't match, and reports its state (spec §16). No migration, no dependency, no wire-format change.
+- **Built:**
+  - reconnect: re-subscribe everything as one barrier, with backoff; then every open document catches up both ways and re-shares presence;
+  - retries: unanswered catch-ups (3 times), failed publishes, subscribes that failed at start or load;
+  - a watchdog: own messages that stop coming back, or publishes that keep failing while Redis looks up, reconnect the bus; TCP keepalive; a 2 s command timeout;
+  - anti-entropy every 60 s per open document, with no redundant second half;
+  - heartbeats every 5 s: live peers, `INSTANCE_LEAVING`, key-mismatch detection (both directions), degraded not failing (D6);
+  - `/health` gains `fanout: { state, peers }`; `/metrics` gains recovery counters and the key status (public key ids and instance ids only).
+- **Guarantees (tested):**
+  - Redis cut, blackholed, or silently useless on one instance: editing and storing go on, and everything converges after recovery (≈ 200 ms after Redis is back in the cut test);
+  - several instances reconnecting at once converge; an instance restarted mid-editing loses nothing acknowledged;
+  - recovery never brings in unauthorized content: a revoked editor stays out, and a forbidden catch-up answer is refused;
+  - delayed and duplicated catch-ups converge; delta catch-up equals the merged full state (property test, random histories with deletions);
+  - rotation through all three steps with live editing: no mismatch, no disconnect outside the restarted instance;
+  - mismatched keys: `key-mismatch` with HTTP 200, no secret in logs, everything stored, merged once keys match.
+- **Independent review:** 6 findings (1 high, 2 medium, 3 low), all fixed with tests (spec §16.2):
+  - silent subscription loss went undetected, with health `ok`;
+  - a document's failed subscribe during a resubscribe was marked healthy;
+  - one key holder could starve honest catch-ups, which were never retried;
+  - the resync after a key mismatch could be dropped;
+  - forged `unknown-key` messages could flip health, flood logs and force resyncs;
+  - redundant second-half deltas.
+  Building the watchdog exposed two more races, both fixed and tested.
+- **Changes to M2c behaviour:**
+  - the 1/s catch-up limit is keyed by (peer, state vector, document version);
+  - one sender id gets at most 3 of a document's 8 replies a second.
+- **Not built, for owner review:** the "full resync after 3 failed delta rounds" of spec §6.5 (§16.1 explains why it adds nothing).
+- **Results, 2026-12-16:** 
+  - collab unit 351/351 (20 files) and integration 111/111;
+  - fan-out coverage gate 100 %;
+  - mutation checks: M2d 49/49 killed (two after a test was tightened), M2c 53/53 killed (rerun);
+  - e2e `revocation`, `collab`, `sessions`, `access`, `editor`, `templates` specs 30/30 (real stack, Edge);
+  - typecheck, ESLint and Prettier clean.
+- **Measured:** recovery after a Redis cut ≈ 200–230 ms; the M2c baseline is unchanged.
+
+  Details: spec §16.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -933,6 +1122,5 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 4 is merged (PR #5). Phase 5 has not started; it needs a plan and the owner's approval first. Its scope as the approved decisions leave it, and what must be recovered first (Scenarios B, F and G), are in `docs/ARCHITECTURE.md` §11, "Phase 5 scope".
-- M0 (before Phase 5, approved 2026-12-14): the workspace avatar security fix and the D12 CI action updates, in their own PR. Phase 5 M1 (the fan-out spike) starts only after M0 is merged.
+- Phase 5: M2a, M2b and M2r are approved (M2r finalised after an independent review, §14.4). M2c and M2d are implemented on `phase-5-m2ab-fanout-core` (not pushed, no PR) and await the owner's review. Needing owner approval: the held-content change (spec §15.3) and dropping the full-resync fallback (§16.1). M3 does not start before that review. Scenarios B, F and G remain blocked (not defined in the repository).
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.

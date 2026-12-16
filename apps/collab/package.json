@@ -10,10 +10,11 @@
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:coverage:fanout": "vitest run --config vitest.fanout-coverage.config.ts",
     "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
-    "@hocuspocus/server": "^4.10.0",
+    "@hocuspocus/server": "~4.10.0",
     "@syncspace/shared": "workspace:*",
     "@tiptap/y-tiptap": "3.3.2",
     "ioredis": "^5.6.1",
@@ -26,6 +27,7 @@
   "devDependencies": {
     "@types/node": "^22.20.7",
     "@types/pg": "^8.23.1",
+    "@vitest/coverage-v8": "5.1.2",
     "lib0": "^0.2.120",
     "pino-pretty": "^13.2.0",
     "tsx": "^4.23.15",

@@ -1,6 +1,6 @@
 import net from 'node:net';
 
-type Mode = 'open' | 'blackhole' | 'cut';
+type Mode = 'open' | 'blackhole' | 'cut' | 'mute-subscribers';
 
 /**
  * A TCP proxy between the collab server and Redis, so a test decides exactly when the revocation
@@ -8,6 +8,8 @@ type Mode = 'open' | 'blackhole' | 'cut';
  * - `blackhole()`: connections stay open but nothing passes either way (a half-open connection:
  *   the client still believes it is subscribed, nothing tells it otherwise);
  * - `cut()`: every connection is closed and new ones are refused (Redis down);
+ * - `muteSubscribers()`: connections named `*-sub` (ioredis sends `CLIENT SETNAME`) receive
+ *   nothing; everything else flows. Their subscriptions are silently useless: a silent loss;
  * - `restore()`: traffic flows again (connections that were blackholed are closed first, since
  *   bytes were dropped mid-stream; the client reconnects and re-subscribes).
  */
@@ -40,11 +42,16 @@ export class RedisProxy {
     const upstream = net.connect(this.upstreamPort, this.upstreamHost);
     const pair: [net.Socket, net.Socket] = [client, upstream];
     this.pairs.add(pair);
-    const forward = (to: net.Socket) => (chunk: Buffer) => {
-      if (this.mode === 'open') to.write(chunk);
-    };
-    client.on('data', forward(upstream));
-    upstream.on('data', forward(client));
+    let subscriber = false;
+    client.on('data', (chunk: Buffer) => {
+      if (chunk.includes('-sub')) subscriber = true; // its CLIENT SETNAME
+      if (this.mode === 'open' || this.mode === 'mute-subscribers') upstream.write(chunk);
+    });
+    upstream.on('data', (chunk: Buffer) => {
+      if (this.mode === 'open' || (this.mode === 'mute-subscribers' && !subscriber)) {
+        client.write(chunk);
+      }
+    });
     const close = () => {
       this.pairs.delete(pair);
       client.destroy();
@@ -54,6 +61,10 @@ export class RedisProxy {
     upstream.on('close', close);
     client.on('error', close);
     upstream.on('error', close);
+  }
+
+  muteSubscribers(): void {
+    this.mode = 'mute-subscribers';
   }
 
   blackhole(): void {
@@ -66,7 +77,7 @@ export class RedisProxy {
   }
 
   restore(): void {
-    if (this.mode === 'blackhole') this.dropAll();
+    if (this.mode === 'blackhole' || this.mode === 'mute-subscribers') this.dropAll();
     this.mode = 'open';
   }
 

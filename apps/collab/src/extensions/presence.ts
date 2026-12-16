@@ -55,6 +55,19 @@ export class Presence implements Extension {
     }
   }
 
+  /** Whether a live local connection owns this Yjs client id in the room (fan-out, M2c). */
+  owns(documentName: string, clientId: number): boolean {
+    const owner = this.owners.get(documentName)?.get(clientId);
+    return owner !== undefined && !owner.closed;
+  }
+
+  /** The client ids live local connections own in the room. */
+  ownedClients(documentName: string): number[] {
+    const room = this.owners.get(documentName);
+    if (!room) return [];
+    return [...room].filter(([, owner]) => !owner.closed).map(([clientId]) => clientId);
+  }
+
   async onDisconnect(data: onDisconnectPayload): Promise<void> {
     const s = sessionOf(data.context);
     const room = this.owners.get(data.documentName);

@@ -124,6 +124,10 @@ syncspace:
     # Liveness of the revocation channel for the collab server (RevocationHeartbeat); 0 disables.
     # Keep it well under the collab server's COLLAB_WRITE_LEASE_MS (default 3 s).
     heartbeat-interval: ${COLLAB_HEARTBEAT_INTERVAL:PT1S}
+    # Ed25519 private key (base64 PKCS#8) signing every revocation message; the collab server
+    # verifies with the public key (COLLAB_REVOCATION_VERIFY_KEYS). Blank: the development key,
+    # derived from a published label. The prod profile refuses blank and the development key.
+    revocation-signing-key: ${SYNCSPACE_REVOCATION_SIGNING_KEY:}
   security:
     # Where emailed links point (the Next.js app).
     app-base-url: ${APP_BASE_URL:http://localhost:3000}

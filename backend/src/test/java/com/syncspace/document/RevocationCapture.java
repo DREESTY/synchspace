@@ -1,7 +1,7 @@
 package com.syncspace.document;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.syncspace.common.revocation.RevocationPublisher;
+import com.syncspace.common.revocation.SignedRevocations;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -15,15 +15,14 @@ public final class RevocationCapture implements AutoCloseable {
 
     private final RedisMessageListenerContainer container = new RedisMessageListenerContainer();
     private final List<Map<String, Object>> events = new CopyOnWriteArrayList<>();
-    private final ObjectMapper mapper = new ObjectMapper();
 
-    @SuppressWarnings("unchecked")
     public RevocationCapture(RedisConnectionFactory factory) {
         container.setConnectionFactory(factory);
         container.addMessageListener((message, pattern) -> {
             try {
+                // As the collab server sees it: signed (Ed25519, development key) and numbered.
                 Map<String, Object> event =
-                        mapper.readValue(new String(message.getBody(), StandardCharsets.UTF_8), Map.class);
+                        SignedRevocations.event(new String(message.getBody(), StandardCharsets.UTF_8));
                 // Heartbeats (every second) are liveness, not events; RevocationHeartbeatTest covers them.
                 if (!"HEARTBEAT".equals(event.get("scope"))) events.add(event);
             } catch (Exception e) {

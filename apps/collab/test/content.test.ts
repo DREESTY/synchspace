@@ -665,6 +665,31 @@ describe('validateUpdate: refuses what an editor never writes', () => {
     });
   });
 
+  it('refuses an empty deletion range, which Yjs would apply only half of (fuzz finding, M2c)', () => {
+    // A valid paragraph, then a delete set with one range of length 0 for an unknown client.
+    const d = new Y.Doc();
+    d.getXmlFragment('default').insert(0, [new Y.XmlElement('paragraph')]);
+    const valid = Y.encodeStateAsUpdate(d);
+    const withoutDs = valid.subarray(0, valid.length - 1); // the last byte is an empty delete set
+    expect(valid[valid.length - 1]).toBe(0);
+    const e = encoding.createEncoder();
+    encoding.writeUint8Array(e, withoutDs);
+    encoding.writeVarUint(e, 1); // one client in the delete set
+    encoding.writeVarUint(e, 4242); // client
+    encoding.writeVarUint(e, 1); // one range
+    encoding.writeVarUint(e, 0); // clock
+    encoding.writeVarUint(e, 0); // length 0
+    const crafted = encoding.toUint8Array(e);
+    const server = new Y.Doc();
+    expect(() => Y.applyUpdate(new Y.Doc(), crafted)).toThrow(); // what it would do
+    expect(validateUpdate(server, crafted, model)).toEqual({ ok: false, reason: 'malformed' });
+    // A range of length 1 for the same unknown client is an ordinary pending deletion.
+    const ok = encoding.createEncoder();
+    encoding.writeUint8Array(ok, withoutDs);
+    for (const n of [1, 4242, 1, 0, 1]) encoding.writeVarUint(ok, n);
+    expect(validateUpdate(server, encoding.toUint8Array(ok), model)).toEqual({ ok: true });
+  });
+
   it('refuses a bad element hidden among valid content', () => {
     const server = base();
     const update = server.raw((d) => {

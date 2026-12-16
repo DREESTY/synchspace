@@ -14,6 +14,11 @@ export interface CollabServerOptions {
   maxDebounce?: number;
   /** Counters served at GET /metrics (ids and counts only). */
   metrics?: () => Record<string, unknown>;
+  /**
+   * More `/health` fields that never change its status (the fan-out's degraded states, D6:
+   * load balancers must not take an instance out for them).
+   */
+  extraHealth?: (() => Record<string, unknown>) | undefined;
 }
 
 function json(response: import('node:http').ServerResponse, status: number, body: unknown): void {
@@ -34,6 +39,7 @@ export function createCollabServer({
   debounce,
   maxDebounce,
   metrics,
+  extraHealth,
 }: CollabServerOptions): Server {
   return new Server({
     name: 'syncspace-collab',
@@ -48,7 +54,7 @@ export function createCollabServer({
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
       if (path === '/health') {
         const health = await checkHealth(probes);
-        json(response, health.status === 'UP' ? 200 : 503, health);
+        json(response, health.status === 'UP' ? 200 : 503, { ...health, ...extraHealth?.() });
       } else if (path === '/metrics' && metrics) {
         json(response, 200, metrics());
       } else {

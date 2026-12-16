@@ -9,9 +9,12 @@ import { sleep, TestClient, waitFor, contentString } from '../support/client.js'
 import { admin, COLLAB_URL, fixture, newId, REDIS_URL, type Fixture } from '../support/db.js';
 import { FakeBackend } from '../support/fake-backend.js';
 import { startCollab, type Started } from '../support/harness.js';
+import { TestRevocationPublisher } from '../support/revocation-signing.js';
 
 const backend = new FakeBackend();
 const pub = new Redis(REDIS_URL);
+/** Signs and numbers events as the backend does (Phase 5 M2r). */
+const rev = new TestRevocationPublisher(pub);
 let running: Started[] = [];
 let clients: TestClient[] = [];
 
@@ -39,10 +42,7 @@ async function start(env: Record<string, string> = {}): Promise<Started> {
 /** Waits until the server's subscription is live (a probe event reaches at least one subscriber). */
 async function subscribed(): Promise<void> {
   for (let i = 0; i < 200; i++) {
-    const receivers = await pub.publish(
-      REVOCATION_CHANNEL,
-      JSON.stringify({ scope: 'USER', userId: randomUUID() }),
-    );
+    const receivers = await rev.publish({ scope: 'USER', userId: randomUUID() });
     if (receivers > 0) return;
     await sleep(25);
   }
@@ -50,7 +50,7 @@ async function subscribed(): Promise<void> {
 }
 
 function publish(event: Record<string, unknown>): Promise<number> {
-  return pub.publish(REVOCATION_CHANNEL, JSON.stringify(event));
+  return rev.publish(event);
 }
 
 async function join(
@@ -367,7 +367,30 @@ describe('revocation', () => {
     await subscribed();
     const user = await join(s, f, 'EDIT');
     backend.setAccess(userOf(user), f.documentId, null);
-    await pub.publish(REVOCATION_CHANNEL, '{"scope":"SOMETHING_NEW"}');
+    await rev.publish({ scope: 'SOMETHING_NEW' }); // authentic, from a newer backend
+    expect(await user.waitClosed()).toBe('access-revoked');
+  });
+
+  it('ignores messages that are not signed by the backend: no re-check, no backend call (R1, R5)', async () => {
+    const f = await fixture();
+    const s = await start();
+    await subscribed();
+    const user = await join(s, f, 'EDIT');
+    backend.setAccess(userOf(user), f.documentId, null);
+    const calls = backend.calls.length;
+    const forged = [
+      '{"scope":"SOMETHING_NEW"}',
+      JSON.stringify({ scope: 'WORKSPACE', workspaceId: f.workspaceId }),
+      JSON.stringify({ scope: 'USER', userId: userOf(user) }),
+      'garbage',
+    ];
+    for (let i = 0; i < 250; i++) await pub.publish(REVOCATION_CHANNEL, forged[i % forged.length]!);
+    // A real event after them still works (they consumed nothing, not even a sequence number).
+    await sleep(200);
+    expect(backend.calls.length).toBe(calls);
+    expect(user.state).toBe('authenticated');
+    expect(s.app.metrics.revocationRejected['malformed']).toBe(250);
+    await publish({ scope: 'USER', userId: userOf(user) });
     expect(await user.waitClosed()).toBe('access-revoked');
   });
 });

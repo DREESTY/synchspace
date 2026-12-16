@@ -23,6 +23,11 @@ import { type Rejection, validateUpdate } from '../content/validate-update.js';
 import type { Metrics } from '../metrics.js';
 import { parseRoomName } from '../rooms.js';
 import { CLOSE_CODES, type CloseReason, refusal } from './close-reasons.js';
+import { type GapReason, HEARTBEAT_MAX_FUTURE_MS } from './revocation-auth.js';
+
+/** How far send times may move ahead of receive times between two messages of one instance. */
+const CLOCK_TOLERANCE_MS = HEARTBEAT_MAX_FUTURE_MS;
+const CLOCK_DISTRUST_MS = 60_000;
 import { affects, type RevocationEvent } from './revocation-events.js';
 import { documentUpdateOf, isDocumentWrite } from './wire.js';
 
@@ -52,13 +57,46 @@ export interface AccessControlOptions {
    * document size limit); throws a refusal to stop it.
    */
   beforeApply?: (documentName: string, message: Uint8Array) => void;
+  /** Clocks (tests use fakes): see {@link Clock}. */
+  clock?: Clock;
+}
+
+/**
+ * Elapsed time (the write lease, heartbeat coverage, re-check timing) is measured on the monotonic
+ * clock, which no wall-clock adjustment can move: a clock set back can't stretch a lease, a clock
+ * set forward can't age it artificially (Phase 5 M2r). The wall clock is read only to compare a
+ * heartbeat's `sentAt` (the backend's wall clock) with ours, and for token expiry (`exp`).
+ */
+export interface Clock {
+  monotonic(): number;
+  wall(): number;
+}
+
+export const systemClock: Clock = {
+  monotonic: () => performance.now(),
+  wall: () => Date.now(),
+};
+
+/** A verified, in-order message from the backend (revocation-auth.ts checked it). */
+export interface RevocationMessage {
+  /** null: authentic but not an event this server knows; every room is re-checked. */
+  event: RevocationEvent | null;
+  /** The backend's wall-clock send time (ms). */
+  sentAt: number;
+  /** Messages may have been missed before this one. */
+  gap: GapReason | null;
+  /** For a heartbeat: fresh enough (by both clocks) to count as evidence. */
+  fresh: boolean;
+  /** The backend instance that signed it. */
+  instance: string;
 }
 
 type Heartbeat = Extract<RevocationEvent, { scope: 'HEARTBEAT' }>;
 
 /** One user's authorized connection to one document room, from authentication to disconnect. */
 export class RoomSession {
-  readonly createdAt = Date.now();
+  /** Monotonic time the session was created (set by AccessControl). */
+  createdAt = 0;
   connection: Connection | undefined;
   access: Access = 'VIEW';
   readOnly = true;
@@ -72,8 +110,8 @@ export class RoomSession {
   stale = false;
   /** A fail-closed check joined the one in flight. */
   strict = false;
-  /** When the last successful backend check *started*: its answer is good as of then. */
-  verifiedAt = 0;
+  /** When (monotonic) the last successful backend check *started*: its answer is good as of then. */
+  verifiedAt = Number.NEGATIVE_INFINITY;
   timers: NodeJS.Timeout[] = [];
 
   constructor(
@@ -132,12 +170,32 @@ export class AccessControl implements Extension {
   private readonly sessions = new Set<RoomSession>();
   private sweep: NodeJS.Timeout | undefined;
   private ticker: NodeJS.Timeout | undefined;
-  /** Receive time of the last heartbeat that followed an unbroken run of them. */
-  private heartbeatAt = 0;
+  /**
+   * Coverage (monotonic) of the last heartbeat that followed an unbroken run of them: the moment,
+   * by our clock, it was sent, so everything the backend published before then was delivered.
+   */
+  private heartbeatAt = Number.NEGATIVE_INFINITY;
   /** Heartbeat coverage counts only for checks that started at or after this (the last gap). */
-  private gapAt = 0;
-  private lastHeartbeat: Heartbeat | undefined;
-  private degradedSweepAt = 0;
+  private gapAt = Number.NEGATIVE_INFINITY;
+  /** The failure count each backend instance last reported (a few instances at most). */
+  private readonly failuresBy = new Map<string, number>();
+  private degradedSweepAt = Number.NEGATIVE_INFINITY;
+  /**
+   * Backend instances heard from within the last lease (monotonic time of their last authentic
+   * message). Heartbeats are evidence only while exactly one instance is live: with two, one of
+   * them can lose an event and never speak again, which its hole would never reveal (§14.4, F1).
+   */
+  private readonly liveInstances = new Map<string, number>();
+  /**
+   * Per instance, the estimate of its send time on our monotonic clock from its previous message
+   * (`mono − (wall − sentAt)`), to notice its clock (or ours) jumping or drifting between messages.
+   */
+  private readonly sendEstimateBy = new Map<string, { estimate: number; receivedAt: number }>();
+  /** Instances whose clock was seen ahead of ours: their heartbeats don't count until then. */
+  private readonly clockDistrustedUntil = new Map<string, number>();
+  private forcedRecheckAt = Number.NEGATIVE_INFINITY;
+  private loggedSeveralAt = Number.NEGATIVE_INFINITY;
+  private readonly clock: Clock;
   private warnedDegraded = false;
 
   private readonly model: ContentModel;
@@ -145,6 +203,11 @@ export class AccessControl implements Extension {
   constructor(private readonly opts: AccessControlOptions) {
     // Built at start: throws if the schema has a node, mark or attribute without a rule.
     this.model = opts.contentModel ?? documentContentModel();
+    this.clock = opts.clock ?? systemClock;
+  }
+
+  private mono(): number {
+    return this.clock.monotonic();
   }
 
   start(): void {
@@ -193,6 +256,7 @@ export class AccessControl implements Extension {
       data.token,
       claims.exp * 1000,
     );
+    s.createdAt = this.mono();
     // Registered before the backend is asked, so an event arriving meanwhile marks the check stale.
     this.sessions.add(s);
     await this.check(s, 'CONNECT', 'fail-closed');
@@ -309,9 +373,120 @@ export class AccessControl implements Extension {
 
   // ---- revocation ----------------------------------------------------------------------------
 
+  /**
+   * A message the revocation subscriber verified (signature, order, freshness). A gap is acted on
+   * first; then a heartbeat may extend coverage, and an event re-checks what it affects.
+   */
+  onRevocationMessage(m: RevocationMessage): void {
+    const now = this.mono();
+    this.pruneInstances(now);
+    this.liveInstances.set(m.instance, now);
+    this.singleInstance(now); // logs (rate-limited) when several instances publish
+    if (m.gap) this.markGap(m.gap);
+    const clockOk = this.checkClock(m.instance, m.sentAt, now);
+    if (m.event?.scope === 'HEARTBEAT') {
+      if (m.fresh && clockOk) this.onHeartbeat(m.event, m.sentAt, m.gap !== null);
+      else this.opts.metrics.staleHeartbeats++;
+      return;
+    }
+    this.onRevocation(m.event);
+  }
+
+  /**
+   * An authentic message was refused before reaching here (stale: an instance whose clock is far
+   * off, or old traffic replayed), or messages were dropped unverified (over the verification
+   * budget). It may have been a revocation: heartbeat coverage ends now, and every room is
+   * re-checked, at most once every 5 s (fail-open, like any gap).
+   */
+  onUntrustedMessage(): void {
+    const now = this.mono();
+    this.gapAt = now;
+    this.opts.metrics.channelGaps++;
+    if (now - this.forcedRecheckAt < 5_000) return;
+    this.forcedRecheckAt = now;
+    void this.recheckAll('fail-open');
+  }
+
+  /**
+   * Whether this instance's clock can be trusted for heartbeat coverage. Coverage is `now − age`,
+   * which overstates the send time if the backend's clock is ahead of ours by S and delivery
+   * takes D (by min(S, D)). Two checks fall back to backend checks (and re-check every room) as
+   * soon as either clock is seen to be off by more than {@link HEARTBEAT_MAX_FUTURE_MS}:
+   * - any message (stale heartbeats and events included) from the future by more than that;
+   * - its send time, mapped to our monotonic clock, moving ahead of the previous message's by
+   *   more than the time between them allows (a forward jump of the backend clock or a backward
+   *   jump of ours; delay can't hide a jump without growing by as much for every later message).
+   *   A delivery stall of more than a second followed by a burst looks the same: safe, if slower.
+   * Distrust lasts a minute after the last such sign.
+   */
+  private checkClock(instance: string, sentAt: number, now: number): boolean {
+    const age = this.clock.wall() - sentAt;
+    const estimate = now - age;
+    const previous = this.sendEstimateBy.get(instance);
+    this.sendEstimateBy.delete(instance);
+    this.sendEstimateBy.set(instance, { estimate, receivedAt: now });
+    if (this.sendEstimateBy.size > 16) {
+      this.sendEstimateBy.delete(this.sendEstimateBy.keys().next().value!);
+    }
+    const ahead = age < -HEARTBEAT_MAX_FUTURE_MS;
+    // Send times can't advance more than receive times did, beyond the drop in delivery delay.
+    const jumped =
+      previous !== undefined &&
+      estimate - previous.estimate > now - previous.receivedAt + CLOCK_TOLERANCE_MS;
+    if (ahead || jumped) {
+      const first = !this.clockDistrusted(instance, now);
+      this.clockDistrustedUntil.set(instance, now + CLOCK_DISTRUST_MS);
+      if (this.clockDistrustedUntil.size > 16) {
+        this.clockDistrustedUntil.delete(this.clockDistrustedUntil.keys().next().value!);
+      }
+      if (first) {
+        this.opts.metrics.clockDistrust++;
+        this.opts.logger.error(
+          { instance, ageMs: age, alert: 'revocation_clock_skew' },
+          'revocation channel: backend clock ahead of ours or jumped; heartbeats not trusted, re-checking every room',
+        );
+        this.markGap(null);
+      }
+      return false;
+    }
+    return !this.clockDistrusted(instance, now);
+  }
+
+  private clockDistrusted(instance: string, now: number): boolean {
+    const until = this.clockDistrustedUntil.get(instance);
+    return until !== undefined && now < until;
+  }
+
+  /**
+   * Forgets instances silent for longer than a lease. One that leaves while another stays may have
+   * lost an event it can no longer reveal, so its leaving is a gap: every room is re-checked.
+   */
+  private pruneInstances(now: number): void {
+    for (const [instance, seenAt] of [...this.liveInstances]) {
+      if (now - seenAt <= this.lease()) continue;
+      this.liveInstances.delete(instance);
+      // The last one going quiet needs nothing more: the lease runs out on its own (no heartbeat).
+      if (this.liveInstances.size > 0) this.markGap(null);
+    }
+  }
+
+  /** Heartbeats count only while exactly one backend instance is live (multi-backend: Phase 11). */
+  private singleInstance(now: number): boolean {
+    this.pruneInstances(now);
+    if (this.liveInstances.size <= 1) return true;
+    if (now - this.loggedSeveralAt >= 60_000) {
+      this.loggedSeveralAt = now;
+      this.opts.logger.error(
+        { instances: this.liveInstances.size, alert: 'revocation_several_backends' },
+        'revocation channel: several backend instances publishing; heartbeats not trusted (writes need backend checks)',
+      );
+    }
+    return false;
+  }
+
   /** A revocation event: re-check every connection it may affect (null: all of them). */
   onRevocation(event: RevocationEvent | null): void {
-    if (event?.scope === 'HEARTBEAT') return this.onHeartbeat(event);
+    if (event?.scope === 'HEARTBEAT') return; // only via onRevocationMessage, verified
     this.opts.metrics.revocationEvents++;
     for (const s of [...this.sessions]) {
       if (event === null || affects(event, s)) void this.check(s, 'RECHECK', 'fail-closed');
@@ -319,46 +494,68 @@ export class AccessControl implements Extension {
   }
 
   /**
-   * A heartbeat proves every event published before it was delivered, unless something says
-   * otherwise: the first one seen, a different backend instance, a changed failure count (the
+   * A heartbeat proves every event published before it was *sent* was delivered, unless something
+   * says otherwise: the first one seen, a different backend instance, a changed failure count (the
    * backend could not publish an event), or a gap longer than the lease since the previous one.
    * Then no earlier check is covered by heartbeats any more, and everything is re-checked.
+   *
+   * Its coverage is when it was sent, on our monotonic clock: now minus its age (our wall clock
+   * minus its `sentAt`, never negative). Held back or delayed, it covers less, never more; and a
+   * wall-clock jump on either side can only shorten coverage (or make the heartbeat stale), never
+   * stretch it (Phase 5 M2r).
    */
-  onHeartbeat(e: Heartbeat): void {
+  private onHeartbeat(e: Heartbeat, sentAt: number, gapMarked: boolean): void {
     this.opts.metrics.heartbeats++;
-    const now = Date.now();
-    const prev = this.lastHeartbeat;
-    const gap =
-      !prev ||
-      prev.instance !== e.instance ||
-      prev.failures !== e.failures ||
-      now - this.heartbeatAt > this.lease();
-    this.lastHeartbeat = e;
-    if (gap) {
-      this.gapAt = now;
-      this.opts.metrics.channelGaps++;
-      if (prev) {
+    const now = this.mono();
+    const coverage = now - Math.max(0, this.clock.wall() - sentAt);
+    const prevFailures = this.failuresBy.get(e.instance);
+    const failed = prevFailures !== undefined && prevFailures !== e.failures;
+    const gap = prevFailures === undefined || failed || now - this.heartbeatAt > this.lease();
+    this.failuresBy.delete(e.instance);
+    this.failuresBy.set(e.instance, e.failures);
+    if (this.failuresBy.size > 16) this.failuresBy.delete(this.failuresBy.keys().next().value!);
+    if (gap && !gapMarked) {
+      if (failed) {
         this.opts.logger.warn(
-          { instanceChanged: prev.instance !== e.instance, failures: e.failures },
-          'revocation channel: events may have been lost, re-checking every room',
+          { failures: e.failures },
+          'revocation channel: the backend failed to publish, re-checking every room',
         );
       }
-      this.heartbeatAt = now;
-      void this.recheckAll('fail-open');
-      return;
+      this.markGap(null);
     }
-    this.heartbeatAt = now;
+    // In order (the sequence check), a later heartbeat never covers less than an earlier one did.
+    this.heartbeatAt = Math.max(this.heartbeatAt, coverage);
+  }
+
+  /**
+   * Events may have been missed: coverage by earlier heartbeats ends now, and every room is
+   * re-checked (fail-open, like the periodic backstop; writes wait for their own checks).
+   */
+  private markGap(reason: GapReason | null): void {
+    this.gapAt = this.mono();
+    this.opts.metrics.channelGaps++;
+    if (reason === 'missing-message' || reason === 'new-instance') {
+      this.opts.logger.warn(
+        { reason },
+        'revocation channel: a message may have been missed, re-checking every room',
+      );
+    }
+    void this.recheckAll('fail-open');
   }
 
   /** The subscription dropped: heartbeat coverage ends now, before any event can be lost. */
   onChannelLost(): void {
-    this.gapAt = Date.now();
+    this.gapAt = this.mono();
     this.opts.metrics.channelGaps++;
   }
 
   /** Whether revocation events can currently be relied on (a recent heartbeat, no gap since). */
-  channelTrusted(now = Date.now()): boolean {
-    return this.heartbeatAt >= this.gapAt && now - this.heartbeatAt <= this.lease();
+  channelTrusted(now = this.mono()): boolean {
+    return (
+      this.singleInstance(now) &&
+      this.heartbeatAt >= this.gapAt &&
+      now - this.heartbeatAt <= this.lease()
+    );
   }
 
   /** Events may have been missed (Redis reconnected): re-check everything. */
@@ -376,18 +573,23 @@ export class AccessControl implements Extension {
 
   /** The time as of which this connection's access is known good. */
   private knownGoodAt(s: RoomSession): number {
-    if (s.verifiedAt >= this.gapAt && this.heartbeatAt >= this.gapAt) {
+    if (
+      s.verifiedAt >= this.gapAt &&
+      this.heartbeatAt >= this.gapAt &&
+      this.singleInstance(this.mono())
+    ) {
       return Math.max(s.verifiedAt, this.heartbeatAt);
     }
     return s.verifiedAt;
   }
 
-  private leaseValid(s: RoomSession): boolean {
-    return Date.now() - this.knownGoodAt(s) <= this.lease();
+  /** Whether a write of this session may be applied without a backend check first. */
+  leaseValid(s: RoomSession): boolean {
+    return this.mono() - this.knownGoodAt(s) <= this.lease();
   }
 
   private degradedTick(): void {
-    const now = Date.now();
+    const now = this.mono();
     if (this.channelTrusted(now)) {
       this.warnedDegraded = false;
       return;
@@ -425,7 +627,7 @@ export class AccessControl implements Extension {
       let p = purpose;
       do {
         s.stale = false;
-        const started = Date.now();
+        const started = this.mono();
         let result: AuthorizeResult;
         try {
           result = await this.opts.authorizer.authorize({
@@ -540,7 +742,7 @@ export class AccessControl implements Extension {
   }
 
   private periodic(): void {
-    const orphanAge = Date.now() - 60_000;
+    const orphanAge = this.mono() - 60_000;
     for (const s of [...this.sessions]) {
       // Authenticated but never connected (the client went away mid-handshake).
       if (s.accepted && !s.connection && s.createdAt < orphanAge) this.forget(s);
