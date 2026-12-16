@@ -80,6 +80,10 @@ describe('RedisBus', () => {
     p.cut();
     await until(() => lost === 1, 'lost reported');
     expect(b.up).toBe(false);
+    // Both connections have seen the cut (under load the publisher's close can come later; a
+    // command sent before that waits for the 2 s command timeout instead of failing at once).
+    const pub = (b as unknown as { pub: { status: string } }).pub;
+    await until(() => pub.status !== 'ready', 'publisher saw the cut');
     const started = Date.now();
     await expect(b.publish(ch, Buffer.of(1))).rejects.toThrow();
     await expect(b.subscribe(ch)).rejects.toThrow();

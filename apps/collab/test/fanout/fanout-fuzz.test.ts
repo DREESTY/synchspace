@@ -202,5 +202,7 @@ describe('fan-out receive pipeline fuzz', () => {
       await fanout.stop();
     }
     expect(unhandled).toEqual([]);
-  }, 120_000);
+    // ≈ 60 s plain and about twice that under the coverage gate's instrumentation: the limit
+    // leaves room for slower machines (CI) without changing what runs.
+  }, 300_000);
 });
