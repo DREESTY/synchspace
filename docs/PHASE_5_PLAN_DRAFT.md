@@ -448,6 +448,13 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 - **Risks:** an awareness flood across instances (limits per connection already exist).
 
 ### M4 — Failure handling: Redis outage, instance crash, trust boundary
+
+> **Implemented 2026-12-16** (branch `phase-5-m2ab-fanout-core`, not pushed): specification §18
+> (guarantees G1–G5, reconciliation with the database, faster watchdog, `catching-up` health).
+> Message signing, error containment and the reconnect resync were built in M2b–M2d. The
+> frontend notice and Redis credentials stay as proposed, not built. The outline below is the
+> original plan.
+
 - **Objective:** defined, tested behaviour for §3.8 and the §3.3 decision.
 - **Collab:**
   - resync after a Redis reconnect;

@@ -1,3 +1,4 @@
+import { STORED_ORIGIN } from '../origins.js';
 import type {
   Document,
   Extension,
@@ -157,7 +158,7 @@ export class Persistence implements Extension {
     };
     this.states.set(documentName, st);
     document.on('update', (update: Uint8Array, origin: unknown) => {
-      if (origin === LOADED) return;
+      if (origin === LOADED || origin === STORED_ORIGIN) return; // already in the database
       st.pending.push(update);
       st.pendingBytes += update.byteLength;
       st.size += update.byteLength;

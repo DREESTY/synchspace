@@ -21,6 +21,7 @@ import { DEV_FANOUT_SECRET, decodeSecret, FanoutConfigError, Keyring } from './k
  * | COLLAB_FANOUT_INITIAL_SYNC_MS         | 1 000 (0–10 000)                          |
  * | COLLAB_FANOUT_REMOTE_STORE_DELAY_MS   | 2 000 (0–30 000; provisional, D4)         |
  * | COLLAB_FANOUT_ANTI_ENTROPY_MS         | 60 000 (5 000–3 600 000)                  |
+ * | COLLAB_FANOUT_WATCHDOG_MS             | 3 000 (1 000–60 000); M4                  |
  * | COLLAB_INSTANCE_NAME                  | none (a label for logs; never trusted)    |
  */
 
@@ -36,6 +37,7 @@ const Env = z.object({
   COLLAB_FANOUT_INITIAL_SYNC_MS: ranged(1_000, 0, 10_000),
   COLLAB_FANOUT_REMOTE_STORE_DELAY_MS: ranged(2_000, 0, 30_000),
   COLLAB_FANOUT_ANTI_ENTROPY_MS: ranged(60_000, 5_000, 3_600_000),
+  COLLAB_FANOUT_WATCHDOG_MS: ranged(3_000, 1_000, 60_000),
   COLLAB_INSTANCE_NAME: z
     .string()
     .regex(/^[A-Za-z0-9._-]{1,64}$/)
@@ -55,6 +57,7 @@ export type FanoutConfig =
       initialSyncMs: number;
       remoteStoreDelayMs: number;
       antiEntropyMs: number;
+      watchdogMs: number;
       instanceName: string | undefined;
       limits: Limits;
     };
@@ -125,6 +128,7 @@ export function loadFanoutConfig(env: NodeJS.ProcessEnv, base: Base): FanoutConf
     initialSyncMs: c.COLLAB_FANOUT_INITIAL_SYNC_MS,
     remoteStoreDelayMs: c.COLLAB_FANOUT_REMOTE_STORE_DELAY_MS,
     antiEntropyMs: c.COLLAB_FANOUT_ANTI_ENTROPY_MS,
+    watchdogMs: c.COLLAB_FANOUT_WATCHDOG_MS,
     instanceName: c.COLLAB_INSTANCE_NAME,
     limits: {
       maxUpdateBytes: base.COLLAB_MAX_UPDATE_BYTES,

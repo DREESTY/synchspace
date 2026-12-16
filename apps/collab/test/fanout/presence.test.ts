@@ -584,7 +584,7 @@ describe('stale, duplicated, delayed, reordered and spoofed presence (M3)', () =
       await until(() => a.fanout.metrics.presenceRemoved === removed, 'removed after the grace');
       expect(roomOf(a).presumedGone.size).toBe(1_024);
       a.bus.restore();
-      await until(() => a.fanout.health().state === 'ok', 'resubscribed');
+      await until(() => a.fanout.metrics.resubscribes === round + 1, 'resubscribed');
     }
     expect(roomOf(a).presumedGone.has(100_000)).toBe(true); // the newest kept
     for (let id = 50_001; id <= 51_030; id++) {

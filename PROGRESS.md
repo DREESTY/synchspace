@@ -1065,6 +1065,32 @@ findings draft.
 
   Details: spec §17.
 
+### M4 — failure recovery and resilience (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+- **What it does:** defines and proves what the system guarantees about acknowledged edits, persistence, recovery and convergence (spec §18.1, G1–G5), and closes the four M2 limitations. No migration, no dependency, no wire-format change.
+- **Built:**
+  - **faster watchdog:** its own clock, a probe on an idle control channel, stall detection, `COLLAB_FANOUT_WATCHDOG_MS` (3 s). A silent loss is now noticed in ≈ 4.7 s (was ≈ 15–20 s);
+  - **reconciliation with the database:** each open document reads the update log after its mark (`DocumentStore.readSince`) at load, every anti-entropy round, and at once when a peer leaves or goes silent. Edits stored but never published (crash, lost Redis, an unload with failed publishes) reach every open copy. The state is neither republished nor stored again;
+  - **introductions:** a new instance is known to its peers within milliseconds;
+  - **`catching-up` health:** `ok` only when nothing known is missing (failed publishes, catch-ups unanswered or out of retries while peers hold the document, deferred updates, pending or failing reads).
+- **Guarantees (§18.1):**
+  - acknowledged = committed (G1);
+  - unacknowledged edits held by a client are resent to any instance (G2);
+  - open copies converge once failures end (G3);
+  - stored but unpublished edits reach open copies within one anti-entropy period, or at once on goodbye or silence (G4);
+  - health tells what an instance can know (G5);
+  - "Not guaranteed" is listed too.
+- **Tested with real process kills:** after storing and before publishing; after publishing and before storing; at random points (5 runs); kill and restart; plus a 20 s outage, Redis down at startup, backend down, key rotation while cut off, an unload with failed publishes.
+- **Independent review:** 11 findings (2 high, 1 medium–high, 3 medium, 4 low, 1 nit) plus weak tests, all fixed (spec §18.3). The two high ones: the first version's read-back was event-driven and missed unloads and later stores. It was replaced by reconciliation.
+- **For owner approval (§18.5):** reconciliation reads the database once per round per open document; the new `COLLAB_FANOUT_WATCHDOG_MS`; probe and introduction heartbeats.
+- **Results, 2026-12-16:**
+  - collab unit 387/387 and integration 134/134;
+  - fan-out coverage gate 100 %;
+  - M4 mutations 53/53 killed;
+  - e2e `revocation`, `collab`, `sessions`, `access`, `editor`, `templates` specs 32/32 (real stack, Edge);
+  - typecheck, ESLint and Prettier clean.
+
+  Details: spec §18.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)

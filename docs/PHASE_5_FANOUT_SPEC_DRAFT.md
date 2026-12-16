@@ -1,6 +1,6 @@
 # Phase 5 — Signed Redis Fan-out: Architecture & Security Specification
 
-> **DRAFT, revision 2 (2026-12-15), for owner review.** Sections 13–17 record what has been
+> **DRAFT, revision 2 (2026-12-15), for owner review.** Sections 13–18 record what has been
 > built on branch `phase-5-m2ab-fanout-core` since then. No migration or dependency was added.
 >
 > **Owner review of revision 1 (2026-12-15):**
@@ -1687,10 +1687,9 @@ secret appears in logs, `/health` or `/metrics`. `stop()` clears every timer.
   resyncs are limited to one every 30 s. Redis ACLs are a production requirement (D9).
 - **Reply budget.** A key holder using many sender ids can still take a document's whole reply
   budget (T7, §15.2). Honest requests are retried 3 times, then wait for anti-entropy.
-- **Not read back from the database.** If an instance stores an acknowledged edit and crashes
-  before publishing it, a peer that already holds the document doesn't read it back from the
-  database. Nothing is lost (rows are append-only and compaction reads the database), but that
-  peer's clients see the edit only after it unloads the document. Recorded for M5 or M8.
+- **Not read back from the database.** ~~If an instance stores an acknowledged edit and crashes
+  before publishing it, a peer that already holds the document doesn't read it back.~~ Resolved
+  in M4: open documents reconcile with the database (§18.2, G4).
 - **Peer table** bounded by the replay guard (1 024 senders).
 
 ### 16.4 Results (2026-12-16)
@@ -1813,3 +1812,148 @@ repository (all three reproduced). Six findings; all are fixed, each with a regr
   - presence back 1.3 s after Redis returned;
   - a silent instance's users removed after 15.0 s;
   - revocation on two instances: closed in 14 ms, presence gone everywhere in 31 ms.
+
+---
+
+## 18. M4 as implemented: failure recovery, resilience and guarantees (2026-12-16, DRAFT until reviewed)
+
+M4 addresses the four M2 limitations the owner listed, and tests failures with real process
+kills. No migration, no dependency, no wire-format change, no new infrastructure. One option and
+one behaviour change need the owner's approval (§18.5).
+
+### 18.1 Guarantees: what is promised, and only that
+
+Terms: an edit is **acknowledged** when the instance its client is connected to has committed it
+to PostgreSQL and sent the acknowledgement that shows "Saved" (Phase 3 persistence, unchanged).
+**Failures end** when Redis is reachable from every instance, the database and backend are up,
+and no instance is crashing.
+
+| # | Guarantee | Conditions | Evidence |
+|---|---|---|---|
+| G1 | **Durability.** An acknowledged edit is in the database, whatever fails afterwards (instance crash, Redis outage, backend outage) | PostgreSQL keeps committed rows (its own durability) | Unchanged since Phase 3: the acknowledgement is sent only after the commit. Tested with real kills at random points of a burst (5 runs), a kill after storing but before publishing, a 20 s Redis outage with 100 tracked edits |
+| G2 | **No loss of unacknowledged edits a client still holds.** An edit not yet acknowledged stays in the client and is resent on reconnect, to any instance | The client is not closed before reconnecting (a closed tab loses its unacknowledged edits, as on one instance) | Kill after publishing but before storing (the database blocked through a proxy); random kills: every edit typed, acknowledged or not, ends up stored |
+| G3 | **Convergence of open copies.** Once failures end, every instance holding the document reaches the content of the database plus whatever its own clients are still sending | Within the bounds of §18.2; keys match (with mismatched keys, §3.5 applies: convergence after reload or once keys match) | Outage, reconnect, restart and kill tests; anti-entropy (60 s) as the last resort |
+| G4 | **Stored but unpublished edits reach open copies.** If an instance stores an edit that never reaches its peers (it crashed, lost Redis, or unloaded the document while its publishes failed), every instance holding the document reads it from the database: at once when the instance leaves or is treated as silent, otherwise within one anti-entropy period (`COLLAB_FANOUT_ANTI_ENTROPY_MS`, 60 s by default) | The database is reachable from the reader (failed reads are retried with backoff, and health says `catching-up` meanwhile) | Real kill after storing, with Redis cut first: one edit stored before the peer forgot the victim, one after. Both reached the peer, the second 4.9 s after the kill (anti-entropy set to 5 s). A document unloaded while its publishes failed: read back by the peer. No duplicate rows from read-back (row count checked) |
+| G5 | **Health tells what the instance can know.** `/health` reports `ok` only when this instance has nothing known to be missing: no unrepaired failed publish; no catch-up awaiting an answer, or out of retries while other instances hold the document (or while that can't be checked); no update waiting for content; no read of stored state pending after a peer left or went silent; no failing reads. Otherwise `catching-up`, `bus-down` or `key-mismatch` | Health is per instance. An instance can't know about an edit a peer stored and never published until it reads the database: at the latest the next round (G4). An instance whose dirty document was unloaded no longer tracks it; the peers' reconciliation repairs it (G4) | Unit tests per condition; integration: B's health sampled every 50 ms after recovery never says `ok` before the peer has its edit |
+
+**Not guaranteed:**
+- **Edit visibility latency** during failures: peers may see an edit only after recovery
+  (§18.2 gives the measured bounds).
+- **Presence** follows M3 (§17), not these guarantees.
+- **A closed tab's unacknowledged edits** are lost. This is Phase 3 behaviour.
+- **An instance that is cut off from Redis forever** does not converge with its peers. Each side
+  stores what its own clients send, so nothing is lost, and both converge in the database.
+  Clients that move or reload see the merged result.
+
+### 18.2 What M4 changed
+
+| M2 limitation | As built in M4 |
+|---|---|
+| 1. A silent subscription loss could take ≈ 15 s to detect | The watchdog runs on its own clock (every `watchdogMs`/3, at most every second), after the poll phase, so echoes that already arrived are read first. An idle control channel with no echo for half the limit is probed with an extra heartbeat. A missing echo counts after `watchdogMs` (`COLLAB_FANOUT_WATCHDOG_MS`, default 3 s, 1–60 s), or after three heartbeat periods if that is shorter. A round that finds the event loop itself stalled by more than half the limit (GC, a large merge) gives every awaited echo a fresh window instead of reconnecting (`watchdogStalls`). Measured: a silent loss noticed after 4.6 s with the defaults (was ≈ 15–20 s) |
+| 2. A crash between persist and publish left peers stale until they unloaded the document | **Reconciliation with the database.** Each open document keeps a mark in the update log. It reads what was stored after the mark: at load (to set the mark), every anti-entropy round, and at once when a peer leaves or is treated as silent. `DocumentStore.readSince` runs one snapshot-isolated, read-only transaction with a 10 s statement timeout. It returns the rows after the mark, or everything if compaction folded rows past the mark. Identity values can commit out of order, so the mark only moves past rows older than 10 s; newer rows are read again next time, which is a no-op. The state is applied with a new origin that is neither republished nor stored again. Limits: one read per document every 5 s (backoff to 60 s after failures), 4 at once, and a slot is held until the query itself ends. Content that breaks the content rules is applied as on a load, and logged. Deferred updates are rechecked afterwards. **Introductions:** an instance answers a heartbeat from an unknown peer with its own (at most once a second, postponed rather than dropped), so peers know each other within milliseconds. The kill test found this gap |
+| 3. Recovery could report healthy while peers miss updates | New health state `catching-up` (G5). Before, a catch-up that exhausted its retries was dropped silently. Now, if Redis says other instances subscribe to the document (`PUBSUB NUMSUB`), or that check fails, the document stays **unsynced** until a reply comes. Anti-entropy clears it when the instance is alone. A reply during the check wins |
+| 4. Outages must not lose acknowledged edits | Already true (G1). M4 adds the proof: real kills, a 20 s outage with 100 tracked edits, Redis down at startup, a backend outage, a restart while others edit, and key rotation while cut off. G4 closes the remaining visibility gap |
+
+**Metrics:** `readBacks`, `readBackRepairs`, `readBackFailures`, `readBackInvalid`,
+`watchdogProbes`, `watchdogStalls`.
+
+### 18.3 Independent adversarial review (M4) and fixes
+
+The reviewer worked read-only on the first M4 version. One proof of concept, outside the
+repository, reproduced finding 1. That version read stored state only when a peer was forgotten
+for silence, and skipped the goodbye while changes were unpublished. The rework above replaced
+both.
+
+| # | Severity | Finding | Fix |
+|---|---|---|---|
+| R1 | High | `stop()` never saw dirty documents in production: Hocuspocus unloads them first. An unload with failed publishes lost the dirty mark at any time, so a peer holding the document stayed stale while both reported `ok` | Reconciliation every round and on goodbye (G4). The goodbye is always sent. Test: an unload during failed publishes, read back by the peer |
+| R2 | High | Reads happened once per forgotten peer. Edits that peer stored afterwards, or a peer never heard at all, were never read | Reconciliation every round, with a mark. Test: an edit stored after the peer forgot the victim, read back after the kill |
+| R3 | Medium–high | A failed read was never retried, and health went back to `ok` | Retry with backoff; health `catching-up` while reads fail. Test |
+| R4 | Medium | Every open document did a full load per forgotten peer: (N−1)·M full loads per crash, and again on every flap | Incremental reads from the mark (full only after compaction past it). `again` only while a read runs |
+| R5 | Medium | The read timeout did not cancel the query; read-backs could take the whole pool | Slot held until the query ends; statement timeout 10 s in the transaction |
+| R6 | Medium | A 3 s watchdog could mistake an event-loop stall for a loss and start reconnect storms | Stall detection, checking after the poll phase, `COLLAB_FANOUT_WATCHDOG_MS`. Test with a 900 ms synchronous stall |
+| R7 | Low–medium | Persistence stored read-back state again (the comment claimed otherwise) | Own origin, ignored by Persistence. Integration test counts rows |
+| R8 | Low | Read-back content skipped the content rules | Checked: applied as on a load, logged and counted |
+| R9 | Low | NUMSUB failing after retries left health `ok` | Assumed shared, so `catching-up`. Test. Pre-existing gaps kept as limits (§18.4) |
+| R10 | Low | A read-back did not recheck deferred updates; it used `Y.applyUpdate` rather than the test hook | Both fixed; test |
+| R11 | Nit | Probes raise control traffic; a pointless extra read while waiting | Traffic noted (§18.4); `again` only while running |
+| Tests | — | Weak assertions: no baseline for "not republished"; health accepting `bus-down`; a store before the forget; fragile exact counts | Rewritten: baseline count, health sampling, store after the forget, row count. The introduction test runs with a 60 s heartbeat, and its counts are exact for that reason |
+
+The reviewer found these sound: the room's document id in `readStored`; snapshot isolation
+against compaction; timers cleared on close and stop; the bounded queue; the throttled
+introductions; the reply counter; the order of health states; M3 presence on forget.
+
+### 18.4 Residual risks and limits
+
+- **Visibility, not durability.** An edit a peer stored but never published shows on other
+  instances within one anti-entropy period (60 s by default). It shows at once if the peer is
+  seen to leave or go silent.
+- **Database load.** Every open document on every instance runs one small read-only transaction
+  per anti-entropy round, plus the rows stored since its mark (re-read while younger than 10 s).
+  M5 measures this.
+- **Out-of-order commits over 10 s.** An append whose transaction commits more than 10 s after it
+  started could be skipped by reconciliation. Appends are single-row transactions; the database
+  timeout bounds them in practice. The edit stays durable and is loaded on the next load.
+- **What health can't see.**
+  - The first reply from any peer clears a catch-up, even if another, silent peer holds the
+    missing updates (G4 covers stored ones).
+  - A peer quarantined, or refused for clock skew, has its updates dropped; health shows only the
+    rejection counters.
+  - Both predate M4.
+- **Probe traffic.** With the defaults, an idle instance sends a heartbeat about every 2 s rather
+  than every 5 s. These are small control messages, N² deliveries.
+- **Trust in the database.** Read-back trusts stored content as a load does.
+
+
+### 18.5 Decisions for the owner
+
+1. **Reconciliation with the database [Proposed, built].** The read path above is how G4 is
+   met. Open documents now read the update log once per anti-entropy round, which is a new,
+   bounded load on PostgreSQL (§18.4). No migration, no new index: it uses
+   `document_updates_doc_seq_idx`. The alternative was a control message announcing "stored,
+   read back", but it cannot help when the instance that stored the edit is the one cut off.
+2. **`COLLAB_FANOUT_WATCHDOG_MS` [Proposed, built].** A new option, default 3 s. The detection
+   limit was three heartbeat periods (15 s).
+3. **Probe and introduction heartbeats [Proposed, built].** They add control traffic (§18.4).
+
+### 18.6 Results (2026-12-16)
+
+- Collab unit: 387/387 (21 files). The "M4" block in `test/fanout/recovery.test.ts` has 18
+  tests: probes and watchdog stalls; introductions; reads on silence, goodbye, the round and
+  load; deduplication, gap, concurrency and backoff; closed documents; content rules; deferred
+  recheck; each health condition alone; unsynced; NUMSUB failing.
+- Integration: 134/134 (12 files, real Postgres and Redis).
+  - New `test/integration/resilience.test.ts`, 11 tests, with real process kills
+    (`test/support/process.ts`, TerminateProcess on Windows):
+    - Redis down at startup;
+    - a 20 s outage with 100 tracked edits;
+    - silent loss detection;
+    - health never `ok` early;
+    - killed after storing and before publishing (stores before and after the forget);
+    - unload with failed publishes;
+    - killed after publishing and before storing (the database blocked through a proxy);
+    - 5 random-kill runs;
+    - kill and restart while others edit;
+    - backend down;
+    - key rotation while cut off.
+  - `readSince` against real Postgres: settling and compaction (2 tests).
+- Fan-out coverage gate: 100 % (1595/1595 statements, 882/882 branches, 265/265 functions,
+  1350/1350 lines).
+- Mutation checks (M4):
+  - 53 mutations of `fanout.ts`, `store.ts` and `extension.ts`, all killed. Seven survivors of
+    the first run were killed by isolating tests; one equivalent mutant was removed by
+    simplifying the code.
+  - One integration mutant ("no introduction") survives only at default settings, where the
+    1.5 s idle probe also introduces an instance; the unit test kills it.
+- End to end (real backend, collab and web, Edge): `revocation`, `collab`, `sessions`, `access`,
+  `editor`, `templates` specs 32/32.
+- Typecheck, ESLint and Prettier clean.
+- Measured (one local run, Windows laptop, Docker Postgres and Redis; not production figures):
+
+| Measurement | Result |
+|---|---|
+| Silent subscription loss noticed (defaults) | 4.6–4.8 s (was ≈ 15–20 s) |
+| Converged after a 20 s outage, 100 edits on two instances | 1.05–1.09 s after Redis returned |
+| Crashed instance's last stored edit reached a peer (anti-entropy 5 s) | 4.9 s after the kill |
+| Random kills: acknowledged edits stored | 5/5 runs, every acknowledged edit (0–36 per run) and every resent one |
+| Silent peer forgotten (and its presence removed) | 15–20 s (checked once per heartbeat) |

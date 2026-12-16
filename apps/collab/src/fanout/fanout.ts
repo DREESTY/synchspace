@@ -1,3 +1,4 @@
+import { STORED_ORIGIN } from '../origins.js';
 import { createHash } from 'node:crypto';
 import type {
   Document,
@@ -98,6 +99,16 @@ export interface FanoutMetrics {
   awarenessPublished: number;
   awarenessApplied: number;
   awarenessDropped: number;
+  /** Reconciliations with the database (M4): reads, ones that changed the document, failures. */
+  readBacks: number;
+  readBackRepairs: number;
+  readBackFailures: number;
+  /** Read-back content that breaks the content rules (applied anyway, as on a load; logged). */
+  readBackInvalid: number;
+  /** Watchdog rounds skipped because the event loop itself had stalled (M4). */
+  watchdogStalls: number;
+  /** Extra heartbeats sent to probe an idle control channel (M4). */
+  watchdogProbes: number;
   /** Remote states Yjs ignored (older than one seen here): no ownership taken (M3). */
   awarenessStale: number;
   /** Remote presence removed because its owner left, went silent, or the bus was lost (M3). */
@@ -152,6 +163,12 @@ function newMetrics(): FanoutMetrics {
     awarenessApplied: 0,
     awarenessDropped: 0,
     awarenessStale: 0,
+    readBacks: 0,
+    readBackRepairs: 0,
+    readBackFailures: 0,
+    readBackInvalid: 0,
+    watchdogStalls: 0,
+    watchdogProbes: 0,
     presenceRemoved: 0,
     validations: 0,
     validateMsTotal: 0,
@@ -173,8 +190,12 @@ function newMetrics(): FanoutMetrics {
 
 /** What `/health` reports for the fan-out (ids and counts only, never a secret). */
 export interface FanoutHealth {
-  /** `ok`; `bus-down` (Redis lost or a subscription missing); `key-mismatch` (§3.5, degraded). */
-  state: 'ok' | 'bus-down' | 'key-mismatch' | 'stopped';
+  /**
+   * `ok`; `bus-down` (Redis lost or a subscription missing); `key-mismatch` (§3.5, degraded);
+   * `catching-up`: this instance may lack peers' updates, or peers may lack its own, and it is
+   * working on it (M4, §18.3). None of them changes the HTTP status (D6).
+   */
+  state: 'ok' | 'bus-down' | 'key-mismatch' | 'catching-up' | 'stopped';
   peers: number;
 }
 
@@ -208,6 +229,22 @@ export interface FanoutOptions {
   antiEntropyMs?: number;
   /** Heartbeat period (default 5 s); a peer is live for three periods. Tests shorten it. */
   heartbeatMs?: number;
+  /**
+   * How long one of our own messages may take to come back before its subscription counts as
+   * lost (M4; default the smaller of 3 s and three heartbeat periods). An idle control channel is
+   * probed with an extra heartbeat after half of it.
+   */
+  watchdogMs?: number;
+  /**
+   * Reads what was stored for a document after `mark` (merged update, null: nothing; and the next
+   * mark). Open documents reconcile with the database at load, every anti-entropy round, and at
+   * once when a peer leaves or goes silent: it may have stored acknowledged edits it never
+   * published (M4, §18).
+   */
+  readStored?: (
+    documentName: string,
+    mark: string | undefined,
+  ) => Promise<{ update: Uint8Array | null; mark: string }>;
   remoteLimits?: Partial<RemoteLimits>;
   /** Wall clock (Unix ms) for `sentAt` and freshness; monotonic ms for local timing. */
   wall?: () => number;
@@ -259,6 +296,13 @@ const SYNC_REPLIES_PER_SENDER_PER_SECOND = 3;
 const SYNC_RETRIES = 3;
 /** Own messages not echoed back for this many heartbeat periods: the subscription is gone. */
 const WATCHDOG_PERIODS = 3;
+/** The default watchdog limit, unless three heartbeat periods are shorter (M4). */
+const WATCHDOG_MS = 3_000;
+/** Read-backs of stored state running at once, and the least time between two of one document. */
+const READ_BACK_CONCURRENCY = 4;
+const READ_BACK_GAP_MS = 5_000;
+/** Failed reads are retried with backoff up to this gap. */
+const READ_BACK_MAX_GAP_MS = 60_000;
 /** A document answers awareness queries at most this often (one answer serves every peer). */
 const AWARENESS_ANSWER_INTERVAL_MS = 1_000;
 /**
@@ -288,6 +332,22 @@ interface Buffered {
   sender: Buffer;
   payload: DocPayload;
   bytes: number;
+}
+
+interface ReadBack {
+  /** Where the last read stopped (undefined: not read yet). */
+  mark: string | undefined;
+  /** Waiting (gap timer or queue) or running; `again`: one more after the running one. */
+  queued: boolean;
+  running: boolean;
+  again: boolean;
+  /** Asked because a peer left or went silent: health says `catching-up` until it is done. */
+  urgent: boolean;
+  /** Consecutive failures (backoff; health says `catching-up` while any). */
+  failures: number;
+  /** When the last read ended (monotonic ms). */
+  at: number;
+  timer: NodeJS.Timeout | undefined;
 }
 
 interface Room {
@@ -344,6 +404,15 @@ interface Room {
   awarenessAnswerTimer: NodeJS.Timeout | undefined;
   /** Changes applied from peers (any route): tells a repairing catch-up from an empty one. */
   remoteChanges: number;
+  /**
+   * Catch-up retries ran out with peers holding the document and none answered: it may lack
+   * their updates until a reply comes (M4: health says `catching-up`).
+   */
+  unsynced: boolean;
+  /** Catch-up replies received: a reply during the NUMSUB check wins over it. */
+  replies: number;
+  /** Reconciliation with the database (M4, §18.2). */
+  readBack: ReadBack;
 }
 
 export class Fanout implements Extension {
@@ -378,6 +447,15 @@ export class Fanout implements Extension {
   private lastResyncAll = Number.NEGATIVE_INFINITY;
   private resyncTimer: NodeJS.Timeout | undefined;
   private presenceLossTimer: NodeJS.Timeout | undefined;
+  private watchdogTimer: NodeJS.Timeout | undefined;
+  /** When one of our control-channel messages last came back (the probe's clock, M4). */
+  private lastControlEcho = Number.NEGATIVE_INFINITY;
+  /** When a heartbeat last answered a new peer's (M4). */
+  private introducedAt = Number.NEGATIVE_INFINITY;
+  private lastWatchAt = 0;
+  private introductionTimer: NodeJS.Timeout | undefined;
+  private readonly readBackQueue: Room[] = [];
+  private readBacksRunning = 0;
   /**
    * Channel → since when a message we published there has not come back to us (the watchdog,
    * §16.2 E1). The control channel and open documents' channels only.
@@ -423,6 +501,10 @@ export class Fanout implements Extension {
     return this.opts.heartbeatMs ?? 5_000;
   }
 
+  private get watchdogMs(): number {
+    return this.opts.watchdogMs ?? Math.min(WATCHDOG_MS, WATCHDOG_PERIODS * this.heartbeatMs);
+  }
+
   /** Subscribes to the control channel; never throws (a down bus is caught up with later). */
   async start(): Promise<void> {
     this.expiryTimer = setInterval(() => this.guard(() => this.remote.expire()), 1_000);
@@ -434,6 +516,16 @@ export class Fanout implements Extension {
       this.opts.antiEntropyMs ?? 60_000,
     );
     this.antiEntropyTimer.unref();
+    // The watchdog runs on its own, faster clock (M4): a silent loss is noticed within about two
+    // watchdog limits, not three heartbeat periods plus a tick.
+    const every = Math.max(10, Math.min(1_000, Math.floor(this.watchdogMs / 3)));
+    this.lastWatchAt = this.mono();
+    // After the poll phase (setImmediate), so echoes already received are read before judging.
+    this.watchdogTimer = setInterval(
+      () => setImmediate(() => this.guard(() => this.watch(every))),
+      every,
+    );
+    this.watchdogTimer.unref();
     try {
       await this.withTimeout(this.subscribeControl(), SUBSCRIBE_TIMEOUT_MS);
       this.heartbeat();
@@ -456,7 +548,10 @@ export class Fanout implements Extension {
     clearInterval(this.antiEntropyTimer);
     clearTimeout(this.resyncTimer);
     clearTimeout(this.presenceLossTimer);
+    clearInterval(this.watchdogTimer);
+    clearTimeout(this.introductionTimer);
     for (const room of [...this.rooms.values()]) this.closeRoom(room);
+    // Peers read this instance's stored state back on the goodbye, as on a silence (M4).
     await this.publish(CONTROL_CHANNEL, MessageType.INSTANCE_LEAVING, '', Buffer.alloc(0));
     await this.opts.bus.close();
   }
@@ -525,6 +620,18 @@ export class Fanout implements Extension {
       awarenessAnsweredAt: Number.NEGATIVE_INFINITY,
       awarenessAnswerTimer: undefined,
       remoteChanges: 0,
+      unsynced: false,
+      replies: 0,
+      readBack: {
+        mark: undefined,
+        queued: false,
+        running: false,
+        again: false,
+        urgent: false,
+        failures: 0,
+        at: Number.NEGATIVE_INFINITY,
+        timer: undefined,
+      },
     };
     this.rooms.set(documentName, room);
     // Hocuspocus destroys every document it lets go of: on unload (before afterUnloadDocument)
@@ -563,6 +670,8 @@ export class Fanout implements Extension {
       if (this.remote.isQuarantined(b.sender.toString('hex'))) continue;
       this.guard(() => this.dispatch(room, b.sender, b.payload));
     }
+    // Sets the mark for reconciling with the database (M4): what was stored is in the load.
+    this.scheduleReadBack(room, false);
     if (!room.subscribed) return;
     let peers = 0;
     try {
@@ -590,7 +699,8 @@ export class Fanout implements Extension {
   async onChange({ documentName, transactionOrigin, update }: onChangePayload): Promise<void> {
     // Hocuspocus neither awaits nor catches this hook: it must never throw.
     this.guard(() => {
-      if (transactionOrigin === FANOUT_REMOTE) return; // never republish remote content
+      // Never republish remote content, nor state read back (every instance reads it itself).
+      if (transactionOrigin === FANOUT_REMOTE || transactionOrigin === STORED_ORIGIN) return;
       const room = this.rooms.get(documentName);
       if (!room || room.state !== 'open') return;
       room.outgoing.push(update);
@@ -746,7 +856,12 @@ export class Fanout implements Extension {
   private onLeaving(sender: Buffer): void {
     const hex = sender.toString('hex');
     this.peers.delete(hex);
-    for (const room of this.rooms.values()) this.removeRemoteClients(room, hex);
+    for (const room of this.rooms.values()) {
+      this.removeRemoteClients(room, hex);
+      // Its last changes may have failed to publish (or the unload of a document whose publishes
+      // failed dropped them): what it stored, it stored (M4).
+      this.scheduleReadBack(room, true);
+    }
     this.updateKeyState();
   }
 
@@ -877,6 +992,8 @@ export class Fanout implements Extension {
     if (room.remoteChanges > changes) this.metrics.syncRepairs++;
     for (const resolve of room.syncWaiters.splice(0)) resolve();
     room.catchUp = undefined;
+    room.unsynced = false;
+    room.replies++;
     // Second half of the delta: what the responder lacks, addressed to it alone, no further reply.
     if (reply.stateVector.length === 0) return;
     const key = replyKey(sender, reply.stateVector, room.version);
@@ -1398,6 +1515,7 @@ export class Fanout implements Extension {
         // Unanswered (throttled, or the answer was lost): ask again, a few times (§16.2 E3).
         if (room.catchUp.tries >= SYNC_RETRIES) {
           room.catchUp = undefined;
+          void this.markUnsyncedIfShared(room);
           continue;
         }
         room.catchUp = { since: now, tries: room.catchUp.tries + 1 };
@@ -1417,7 +1535,7 @@ export class Fanout implements Extension {
    */
   private watchdog(): boolean {
     const now = this.mono();
-    const limit = WATCHDOG_PERIODS * this.heartbeatMs;
+    const limit = this.watchdogMs;
     const late = (since: number | undefined) => since !== undefined && now - since > limit;
     if (late(this.echoWaits.get(CONTROL_CHANNEL)) || late(this.failingSince)) {
       this.metrics.watchdogResets++;
@@ -1451,6 +1569,30 @@ export class Fanout implements Extension {
     return this.degraded;
   }
 
+  /**
+   * The watchdog's own clock (M4). Probes an idle control channel (no echo for half the limit and
+   * none awaited) with an extra heartbeat, so a silent loss shows even between heartbeats; then
+   * runs the watchdog.
+   */
+  private watch(every: number): void {
+    const now = this.mono();
+    const late = now - this.lastWatchAt - every;
+    this.lastWatchAt = now;
+    if (this.stopped || this.degraded || !this.opts.bus.up) return;
+    if (late > this.watchdogMs / 2) {
+      // The event loop itself stalled (GC, a large merge): echoes may be waiting unread. Not a
+      // lost subscription: give every awaited echo a fresh window (review M4-6).
+      this.metrics.watchdogStalls++;
+      for (const channel of this.echoWaits.keys()) this.echoWaits.set(channel, now);
+      return;
+    }
+    if (!this.echoWaits.has(CONTROL_CHANNEL) && now - this.lastControlEcho > this.watchdogMs / 2) {
+      this.metrics.watchdogProbes++;
+      this.heartbeat();
+    }
+    this.watchdog();
+  }
+
   /** Starts waiting for an echo on the channel, unless already waiting. */
   private armEcho(channel: string, room: string): void {
     if (channel !== CONTROL_CHANNEL && !this.rooms.get(room)?.subscribed) return;
@@ -1460,6 +1602,7 @@ export class Fanout implements Extension {
   /** One of our own messages came back: that subscription works. */
   private noteEcho(channel: string): void {
     this.echoWaits.delete(channel);
+    if (channel === CONTROL_CHANNEL) this.lastControlEcho = this.mono();
   }
 
   /** Every document's channel is subscribed (the control channel: in the barrier just passed). */
@@ -1468,6 +1611,28 @@ export class Fanout implements Extension {
       if (!this.subscribedChannels.has(room.channel)) return false;
     }
     return true;
+  }
+
+  /**
+   * A new peer learns of us at once rather than at our next heartbeat (up to a period later): it
+   * must know us to read our stored edits back if we crash (M4). At most once a second; one
+   * inside that second is postponed to its end, not dropped. Ends when all know each other.
+   */
+  private introduce(): void {
+    const wait = this.introducedAt + 1_000 - this.mono();
+    if (wait <= 0) {
+      this.introducedAt = this.mono();
+      this.heartbeat();
+      return;
+    }
+    this.introductionTimer ??= setTimeout(
+      () =>
+        this.guard(() => {
+          this.introductionTimer = undefined;
+          this.introduce();
+        }),
+      wait,
+    ).unref();
   }
 
   private heartbeat(): void {
@@ -1482,6 +1647,11 @@ export class Fanout implements Extension {
     for (const room of this.rooms.values()) {
       if (room.state !== 'open') continue; // (subscribed: not degraded, so every room is)
       if (this.requestSync(room, false)) this.metrics.antiEntropyRounds++;
+      // And with the database: what a peer stored and never published (crash, lost Redis, an
+      // unload with failed publishes) reaches this copy within a round (M4, §18).
+      this.scheduleReadBack(room, false);
+      // Nobody else holds it any more: nothing to lack (a reply clears it otherwise).
+      if (room.unsynced) void this.markUnsyncedIfShared(room);
     }
   }
 
@@ -1494,6 +1664,7 @@ export class Fanout implements Extension {
     const known = this.peers.delete(hex); // re-inserted last: ordered by when we heard it
     this.peers.set(hex, { seen: this.mono(), acceptsOurKey });
     if (!known) {
+      this.introduce();
       // A peer we had given up on (stalled, not restarted: a restart has a new id) is back: ask
       // where its users were removed here, rather than wait for their renewals (review M3-F5).
       // (A document still loading has no presumptions yet.)
@@ -1579,7 +1750,12 @@ export class Fanout implements Extension {
       this.peers.delete(hex);
       // Crashed, or cut off from Redis: its users' presence goes now rather than at the 30 s
       // awareness timeout, and shows again with its next state if it was only cut off (M3).
-      for (const room of this.rooms.values()) this.removeRemoteClients(room, hex, true);
+      for (const room of this.rooms.values()) {
+        this.removeRemoteClients(room, hex, true);
+        // It may have stored acknowledged edits it never published (Redis lost, then a crash):
+        // only the database has them now (M4, §18).
+        this.scheduleReadBack(room, true);
+      }
     }
     for (const [hex, p] of this.unknownKeyPeers) {
       if (now - p.seen > ttl) this.unknownKeyPeers.delete(hex);
@@ -1598,6 +1774,23 @@ export class Fanout implements Extension {
     return n;
   }
 
+  /**
+   * Whether this instance may lack peers' updates, or they its own, and is still repairing it
+   * (M4, §18.3): a failed publish not yet repaired, publishes failing, a catch-up awaiting its
+   * answer or out of retries, updates waiting for content they refer to, a read of stored state
+   * asked because a peer left or went silent, or reads failing. Reads only.
+   */
+  private catchingUp(): boolean {
+    if (this.failingSince !== undefined) return true;
+    for (const room of this.rooms.values()) {
+      if (room.state !== 'open') continue;
+      if (room.dirty || room.catchUp || room.unsynced) return true;
+      if (room.readBack.urgent || room.readBack.failures > 0) return true;
+      if (this.remote.pending(room.name) > 0) return true;
+    }
+    return false;
+  }
+
   /** For `/health`: degraded states are reported, never a failure (D6). */
   health(): FanoutHealth {
     // (The key state is the tick's, at most one heartbeat period old: reading changes nothing.)
@@ -1607,7 +1800,9 @@ export class Fanout implements Extension {
         ? 'bus-down'
         : this.keyMismatch
           ? 'key-mismatch'
-          : 'ok';
+          : this.catchingUp()
+            ? 'catching-up'
+            : 'ok';
     return { state, peers: this.livePeers() };
   }
 
@@ -1656,6 +1851,132 @@ export class Fanout implements Extension {
     room.storeTimer.unref();
   }
 
+  // ---- reading stored state back (M4) ---------------------------------------------------------
+
+  /**
+   * After a catch-up ran out of retries: if peers hold the document (NUMSUB), it may lack their
+   * updates until a reply comes; alone, there is nothing to lack. Anti-entropy re-checks a
+   * document already unsynced, so it only ever clears it. A reply meanwhile settles it.
+   */
+  private async markUnsyncedIfShared(room: Room): Promise<void> {
+    const replies = room.replies;
+    let others = 1; // unknown: assume peers (a false "ok" is worse than a false alarm)
+    try {
+      others = (await this.withTimeout(this.opts.bus.subscribers(room.channel), 1_000)) - 1;
+    } catch {
+      // (kept as assumed)
+    }
+    if (this.rooms.get(room.name) !== room || room.replies !== replies) return;
+    room.unsynced = others > 0;
+  }
+
+  /**
+   * Queues a reconciliation of the document with the database (deduplicated; at most one every
+   * {@link READ_BACK_GAP_MS} per document, longer after failures; {@link READ_BACK_CONCURRENCY}
+   * at once). `urgent`: a peer left or went silent; health tells until it is done.
+   */
+  private scheduleReadBack(room: Room, urgent: boolean): void {
+    if (!this.opts.readStored || this.rooms.get(room.name) !== room) return;
+    const rb = room.readBack;
+    if (urgent) rb.urgent = true;
+    if (rb.queued) {
+      // A read already running may have started before the peer's last store: one more after
+      // it. One still waiting will see it.
+      if (rb.running) rb.again = true;
+      return;
+    }
+    rb.queued = true;
+    const gap = Math.min(READ_BACK_MAX_GAP_MS, READ_BACK_GAP_MS * 2 ** rb.failures);
+    const wait = rb.at + gap - this.mono();
+    if (wait > 0) {
+      rb.timer = setTimeout(() => {
+        rb.timer = undefined; // (closeRoom clears a pending timer)
+        this.enqueueReadBack(room);
+      }, wait).unref();
+      return;
+    }
+    this.enqueueReadBack(room);
+  }
+
+  private enqueueReadBack(room: Room): void {
+    this.readBackQueue.push(room);
+    this.pumpReadBacks();
+  }
+
+  private pumpReadBacks(): void {
+    while (this.readBacksRunning < READ_BACK_CONCURRENCY && this.readBackQueue.length > 0) {
+      const room = this.readBackQueue.shift()!;
+      const rb = room.readBack;
+      this.readBacksRunning++;
+      rb.running = true;
+      // The slot is held until the read itself settles (the store bounds it with a statement
+      // timeout): a slow database never gets more than READ_BACK_CONCURRENCY of them.
+      void this.readBack(room).finally(() => {
+        this.readBacksRunning--;
+        rb.running = false;
+        rb.queued = false;
+        rb.at = this.mono();
+        if ((rb.again || rb.failures > 0) && this.rooms.get(room.name) === room) {
+          rb.again = false;
+          this.scheduleReadBack(room, false); // a failure is retried, with backoff
+        }
+        this.pumpReadBacks();
+      });
+    }
+  }
+
+  /**
+   * Reads what was stored since the last read and applies what this copy lacks. The database is
+   * trusted as on a load (applied even if it breaks the content rules, logged; Persistence keeps
+   * stored content as is too). Applied with {@link STORED_ORIGIN}: neither republished (every
+   * peer reads back itself) nor stored again. Connected clients get it as any update.
+   */
+  private async readBack(room: Room): Promise<void> {
+    if (this.stopped || this.rooms.get(room.name) !== room) return;
+    const rb = room.readBack;
+    this.metrics.readBacks++;
+    let read: { update: Uint8Array | null; mark: string };
+    try {
+      read = await this.opts.readStored!(room.name, rb.mark);
+    } catch (e) {
+      rb.failures++;
+      this.metrics.readBackFailures++;
+      this.opts.logger.warn(
+        { room: room.name, err: (e as Error).message, failures: rb.failures },
+        'fan-out: reading stored state back failed; retrying',
+      );
+      return;
+    }
+    if (this.stopped || this.rooms.get(room.name) !== room) return;
+    rb.failures = 0;
+    rb.urgent = false;
+    rb.mark = read.mark;
+    if (read.update === null) return;
+    const diff = Y.diffUpdate(read.update, Y.encodeStateVector(room.document));
+    const verdict = this.opts.validate(room.document, diff);
+    if (!verdict.ok) {
+      this.metrics.readBackInvalid++;
+      this.logOnce(`read-back-invalid:${room.name}`, () =>
+        this.opts.logger.error(
+          { room: room.name, reason: verdict.reason },
+          'fan-out: stored content read back breaks the content rules (applied as on a load)',
+        ),
+      );
+    }
+    const version = room.version;
+    this.guard(() =>
+      (this.opts.applyUpdate ?? Y.applyUpdate)(room.document, read.update!, STORED_ORIGIN),
+    );
+    if (room.version !== version) {
+      this.metrics.readBackRepairs++;
+      this.opts.logger.info(
+        { room: room.name },
+        'fan-out: stored edits read back from the database',
+      );
+      this.scheduleRecheck(room); // it may hold what deferred updates wait for
+    }
+  }
+
   // ---- rooms and subscriptions ----------------------------------------------------------------
 
   private closeRoom(room: Room): void {
@@ -1665,6 +1986,8 @@ export class Fanout implements Extension {
     room.storeTimer = undefined;
     clearTimeout(room.awarenessAnswerTimer);
     room.awarenessAnswerTimer = undefined;
+    clearTimeout(room.readBack.timer);
+    room.readBack.timer = undefined;
     for (const resolve of room.syncWaiters.splice(0)) resolve();
     this.remote.forget(room.name);
     this.echoWaits.delete(room.channel);
