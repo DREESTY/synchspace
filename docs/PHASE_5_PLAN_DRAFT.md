@@ -430,6 +430,10 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 - **Risks:** write amplification; Hocuspocus internals (pinned 4.10.0).
 
 ### M3 — Presence and authorization across instances
+
+> **Implemented 2026-12-16** (branch `phase-5-m2ab-fanout-core`, not pushed): specification §17.
+> The outline below is the original plan.
+
 - **Objective:** presence and revocation behave as on one instance.
 - **Collab:**
   - cross-instance presence ownership (§3.5);

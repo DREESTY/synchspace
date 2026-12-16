@@ -1044,6 +1044,27 @@ findings draft.
 
   Details: spec §16.
 
+### M3 — presence and authorization across instances (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+- **What it does:** presence converges across instances and is cleaned up when users leave, move, are revoked, or their instance goes silent; revocation is tested across instances (spec §17). No migration, no dependency, no wire-format change, no backend or frontend change.
+- **Built:**
+  - a document opened while peers hold it asks who is there (shown 78 ms after joining);
+  - throttled presence answers are postponed, not dropped;
+  - a silent peer's users are removed after 15 s; on a bus loss lasting more than one heartbeat period, peers' presence is removed and comes back after the resubscribe;
+  - presumed removals remember a floor clock, so the owner's state shows at once and a delayed older state can't bring a departed user back;
+  - a stale state takes no ownership; clock jumps over 1 000 000 are refused;
+  - a moved browser shows at once on the instance it left (re-share on removal);
+  - removals of local presence are published again for 30 s after a failed publish, reconnect or query;
+  - fixed an M2c bug: when a connection closed, its id stayed "published here", so later states for it from a peer were dropped.
+- **Revocation across instances (tested):** a user revoked on two instances is closed on both, and their presence disappears everywhere; writes sent after the revocation while the backend decides land nowhere; a user revoked while one instance is cut off is never shown again there and can't come back through it. Measured window: closed within 14 ms, presence gone everywhere within 31 ms.
+- **Independent review:** 6 findings (2 medium, 1 low–medium, 1 low, 2 nits), all fixed with tests (spec §17.2): a key holder could crash an instance through a missing meta clock; a key holder could hide a user with a clock jump; a delayed old state could bring back a departed user; cursors flickered on every bus blip; a returning peer was never asked; a redundant postponed answer.
+- **Results, 2026-12-16:**
+  - collab unit 371/371 (21 files) and integration 121/121 (11 files);
+  - fan-out coverage gate 100 %;
+  - M3 mutations 34/35 killed (the survivor is equivalent, §17.4);
+  - typecheck, ESLint and Prettier clean.
+
+  Details: spec §17.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)

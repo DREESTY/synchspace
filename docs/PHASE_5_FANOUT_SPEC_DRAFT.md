@@ -1,6 +1,6 @@
 # Phase 5 — Signed Redis Fan-out: Architecture & Security Specification
 
-> **DRAFT, revision 2 (2026-12-15), for owner review.** Sections 13–16 record what has been
+> **DRAFT, revision 2 (2026-12-15), for owner review.** Sections 13–17 record what has been
 > built on branch `phase-5-m2ab-fanout-core` since then. No migration or dependency was added.
 >
 > **Owner review of revision 1 (2026-12-15):**
@@ -1715,3 +1715,101 @@ secret appears in logs, `/health` or `/metrics`. `stop()` clears every timer.
   - Redis cut on one instance: converged 200–233 ms after Redis came back (several runs).
   - M2c baseline unchanged: 0.94–1.00 rows per edit; remote validation ≈ 0.05–0.1 ms on average.
   - 20 writers × 25 edits converge in 233–341 ms.
+
+---
+
+## 17. M3 as implemented (2026-12-16, branch `phase-5-m2ab-fanout-core`, DRAFT until reviewed)
+
+M3 completes presence across instances (§4.4) and tests authorization and revocation across them
+(plan §3.7). No migration, no dependency, no wire-format change, no backend or frontend change.
+
+### 17.1 Behaviour, as built
+
+| Area | As built |
+|---|---|
+| Who is there | A document that loads while peers hold it publishes `AWARENESS_QUERY` with its catch-up request. Before, it saw existing users only at their browsers' next renewal (up to 15 s). Measured: 78 ms after joining |
+| Answers | A document answers presence queries at most once a second. A query inside that second now gets the answer when the second ends (one timer per document); before, it was dropped, and a third instance opening the document within the second saw nobody |
+| Peer gone silent | When a peer is forgotten (3 heartbeat periods, 15 s), the presence it held is removed from every open document. Before, its users stayed until the y-protocols awareness timeout (30 s). Measured: removed 15.0 s after the peer stopped |
+| Own bus lost | If the bus is still down one heartbeat period (5 s) after a loss, every peer's presence is removed, because its removals can no longer arrive. A blip shorter than that removes nothing, so cursors don't flicker. After the resubscribe, the presence query brings the live states back (≈ 1.3 s after Redis returned in the test). A single document channel caught by the watchdog loses its peers' presence at once |
+| Presumed removals | An id removed without its owner saying so (bus lost, peer silent, or a local connection closing) is remembered with its owner and a *floor*: the lowest clock the owner can still send. For a peer, that is the last clock seen; for a local close, the browser's last clock (Hocuspocus's removal took that clock + 1). A state at or above the floor shows at once: its meta clock is rebased just below it, never deleted. A state below the floor (a delayed or replayed older state) is refused. A removal from anyone ends the presumption. At most 1 024 presumptions per document |
+| Returning peer | A peer forgotten for silence whose heartbeat comes back (stalled, not restarted: a restart has a new sender id) is asked, in the documents where its users were removed here |
+| Stale states | A remote state that Yjs ignores (its clock is older than one seen here) gives no ownership. Before, the id stayed claimed with nothing shown, which hid that user if their browser later appeared through another instance |
+| Clock jumps | A remote clock more than 1 000 000 past the clock seen here (or past the floor) is refused, for states and removals alike. An honest browser adds one per change |
+| Moved browser | When a browser moves to another instance (same Yjs client id), the instance it left publishes the removal of its old connection's state. The new instance answers that removal by re-sharing its own state (throttled), so the old instance shows the user again at once |
+| Missed removals | Removals of local presence are remembered for 30 s (the awareness timeout) and published again with every presence answer: after a failed publish, a reconnect, a query. A peer that missed one (Redis dropped it, or it was cut off) would otherwise show a departed or revoked user until the timeout. At most 1 024 per document |
+| Local removals | Decided by the state being gone, not by ownership. Hocuspocus removes a closing connection's states *before* Presence forgets that it owned them. Before, the id therefore stayed "published here" forever, and every later state for it from a peer was dropped (an M2c bug that M3's tests exposed) |
+| Metrics | `awarenessStale`, `presenceRemoved` |
+
+**Authorization and revocation across instances (plan §3.7, tested):**
+- A user revoked while connected to two instances is closed on both. Their presence disappears
+  everywhere.
+- Writes sent after the revocation, through either instance while the backend is still
+  deciding, never land on any instance. This reuses the Phase 4 message gate per connection.
+- A user revoked while one instance is cut off from Redis is never shown again there, and can't
+  come back through it (denied by the backend on connect).
+- A reader keeps presence (as on one instance); losing access removes it everywhere.
+- **Residual window, measured:** revoked user closed on both instances within 14 ms of the
+  revocation message; presence gone on every instance within 31 ms. An instance trusts its peers'
+  enforcement for what they relay (§4.4, §5.4): a remote state for a revoked user can reach an
+  instance only in the milliseconds before the peer that owns it processes the revocation.
+
+### 17.2 Independent adversarial review (M3) and fixes
+
+The reviewer worked read-only on the uncommitted change and wrote proofs of concept outside the
+repository (all three reproduced). Six findings; all are fixed, each with a regression test in
+`test/fanout/presence.test.ts` ("review findings") and mutations.
+
+| # | Severity | Finding | Fix |
+|---|---|---|---|
+| F1 | Medium | A key holder could crash an instance. The first version deleted a presumed id's meta clock before applying its state; a state with clock 0 is then ignored, the meta stays missing, and Hocuspocus's awareness flush (outside the fan-out's guard) threw on encoding that id | The meta is rebased below the accepted state, never deleted. A state below the floor (clock 0 included) is refused |
+| F2 | Medium | After a presumption cleared an id's owner, a key holder could claim it with clock 2⁵⁰ and remove it, hiding that user on the instance until a reload | Clock jumps over 1 000 000 refused (states and removals, presumed or not) |
+| F3 | Low–medium | Without the key: a delayed older state could bring back a user who had just left or been revoked, for up to 30 s, because a presumption accepted any clock and lasted until a state came | The floor (above), and a removal ends a presumption |
+| F4 | Low | Every bus blip made every remote cursor disappear and reappear | Removal only if the bus is still down after one heartbeat period |
+| F5 | Nit | A peer that came back after a stall was never asked; its users reappeared only at their renewals | Asked when its heartbeat returns, where its users were removed |
+| F6 | Nit | A postponed answer was sent even right after an immediate one | Answering clears the postponed one |
+
+**Checked and found sound by the reviewer:**
+- Without the key, replays are stopped by the per-sender sequence and the 30 s window. An
+  attacker can't force re-shares; at most it can drop or delay messages.
+- Re-shares are throttled; a re-share loop between two instances ends by itself.
+- Every table and timer is bounded and cleared on close and `stop()`.
+- Ids owned by local connections can't be taken over.
+- Ghosts without the key are capped at 30 s by the awareness timeout, which still runs on the
+  server.
+- Queries arriving during a load are covered by the loading instance's own query.
+
+### 17.3 Residual risks and limits
+
+- **Trust in peers (unchanged, §4.4).** A key holder can show any user as present, within the
+  per-sender caps. It can also hide a user with a state at the floor followed by a removal, until
+  their browser's next renewal (≤ 15 s), not permanently (F2).
+- **Detection times.** A crashed or silent peer's users disappear after 15 s. During a bus
+  outage, peers' cursors freeze for up to one heartbeat period before they are removed.
+- **Moved browser during an outage.** If a browser moves while the instance it left is cut off
+  from Redis, the users there see it again only after that instance's resubscribe.
+- **Presence, not content.** None of this affects document content or its guarantees (§15, §16).
+
+### 17.4 Results (2026-12-16)
+
+- Collab unit tests: 371/371 (21 files). The new `test/fanout/presence.test.ts` has 20 tests:
+  who is there; cleanup on bus loss, silence and a silent channel; missed removals; a moved
+  browser; stale, duplicated, delayed, reordered and spoofed states; bounds; review findings.
+- Integration: 121/121 (11 files, real Postgres and Redis). The new
+  `test/integration/presence-fanout.test.ts` has 10 tests: a newly opened document; three
+  instances with users joining and leaving; a moved browser; Redis cut; a silent instance;
+  revocation on two instances (window measured); writes after a revocation while the backend
+  decides; revocation while one instance is cut off; a reader; key-holder spoofs over real Redis.
+- Fan-out coverage gate: 100 % (1456/1456 statements, 805/805 branches, 247/247 functions,
+  1228/1228 lines).
+- Mutation checks (M3): 35 mutations, 34 killed. The survivor ("meta deleted instead of
+  rebased", F1) is equivalent: y-protocols never applies a clock-0 state for an unknown id, and
+  honest clocks start at 1, so every floor is at least 1. Above the floor, deleting the meta and
+  rebasing it lead to the same state. The rebase stays as the form that can't leave a missing
+  meta. Seven survivors of the first runs were killed by tightened tests (one exposed the M2c
+  bug in the "Local removals" row above).
+- Typecheck, ESLint and Prettier clean.
+- Measured (one local run, Windows laptop, Docker Postgres and Redis):
+  - existing presence shown on a newly opened document 78 ms after joining;
+  - presence back 1.3 s after Redis returned;
+  - a silent instance's users removed after 15.0 s;
+  - revocation on two instances: closed in 14 ms, presence gone everywhere in 31 ms.
