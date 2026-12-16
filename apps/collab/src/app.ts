@@ -146,6 +146,7 @@ export function createCollabApp(config: Config, deps: CollabDeps = {}): CollabAp
       initialSyncMs: fanoutConfig.initialSyncMs,
       remoteStoreDelayMs: fanoutConfig.remoteStoreDelayMs,
       instanceName: fanoutConfig.instanceName,
+      antiEntropyMs: fanoutConfig.antiEntropyMs,
       ...(deps.fanoutRemoteLimits ? { remoteLimits: deps.fanoutRemoteLimits } : {}),
     });
     logger.info(
@@ -176,6 +177,7 @@ export function createCollabApp(config: Config, deps: CollabDeps = {}): CollabAp
       heldPartsDiscarded: held.discarded,
       ...(fanout ? { fanout: fanout.snapshot() } : {}),
     }),
+    extraHealth: fanout ? () => ({ fanout: fanout.health() }) : undefined,
     probes: {
       postgres: async () => {
         await pool.query('select 1');

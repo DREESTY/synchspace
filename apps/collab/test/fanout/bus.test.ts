@@ -93,6 +93,43 @@ describe('RedisBus', () => {
     expect(await a.subscribers(ch)).toBe(0);
   }, 40_000);
 
+  it('reconnect(): both connections renewed (lost, then ready), usable again; a no-op once closed', async () => {
+    const b = bus();
+    let lost = 0;
+    let ready = 0;
+    b.onLost(() => lost++);
+    b.onReady(() => ready++);
+    const ch = channel();
+    await b.subscribe(ch);
+    await until(() => b.up, 'up');
+    const readyBefore = ready;
+    b.reconnect();
+    await until(() => lost === 1, 'lost reported');
+    await until(() => ready > readyBefore && b.up, 'ready again');
+    const got: Buffer[] = [];
+    b.onMessage((_c, m) => got.push(m));
+    await b.subscribe(ch);
+    await b.publish(ch, Buffer.of(7)); // the publisher is usable too
+    await until(() => got.length === 1, 'delivered after reconnecting');
+    await b.close();
+    b.reconnect();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(lost).toBe(1);
+    expect(b.up).toBe(false);
+  });
+
+  it('a blackholed connection: publishes fail within the 2 s command timeout', async () => {
+    const p = await proxy();
+    const b = bus(p.url);
+    const ch = channel();
+    await b.subscribe(ch);
+    await until(() => b.up, 'up');
+    p.blackhole();
+    const started = Date.now();
+    await expect(b.publish(ch, Buffer.of(1))).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+
   it('connection errors go to the handler, or nowhere (never thrown)', async () => {
     const errors: Error[] = [];
     const withHandler = bus('redis://127.0.0.1:1', errors); // nothing listens on port 1

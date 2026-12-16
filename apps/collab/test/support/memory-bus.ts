@@ -60,6 +60,7 @@ export class MemoryBus implements FanoutBus {
   private ready: (() => void)[] = [];
   isUp = true;
   published = 0;
+  reconnects = 0;
   /** Messages this endpoint published, by channel (tests inspect them). */
   readonly sent: { channel: string; message: Buffer }[] = [];
 
@@ -114,6 +115,18 @@ export class MemoryBus implements FanoutBus {
     this.isUp = false;
     this.channels.clear();
     for (const h of this.lost) h();
+  }
+
+  reconnect(): void {
+    this.reconnects++;
+    this.down();
+    setTimeout(() => this.restore(), 0);
+  }
+
+  /** Subscriptions vanish while the connection looks fine (no lost event): a silent loss. */
+  dropSilently(channel?: string): void {
+    if (channel === undefined) this.channels.clear();
+    else this.channels.delete(channel);
   }
 
   /** The connection is back, with no subscriptions. */

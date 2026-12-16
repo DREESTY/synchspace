@@ -1,6 +1,6 @@
 # Phase 5 — Signed Redis Fan-out: Architecture & Security Specification
 
-> **DRAFT, revision 2 (2026-12-15), for owner review.** Sections 13–15 record what has been
+> **DRAFT, revision 2 (2026-12-15), for owner review.** Sections 13–16 record what has been
 > built on branch `phase-5-m2ab-fanout-core` since then. No migration or dependency was added.
 >
 > **Owner review of revision 1 (2026-12-15):**
@@ -996,7 +996,7 @@ Load figures and the D4 production value → M5.
 | M2b | D1 ✔, D5 ✔, D7 ✔ | Ready once the owner approves the revised plan |
 | M2r | D8 (owner: required) ✔; **D8a–D8d open** | Not ready: needs D8a–D8d |
 | M2c | D2 ✔ (conditions in §4.3), D4 ✔ (provisional), **D10 open** | Waits (owner: not yet) |
-| M2d | D6 ✔ | Waits (owner: not yet) |
+| M2d | D6 ✔ | Implemented 2026-12-16 (§16), awaiting review |
 
 No schema change and no new dependency is required by any part. Ed25519 is built into JDK 21 and
 Node 22.
@@ -1551,7 +1551,7 @@ asserts R4's rule: someone else's claim is refused, and the same user's claim su
 
 Observations recorded, not changed: remote updates have no size limit (deterministic by design,
 counted toward Persistence's size); replay-guard sender slots can be filled by a key holder
-(≤ 1 024, oldest evicted); `RedisBus` has no command timeout (M2d, with reconnects).
+(≤ 1 024, oldest evicted); `RedisBus` has no command timeout (M2d, with reconnects; added, §16).
 
 ### 15.3 Held parts: a change to an approved rule (needs owner approval)
 
@@ -1615,3 +1615,103 @@ would need hooks into Hocuspocus internals for sync step 2 and snapshots).
 key-mismatch detection, `/health` reporting, rotation tests. Until then a lost subscription
 or a lost message is healed only by the next sync of that document (a later load, a deferral
 drop or an oversize change).
+
+## 16. M2d as implemented (2026-12-16, branch `phase-5-m2ab-fanout-core`, DRAFT until reviewed)
+
+M2d adds recovery, consistency checks, heartbeats, key-mismatch detection and health reporting
+to the fan-out of §15. No migration, no dependency, no change to the wire format: `HEARTBEAT` and
+`INSTANCE_LEAVING` were already defined in M2b (§5).
+
+### 16.1 Behaviour, as built
+
+| Area | As built | Spec |
+|---|---|---|
+| Redis loss | The subscriber connection's `close` marks the bus lost: every subscription is forgotten and the instance is *degraded* (`/health` `fanout.state = "bus-down"`). Editing and storing go on. Publishes fail and are counted, and their documents are marked for catch-up | §6.5, §8.3 |
+| Reconnect | On `ready` after a loss, the control channel and every open document are re-subscribed as one barrier (each ack awaited, 2 s timeout). The barrier is retried with backoff (100 ms × 2ⁿ, at most 5 s) until it succeeds or the bus is lost again. An ack from a connection that dropped since is not trusted. The instance leaves the degraded state only if every document's channel is in fact subscribed. Then every open document asks its peers for what it lacks (two-way delta), queries their presence and re-publishes its own | §6.5 |
+| Retries | A recovery catch-up that gets no answer within 2 s is sent again, at most 3 times. This covers a first sync that timed out, a resync after a reconnect, and a failed publish. A publish that fails while the bus is up marks its document; the next heartbeat tick sends a catch-up and re-shares presence. A subscribe that failed without a loss (at start, or on a load) is retried by the same tick | §6.5 |
+| Watchdog | Redis sends every message back to its publisher's own subscription. The instance treats the bus as lost and reconnects both connections in either case: (1) its heartbeat doesn't come back on the control channel within 3 heartbeat periods (15 s), or every publish fails for as long while the connections look up (a blackhole: commands time out after 2 s and nothing closes). If a message published on one document's channel doesn't come back within 3 periods, only that channel is re-subscribed. The wait is armed before publishing (the echo can arrive before the publish resolves); waits armed while degraded are cleared when the resubscribe completes. Both connections also use TCP keepalive (10 s) | new (review E1) |
+| Anti-entropy | Every 60 s (`COLLAB_FANOUT_ANTI_ENTROPY_MS`), each open document sends its state vector, and peers answer the difference both ways. Not while degraded. The second half of a delta is not sent when the responder lacks nothing (no struct, and its delete set already covers ours) | §6.5 |
+| Catch-up throttle | The 1/s per-peer reply limit (§15) is keyed by (peer, its state vector, our document version), so only an answer identical to the last one is suppressed. Within the document's budget of 8 replies a second, one sender id gets at most 3 | change to §15 |
+| Heartbeats | Sent every 5 s (`heartbeatMs`) on the control channel, signed with the active key and listing the accepted key ids. A peer silent for 3 periods is forgotten. `INSTANCE_LEAVING` (sent by `stop()`) forgets it at once and removes its presence | §3.5, §5 |
+| Key mismatch | The instance is in mismatch while a peer's heartbeat fails with `unknown-key`, or an authenticated peer does not list our active key. For `unknown-key`, the sender and key id come from the unauthenticated header: at most 256 are tracked and 16 new ones a minute, and a header claiming a live authenticated peer's id is ignored. Each case is logged once a minute per peer at error level, with ids only (`alert: fanout_key_mismatch`). `/health` reports `fanout.state = "key-mismatch"` with HTTP 200 (degraded, not failing). Gauge `keyMismatch`, counter `keyMismatchEvents`. When the mismatch clears, every open document catches up; this resync runs at most every 30 s, postponed rather than dropped | §3.5, D6 |
+| Rotation | §3.4 unchanged (rolling restarts). Tested with live editing: each step keeps all instances in one key group, and only the restarted instance's clients reconnect | §3.4 |
+| Health | `/health` keeps its status and HTTP code and gains only `fanout: { state, peers }`. Reading it has no effect | §3.5, §3.6 |
+| Metrics (`/metrics` `fanout`) | `busLost`, `resubscribes`, `resubscribeFailures`, `lastRecoveryMs`, `watchdogResets`, `heartbeatsSent`, `heartbeatsReceived`, `antiEntropyRounds` (requests actually sent), `syncRepairs` (catch-up answers that changed a document), `syncRetries`, `keyMismatch`, `keyMismatchEvents`. `keys` holds `activeKeyId`, `acceptedKeyIds`, up to 10 `unknownKeyPeers` and up to 10 `peersRejectingOurKey`: public key ids (§3.3) and instance ids only. No secret, MAC key or payload appears anywhere | §8.1 |
+| Bus commands | `RedisBus` sets `commandTimeout: 2000`, so a blackholed connection fails publishes in 2 s instead of queueing them. `reconnect()` renews both connections | new |
+
+**Not built, by decision (for owner review):** the "full resync after 3 failed delta rounds" of
+§6.5. A delta from the requester's state vector already contains every struct beyond it and the
+whole delete set (§6.5, "delta is as safe as full"). A full state carries the same content plus
+what the requester already has. The only way a delta round fails here is a diff over
+`maxDocumentBytes`, and a full resync would fail the same way. The retries above cover lost or
+throttled answers.
+
+**`INSTANCE_LEAVING`:** §8.4 placed it in M3. M2d uses it only to forget the peer and remove the
+presence it owned, which the M2c presence rules already track per sender. Cross-instance
+presence ownership remains M3.
+
+### 16.2 Independent adversarial review (M2d) and fixes
+
+The reviewer worked read-only on the uncommitted diff and wrote proofs of concept outside the
+repository. Six findings; all are fixed, each with a regression test (`test/fanout/recovery.test.ts`,
+"review findings") and mutations.
+
+| # | Severity | Finding | Fix |
+|---|---|---|---|
+| E1 | High | A subscription dropped without the connection closing, or a half-open socket after a long blackhole, was never detected. Health stayed `ok`, and anti-entropy couldn't help: its requests and replies travel on the dead subscription. Reproduced: no edits and no heartbeats for 2 s while reporting `ok` | The watchdog (§16.1), plus TCP keepalive. Tested with the test bus (silent loss of everything, or of one channel; every publish failing) and with real Redis through the proxy: subscribers muted while the connection stays open, and a long blackhole. Two races found while building it were fixed: an echo arriving before its publish resolved, and a heartbeat published mid-resubscribe that could never echo |
+| E2 | Medium | A document whose own subscribe failed while a resubscribe was running was marked healthy when that resubscribe succeeded. It then stayed unsubscribed for as long as it was loaded | The degraded state is derived from what is subscribed, so the tick retries |
+| E3 | Medium | One key holder with one sender id could take all 8 reply slots a second by varying its state vector. A throttled honest request was never retried, so a first sync could miss peers' unsaved content | At most 3 slots per sender id; unanswered recovery requests are retried (§16.1). A key holder with many sender ids can still use the whole budget (T7, recorded in §15.2) |
+| E4 | Low | The resync after a key mismatch cleared was dropped, not postponed, if it fell within the interval | Postponed |
+| E5 | Low | Without the key, anyone able to publish could flip health to `key-mismatch` while naming a real peer's id. Recycling 256 fake senders every 15 s gave about 1 000 error lines a minute and forced cluster-wide resyncs. `GET /health` itself could trigger a resync, and a flood cleared the whole log-suppression table | A header claiming a live authenticated peer is ignored; at most 16 new unknown-key senders a minute; the mismatch-clear resync runs at most every 30 s; `/health` has no effects; a full log table forgets only expired entries, and when it is full of recent ones no new key is tracked |
+| E6 | Low | A second-half delta was always sent, because every update carries the whole delete set. This doubled catch-up traffic and spent reply slots | Skipped when the responder lacks nothing; a deletion it lacks is still sent (tested) |
+| nits | — | A doc mismatch (the barrier timeout is 2 s); `antiEntropyRounds` counted throttled rounds; unauthenticated `/health` exposed key ids and instance ids | Fixed: the doc; the counter now counts sent requests; the details moved to `/metrics` |
+
+**Checked and found sound by the reviewer:** 12 instances reconnecting at once converged within
+3 s. Loss and ready events overlapping at every point of a resubscribe never left the instance
+stuck. Documents opening or closing during recovery are handled. Catch-up content always passes
+validation, quarantine and replay checks and is never republished. Every table is bounded. No
+secret appears in logs, `/health` or `/metrics`. `stop()` clears every timer.
+
+### 16.3 Residual risks and limits
+
+- **Detection time.** A silent loss is noticed within about 15 s on the control channel and within
+  one anti-entropy round plus 15 s for a single document channel. Live edits from peers are
+  delayed meanwhile. Nothing acknowledged is lost: each instance stores what its clients send.
+- **False alarms.** A Redis that delays our own messages by more than 15 s triggers a reconnect
+  and a resync. That is costly but correct, and counted in `watchdogResets`.
+- **Mismatch groups.** While keys mismatch, users in different groups see each other's edits only
+  after a reload or once the keys match (§3.5, as approved).
+- **Unknown-key spoofing.** The sender and key id of an `unknown-key` message are unauthenticated.
+  Anyone who can publish to Redis can still create up to 16 fake entries a minute (at most 256),
+  making `/health` report `key-mismatch` and raising alerts. That gives no data access, and
+  resyncs are limited to one every 30 s. Redis ACLs are a production requirement (D9).
+- **Reply budget.** A key holder using many sender ids can still take a document's whole reply
+  budget (T7, §15.2). Honest requests are retried 3 times, then wait for anti-entropy.
+- **Not read back from the database.** If an instance stores an acknowledged edit and crashes
+  before publishing it, a peer that already holds the document doesn't read it back from the
+  database. Nothing is lost (rows are append-only and compaction reads the database), but that
+  peer's clients see the edit only after it unloads the document. Recorded for M5 or M8.
+- **Peer table** bounded by the replay guard (1 024 senders).
+
+### 16.4 Results (2026-12-16)
+
+- Collab unit tests: 351/351 (20 files), run three times. Includes 37 M2d recovery tests and
+  the receive-pipeline fuzz.
+- Integration: 111/111 (10 files, real Postgres and Redis). The 10 M2d tests cover: Redis cut;
+  a short blackhole; a long blackhole (watchdog); muted subscribers (watchdog); three instances
+  reconnecting at once; an instance restart; unauthorized edits during recovery; mismatched keys;
+  three-step rotation; recovery latency.
+- Fan-out coverage gate: 100 % (1379/1379 statements, 761/761 branches, 238/238 functions,
+  1158/1158 lines).
+- Mutation checks:
+  - M2d: 49/49 killed. Of these, 47 were killed in the full run; the other 2 (a failed publish not
+    marked, the tick ignoring dirty documents) were killed once their test required zero
+    watchdog resets.
+  - M2c: rerun after the M2d changes, 53/53 killed.
+- E2E: `revocation`, `collab`, `sessions`, `access`, `editor`, `templates` specs 30/30 (real
+  stack, Edge).
+- Typecheck, ESLint and Prettier clean.
+- Measured:
+  - Redis cut on one instance: converged 200–233 ms after Redis came back (several runs).
+  - M2c baseline unchanged: 0.94–1.00 rows per edit; remote validation ≈ 0.05–0.1 ms on average.
+  - 20 writers × 25 edits converge in 233–341 ms.

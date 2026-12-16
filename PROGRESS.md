@@ -1002,9 +1002,47 @@ findings draft.
 - **Measured (M5 baseline):**
   - 50 edits over 2 instances → 0.94 rows per edit;
   - remote validation averaged ≈ 0.1 ms; the worst case (≈ 1 MiB) took 72 ms, more than one pass budget; M5 measures real loads.
-- **Not yet (M2d):** reconnect handling, anti-entropy, heartbeats, key-mismatch detection, health reporting, rotation tests.
+- **Then (M2d, below):** reconnect handling, anti-entropy, heartbeats, key-mismatch detection, health reporting, rotation tests.
 
   Details: spec §15.
+
+### M2d — recovery, synchronization and key rotation (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+- **What it does:** the fan-out of M2c recovers by itself from Redis outages, lost messages and silent subscription loss, detects instances whose signing keys don't match, and reports its state (spec §16). No migration, no dependency, no wire-format change.
+- **Built:**
+  - reconnect: re-subscribe everything as one barrier, with backoff; then every open document catches up both ways and re-shares presence;
+  - retries: unanswered catch-ups (3 times), failed publishes, subscribes that failed at start or load;
+  - a watchdog: own messages that stop coming back, or publishes that keep failing while Redis looks up, reconnect the bus; TCP keepalive; a 2 s command timeout;
+  - anti-entropy every 60 s per open document, with no redundant second half;
+  - heartbeats every 5 s: live peers, `INSTANCE_LEAVING`, key-mismatch detection (both directions), degraded not failing (D6);
+  - `/health` gains `fanout: { state, peers }`; `/metrics` gains recovery counters and the key status (public key ids and instance ids only).
+- **Guarantees (tested):**
+  - Redis cut, blackholed, or silently useless on one instance: editing and storing go on, and everything converges after recovery (≈ 200 ms after Redis is back in the cut test);
+  - several instances reconnecting at once converge; an instance restarted mid-editing loses nothing acknowledged;
+  - recovery never brings in unauthorized content: a revoked editor stays out, and a forbidden catch-up answer is refused;
+  - delayed and duplicated catch-ups converge; delta catch-up equals the merged full state (property test, random histories with deletions);
+  - rotation through all three steps with live editing: no mismatch, no disconnect outside the restarted instance;
+  - mismatched keys: `key-mismatch` with HTTP 200, no secret in logs, everything stored, merged once keys match.
+- **Independent review:** 6 findings (1 high, 2 medium, 3 low), all fixed with tests (spec §16.2):
+  - silent subscription loss went undetected, with health `ok`;
+  - a document's failed subscribe during a resubscribe was marked healthy;
+  - one key holder could starve honest catch-ups, which were never retried;
+  - the resync after a key mismatch could be dropped;
+  - forged `unknown-key` messages could flip health, flood logs and force resyncs;
+  - redundant second-half deltas.
+  Building the watchdog exposed two more races, both fixed and tested.
+- **Changes to M2c behaviour:**
+  - the 1/s catch-up limit is keyed by (peer, state vector, document version);
+  - one sender id gets at most 3 of a document's 8 replies a second.
+- **Not built, for owner review:** the "full resync after 3 failed delta rounds" of spec §6.5 (§16.1 explains why it adds nothing).
+- **Results, 2026-12-16:** 
+  - collab unit 351/351 (20 files) and integration 111/111;
+  - fan-out coverage gate 100 %;
+  - mutation checks: M2d 49/49 killed (two after a test was tightened), M2c 53/53 killed (rerun);
+  - e2e `revocation`, `collab`, `sessions`, `access`, `editor`, `templates` specs 30/30 (real stack, Edge);
+  - typecheck, ESLint and Prettier clean.
+- **Measured:** recovery after a Redis cut ≈ 200–230 ms; the M2c baseline is unchanged.
+
+  Details: spec §16.
 
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
@@ -1084,5 +1122,5 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 5: M2a, M2b and M2r are approved (M2r finalised after an independent review, §14.4). M2c is implemented on `phase-5-m2ab-fanout-core` (not pushed) and awaits review; the held-content change (spec §15.3) needs owner approval. M2d follows on the same branch. Scenarios B, F and G remain blocked (not defined in the repository).
+- Phase 5: M2a, M2b and M2r are approved (M2r finalised after an independent review, §14.4). M2c and M2d are implemented on `phase-5-m2ab-fanout-core` (not pushed, no PR) and await the owner's review. Needing owner approval: the held-content change (spec §15.3) and dropping the full-resync fallback (§16.1). M3 does not start before that review. Scenarios B, F and G remain blocked (not defined in the repository).
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.

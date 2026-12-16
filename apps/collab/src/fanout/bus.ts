@@ -19,6 +19,11 @@ export interface FanoutBus {
   /** The subscriber connection was lost (its subscriptions are gone) / is back and empty. */
   onLost(handler: () => void): void;
   onReady(handler: () => void): void;
+  /**
+   * Drops both connections and opens new ones (lost, then ready): for a connection that looks
+   * up but delivers nothing (M2d watchdog).
+   */
+  reconnect(): void;
   /** Whether both connections are up. */
   readonly up: boolean;
   close(): Promise<void>;
@@ -51,6 +56,12 @@ export class RedisBus implements FanoutBus {
       enableOfflineQueue: false,
       maxRetriesPerRequest: 1,
       autoResubscribe: false,
+      // A command Redis never answers (a blackholed connection) fails instead of hanging: the
+      // publish is counted as failed and its document caught up later (M2d).
+      commandTimeout: 2_000,
+      // TCP keepalive probes after 10 s idle (the OS default is about 2 hours), so a dead
+      // subscriber socket is noticed even when nothing is sent on it.
+      keepAlive: 10_000,
       retryStrategy: (times: number) => Math.min(100 * 2 ** Math.min(times, 6), 5_000),
     };
     this.pub = new Redis(opts.url, { ...common, connectionName: 'collab-fanout-pub' });
@@ -74,6 +85,13 @@ export class RedisBus implements FanoutBus {
 
   get up(): boolean {
     return this.subReady && this.pub.status === 'ready';
+  }
+
+  reconnect(): void {
+    if (this.closed) return;
+    // Both: either may be the dead one. 'close' (lost), then ioredis reconnects ('ready').
+    this.pub.disconnect(true);
+    this.sub.disconnect(true);
   }
 
   async publish(channel: string, message: Buffer): Promise<void> {

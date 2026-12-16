@@ -574,11 +574,22 @@ describe('the receive pipeline refuses, in order, without throwing', () => {
     const a = node(hub);
     await a.open();
     const logged = internals(a.fanout).logged;
-    for (let i = 0; i < 10_001; i++) logged.set(`k${i}`, 0);
+    // Full of keys that may be logged again: they are forgotten, the new line is logged.
+    for (let i = 0; i < 10_000; i++) logged.set(`k${i}`, Number.NEGATIVE_INFINITY);
     const stranger = new Outsider(hub.connect(), newKeyring());
     await stranger.send(MessageType.UPDATE, ROOM, paragraphUpdate('x'));
     await settle();
     expect(logged.size).toBe(1);
+    // Full of recent keys (a flood): they are kept (their suppression holds), a new key is not
+    // tracked or logged, and the table doesn't grow.
+    logged.clear();
+    const now = performance.now();
+    for (let i = 0; i < 10_000; i++) logged.set(`k${i}`, now);
+    const other = new Outsider(hub.connect(), newKeyring());
+    await other.send(MessageType.UPDATE, ROOM, paragraphUpdate('y'));
+    await settle();
+    expect(logged.size).toBe(10_000);
+    expect(logged.has('k0')).toBe(true);
   });
 });
 

@@ -1,9 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import pino from 'pino';
 import { Redis } from 'ioredis';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { MessageType } from '../../src/fanout/envelope.js';
+import { encodeSyncReply } from '../../src/fanout/payloads.js';
+import type { FanoutHealth, FanoutKeyStatus } from '../../src/fanout/fanout.js';
 import { Keyring } from '../../src/fanout/keys.js';
 import { DocumentStore } from '../../src/persistence/store.js';
 import { contentString, contentText, sleep, TestClient, waitFor } from '../support/client.js';
@@ -876,4 +879,401 @@ describe('baseline for M5 (recorded, not a target)', () => {
     expect(rows).toBeGreaterThan(0);
     expect(await storedText(f.documentId)).toBe(ca.text());
   }, 30_000);
+});
+
+describe('recovery and keys (M2d)', () => {
+  const pub = new Redis(REDIS_URL);
+  const rev = new TestRevocationPublisher(pub);
+  afterAll(() => pub.disconnect());
+
+  interface HealthBody {
+    status: string;
+    fanout: FanoutHealth;
+  }
+
+  async function health(s: Started): Promise<{ status: number; body: HealthBody }> {
+    const res = await fetch(`${s.url.replace('ws://', 'http://')}/health`);
+    return { status: res.status, body: (await res.json()) as HealthBody };
+  }
+
+  /** Pino output of one instance, kept for assertions (no secret may appear). */
+  function capture(): { logs: string[]; deps: CollabDeps } {
+    const logs: string[] = [];
+    const logger = pino({ level: 'info' }, { write: (l: string) => void logs.push(l) });
+    return { logs, deps: { logger } };
+  }
+
+  const secret = () => randomBytes(32).toString('base64');
+
+  async function reconnect(c: TestClient, to: Started, f: Fixture): Promise<TestClient> {
+    await c.disconnect();
+    const next = new TestClient(to.url, room(to, f), c.token, c.doc, c.unacked);
+    clients.push(next);
+    await next.connect();
+    await waitFor(() => next.synced, 5_000, 'synced after reconnecting');
+    return next;
+  }
+
+  async function withProxy(work: (proxy: RedisProxy) => Promise<void>): Promise<void> {
+    const proxy = new RedisProxy();
+    await proxy.start();
+    try {
+      await work(proxy);
+    } finally {
+      await proxy.stop();
+    }
+  }
+
+  it('Redis cut on one instance: both keep editing and storing; after restore all converge, nothing acknowledged lost', async () => {
+    await withProxy(async (proxy) => {
+      const f = await fixture();
+      const a = await start();
+      const b = await start({ COLLAB_FANOUT_REDIS_URL: proxy.url });
+      const ca = await editor(a, f);
+      const cb = await editor(b, f, newId());
+      ca.type('one ');
+      await cb.waitText('one ');
+      proxy.cut();
+      await waitFor(() => b.app.fanout!.metrics.busLost >= 1, 5_000, 'B lost the bus');
+      expect((await health(b)).body.fanout.state).toBe('bus-down');
+      expect((await health(b)).status).toBe(200); // degraded, never failing
+      ca.type('A-during ', 4);
+      cb.type('B-during ', 0);
+      await ca.waitPersisted();
+      await cb.waitPersisted(); // acknowledged: each instance committed its own
+      await sleep(300);
+      expect(cb.text()).not.toContain('A-during');
+      const restoredAt = Date.now();
+      proxy.restore();
+      await waitFor(
+        () =>
+          ca.text() === cb.text() &&
+          ca.text().includes('B-during') &&
+          cb.text().includes('A-during'),
+        15_000,
+        'converged after restore',
+      );
+      console.log(
+        `M2d recovery: Redis cut on one instance converged ${Date.now() - restoredAt} ms after restore`,
+      );
+      expect(b.app.fanout!.metrics.resubscribes).toBeGreaterThanOrEqual(1);
+      expect((await health(b)).body.fanout.state).toBe('ok');
+      await eventually(async () => (await storedText(f.documentId)) === ca.text(), 5_000, 'stored');
+    });
+  }, 40_000);
+
+  it('recovery runs when Redis is back, not at the next 5 s tick', async () => {
+    await withProxy(async (proxy) => {
+      const f = await fixture();
+      const a = await start();
+      const b = await start({ COLLAB_FANOUT_REDIS_URL: proxy.url });
+      const ca = await editor(a, f);
+      const cb = await editor(b, f, newId());
+      ca.type('s ');
+      await cb.waitText('s ');
+      // Start right after one of B's ticks: the next is ~5 s away.
+      const beats = b.app.fanout!.metrics.heartbeatsSent;
+      await waitFor(() => b.app.fanout!.metrics.heartbeatsSent > beats, 6_000, 'a tick');
+      proxy.cut();
+      await waitFor(() => b.app.fanout!.metrics.busLost >= 1, 2_000, 'B lost the bus');
+      ca.type('only A ', 0); // B publishes nothing: no failed publish marks its room
+      await ca.waitPersisted();
+      proxy.restore();
+      await waitFor(() => cb.text().includes('only A'), 2_500, 'B caught up before its next tick');
+    });
+  }, 30_000);
+
+  it('a blackholed connection (no answer, no close) recovers once traffic flows again', async () => {
+    await withProxy(async (proxy) => {
+      const f = await fixture();
+      const a = await start();
+      const b = await start({ COLLAB_FANOUT_REDIS_URL: proxy.url });
+      const ca = await editor(a, f);
+      const cb = await editor(b, f, newId());
+      ca.type('x ');
+      await cb.waitText('x ');
+      proxy.blackhole();
+      cb.type('into the void ');
+      await cb.waitPersisted(); // stored by B; its publish times out (2 s) and is counted
+      await waitFor(() => b.app.fanout!.metrics.publishFailures >= 1, 6_000, 'publish timed out');
+      proxy.restore();
+      await waitFor(() => ca.text() === cb.text(), 15_000, 'converged after the blackhole');
+      expect(ca.text()).toContain('into the void');
+    });
+  }, 40_000);
+
+  it('subscriptions silently useless (connection kept): the watchdog notices, health tells, recovery follows', async () => {
+    await withProxy(async (proxy) => {
+      const f = await fixture();
+      const a = await start();
+      const b = await start({ COLLAB_FANOUT_REDIS_URL: proxy.url });
+      const ca = await editor(a, f);
+      const cb = await editor(b, f, newId());
+      ca.type('in step ');
+      await cb.waitText('in step ');
+      proxy.muteSubscribers(); // B's subscriber receives nothing; its publishes still work
+      ca.type('unseen ', 0);
+      await ca.waitPersisted();
+      await waitFor(() => b.app.fanout!.metrics.watchdogResets >= 1, 25_000, 'watchdog');
+      expect((await health(b)).body.fanout.state).toBe('bus-down');
+      proxy.restore();
+      await waitFor(() => cb.text().includes('unseen'), 15_000, 'B caught up');
+      await eventually(async () => (await health(b)).body.fanout.state === 'ok', 10_000, 'healthy');
+    });
+  }, 60_000);
+
+  it('a long blackhole (commands time out, nothing closes): the watchdog reconnects', async () => {
+    await withProxy(async (proxy) => {
+      const f = await fixture();
+      const a = await start();
+      const b = await start({ COLLAB_FANOUT_REDIS_URL: proxy.url });
+      const ca = await editor(a, f);
+      const cb = await editor(b, f, newId());
+      ca.type('x ');
+      await cb.waitText('x ');
+      proxy.blackhole();
+      cb.type('stuck on B ', 0);
+      await cb.waitPersisted();
+      await waitFor(() => b.app.fanout!.metrics.watchdogResets >= 1, 30_000, 'watchdog');
+      expect((await health(b)).body.fanout.state).toBe('bus-down');
+      proxy.restore();
+      await waitFor(() => ca.text().includes('stuck on B'), 15_000, 'A caught up');
+      expect(ca.text()).toBe(cb.text());
+    });
+  }, 70_000);
+
+  it('several instances reconnecting at once all converge', async () => {
+    await withProxy(async (proxy) => {
+      const f = await fixture();
+      const a = await start();
+      const b = await start({ COLLAB_FANOUT_REDIS_URL: proxy.url });
+      const c = await start({ COLLAB_FANOUT_REDIS_URL: proxy.url });
+      const cs = [await editor(a, f), await editor(b, f, newId()), await editor(c, f, newId())];
+      cs[0]!.type('base ');
+      await Promise.all(cs.map((x) => x.waitText('base ')));
+      proxy.cut();
+      await waitFor(
+        () => b.app.fanout!.metrics.busLost >= 1 && c.app.fanout!.metrics.busLost >= 1,
+        5_000,
+        'both lost',
+      );
+      for (const [i, x] of cs.entries()) x.type(`[${i}]`, 0);
+      for (const x of cs) await x.waitPersisted();
+      proxy.restore();
+      await waitFor(
+        () =>
+          cs.every(
+            (x) =>
+              x.text() === cs[0]!.text() && [0, 1, 2].every((i) => x.text().includes(`[${i}]`)),
+          ),
+        15_000,
+        'all three converged',
+      );
+    });
+  }, 40_000);
+
+  it('an instance restarted while others edit: its clients come back, nothing acknowledged is lost', async () => {
+    const f = await fixture();
+    const a = await start();
+    let b = await start();
+    const ca = await editor(a, f);
+    let cb = await editor(b, f, newId());
+    cb.type('from B ');
+    await cb.waitPersisted();
+    await b.stop();
+    running = running.filter((s) => s !== b);
+    ca.type('while B was away ', 0);
+    await ca.waitPersisted();
+    cb.type('offline on B ', 0); // unacknowledged: kept by the client
+    b = await start();
+    cb = await reconnect(cb, b, f);
+    await waitFor(
+      () =>
+        ca.text() === cb.text() &&
+        ca.text().includes('offline on B') &&
+        cb.text().includes('while B was away'),
+      10_000,
+      'converged after the restart',
+    );
+    await cb.waitPersisted();
+    await eventually(async () => (await storedText(f.documentId)) === ca.text(), 5_000, 'stored');
+  }, 30_000);
+
+  it('recovery never brings in what nobody was allowed to write', async () => {
+    await withProxy(async (proxy) => {
+      const f = await fixture();
+      const a = await start();
+      const b = await start({ COLLAB_FANOUT_REDIS_URL: proxy.url });
+      for (
+        let i = 0;
+        i < 200 && (await rev.publish({ scope: 'USER', userId: randomUUID() })) < 2;
+        i++
+      ) {
+        await sleep(25);
+      }
+      const mallory = await editor(a, f, newId());
+      const owner = await editor(b, f);
+      mallory.type('ok ');
+      await owner.waitText('ok ');
+      proxy.cut();
+      await waitFor(() => b.app.fanout!.metrics.busLost >= 1, 5_000, 'B lost the bus');
+      // While B is away, Mallory loses access on A and keeps typing offline.
+      const malloryId = JSON.parse(
+        Buffer.from(mallory.token.split('.')[1]!, 'base64url').toString(),
+      ).sub as string;
+      backend.setAccess(malloryId, f.documentId, null);
+      await rev.publish({
+        scope: 'GRANT',
+        workspaceId: f.workspaceId,
+        documentId: f.documentId,
+        userId: malloryId,
+      });
+      expect(await mallory.waitClosed(3_000)).toBe('access-revoked');
+      mallory.type('REVOKED ', 0);
+      proxy.restore();
+      await waitFor(() => b.app.fanout!.metrics.resubscribes >= 1, 15_000, 'B back');
+      // A key holder slips a forbidden catch-up answer to B during its recovery.
+      const insider = new FanoutPublisher();
+      const evil = new Y.Doc();
+      Y.applyUpdate(evil, Y.encodeStateAsUpdate(serverDoc(b, f)!));
+      const sv = Y.encodeStateVector(evil);
+      evil.transact(() => {
+        evil.getXmlFragment('default').insert(0, [new Y.XmlElement('script')]);
+      });
+      await insider.send(
+        MessageType.SYNC_REPLY,
+        room(b, f),
+        encodeSyncReply(
+          b.app.fanout!.sender.id,
+          Y.encodeStateAsUpdate(evil, sv),
+          new Uint8Array(0),
+        ),
+      );
+      await waitFor(() => b.app.fanout!.metrics.invalidContent >= 1, 5_000, 'refused');
+      // Mallory tries again, now through B: denied there too.
+      const again = new TestClient(b.url, room(b, f), mallory.token, mallory.doc, mallory.unacked);
+      clients.push(again);
+      await again.connect();
+      expect(again.state).toBe('denied');
+      await sleep(500);
+      // (A unloaded the document once Mallory, its only client there, was closed.)
+      const loaded = [serverDoc(a, f), serverDoc(b, f)].filter((d) => d !== undefined);
+      expect(loaded.length).toBeGreaterThanOrEqual(1);
+      for (const doc of loaded) {
+        expect(contentString(doc)).toBe('ok ');
+        expect(doc.getXmlFragment('default').toString()).not.toContain('script');
+      }
+      expect(await storedText(f.documentId)).toBe('ok ');
+      await insider.close();
+    });
+  }, 40_000);
+
+  it('mismatched keys: degraded (200, UP), logged without secrets, no data loss; healed once keys match', async () => {
+    const x = secret();
+    const y = secret();
+    const la = capture();
+    const lb = capture();
+    const f = await fixture();
+    const a = await start({ COLLAB_FANOUT_SECRET: x }, la.deps);
+    let b = await start({ COLLAB_FANOUT_SECRET: y }, lb.deps);
+    const ca = await editor(a, f);
+    let cb = await editor(b, f, newId());
+    await eventually(
+      async () =>
+        (await health(a)).body.fanout.state === 'key-mismatch' &&
+        (await health(b)).body.fanout.state === 'key-mismatch',
+      12_000,
+      'both report the mismatch',
+    );
+    const h = await health(a);
+    expect(h.status).toBe(200);
+    expect(h.body.status).toBe('UP');
+    expect(Object.keys(h.body.fanout)).toEqual(['state', 'peers']); // ids are in /metrics only
+    const m = (await (await fetch(`${a.url.replace('ws://', 'http://')}/metrics`)).json()) as {
+      fanout: { keys: FanoutKeyStatus };
+    };
+    expect(m.fanout.keys.unknownKeyPeers[0]?.sender).toBe(b.app.fanout!.sender.idHex);
+    expect(m.fanout.keys.activeKeyId).toBe(a.app.fanout!.keyStatus().activeKeyId);
+    ca.type('on A ');
+    cb.type('on B ');
+    await ca.waitPersisted();
+    await cb.waitPersisted();
+    await sleep(300);
+    expect(ca.text()).not.toContain('on B');
+    // Nothing is lost: both edits are stored.
+    const stored = await storedText(f.documentId);
+    expect(stored).toContain('on A');
+    expect(stored).toContain('on B');
+    // Logs: the mismatch is reported, no secret in any form.
+    const all = [...la.logs, ...lb.logs].join('\n');
+    expect(all).toContain('fan-out key mismatch');
+    for (const s of [x, y]) {
+      const bytes = Buffer.from(s, 'base64');
+      for (const form of [s, bytes.toString('hex'), bytes.toString('base64url')]) {
+        expect(all).not.toContain(form);
+      }
+    }
+    // Fixed: B restarts with A's key; its client comes back and everything merges.
+    await b.stop();
+    running = running.filter((s) => s !== b);
+    b = await start({ COLLAB_FANOUT_SECRET: x });
+    cb = await reconnect(cb, b, f);
+    await waitFor(
+      () => ca.text() === cb.text() && ca.text().includes('on B') && cb.text().includes('on A'),
+      15_000,
+      'merged once keys match',
+    );
+    await eventually(async () => (await health(a)).body.fanout.state === 'ok', 20_000, 'A healthy');
+  }, 60_000);
+
+  it('rotation while instances run (§3.4): live editing throughout, no disconnect but the restarted instance’s', async () => {
+    const OLD = secret();
+    const NEW = secret();
+    const steps: [string, string | undefined][] = [
+      [OLD, NEW], // 1: active OLD, accepted NEW
+      [NEW, OLD], // 2: active NEW, accepted OLD
+      [NEW, undefined], // 3: NEW only
+    ];
+    const env = (active: string, accepted?: string) => ({
+      COLLAB_FANOUT_SECRET: active,
+      ...(accepted ? { COLLAB_FANOUT_SECRETS_ACCEPTED: accepted } : {}),
+    });
+    const f = await fixture();
+    const ss: Started[] = [await start(env(OLD)), await start(env(OLD))];
+    const cs: TestClient[] = [await editor(ss[0]!, f), await editor(ss[1]!, f, newId())];
+    let n = 0;
+    const crossEdit = async () => {
+      n++;
+      cs[0]!.type(`a${n} `, 0);
+      cs[1]!.type(`b${n} `, 0);
+      await waitFor(
+        () => cs.every((c) => c.text().includes(`a${n} `) && c.text().includes(`b${n} `)),
+        10_000,
+        `live edits cross (${n})`,
+      );
+    };
+    await crossEdit();
+    for (const [active, accepted] of steps) {
+      for (const i of [0, 1]) {
+        const other = 1 - i;
+        const stay = cs[other]!;
+        const closes = stay.state;
+        await ss[i]!.stop();
+        running = running.filter((s) => s !== ss[i]);
+        ss[i] = await start(env(active, accepted));
+        cs[i] = await reconnect(cs[i]!, ss[i]!, f);
+        expect(closes).toBe('authenticated');
+        expect(stay.state).toBe('authenticated'); // never disconnected
+        await crossEdit();
+      }
+      for (const s of ss) expect((await health(s)).body.fanout.state).not.toBe('key-mismatch');
+    }
+    for (const s of ss) expect(s.app.fanout!.metrics.keyMismatchEvents).toBe(0);
+    for (const s of ss) expect(s.app.fanout!.metrics.watchdogResets).toBe(0); // no false alarm
+    await eventually(
+      async () => (await storedText(f.documentId)) === cs[0]!.text(),
+      5_000,
+      'stored',
+    );
+  }, 90_000);
 });

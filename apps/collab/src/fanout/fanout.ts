@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   Document,
   Extension,
@@ -33,7 +34,13 @@ import {
   sealEnvelope,
 } from './envelope.js';
 import type { Keyring } from './keys.js';
-import { decodePayload, encodeSyncReply, encodeSyncRequest, type Payload } from './payloads.js';
+import {
+  decodePayload,
+  encodeHeartbeat,
+  encodeSyncReply,
+  encodeSyncRequest,
+  type Payload,
+} from './payloads.js';
 import { type DropReason, RemoteContent, type RemoteLimits } from './remote-content.js';
 import { ReplayGuard, Sender } from './replay.js';
 
@@ -94,6 +101,24 @@ export interface FanoutMetrics {
   validations: number;
   validateMsTotal: number;
   validateMsMax: number;
+  /** Recovery (M2d). */
+  busLost: number;
+  resubscribes: number;
+  resubscribeFailures: number;
+  /** Milliseconds from the last loss of the bus to every channel subscribed again. */
+  lastRecoveryMs: number;
+  heartbeatsSent: number;
+  heartbeatsReceived: number;
+  antiEntropyRounds: number;
+  /** Catch-up replies that changed the document (something had been missed). */
+  syncRepairs: number;
+  /** 1 while a key mismatch is seen (gauge), and how often one began. */
+  keyMismatch: number;
+  keyMismatchEvents: number;
+  /** The bus delivered nothing back for a while (silent loss): the subscriptions were renewed. */
+  watchdogResets: number;
+  /** Catch-up requests sent again because nothing answered the last one. */
+  syncRetries: number;
 }
 
 function newMetrics(): FanoutMetrics {
@@ -125,7 +150,36 @@ function newMetrics(): FanoutMetrics {
     validations: 0,
     validateMsTotal: 0,
     validateMsMax: 0,
+    busLost: 0,
+    resubscribes: 0,
+    resubscribeFailures: 0,
+    lastRecoveryMs: 0,
+    heartbeatsSent: 0,
+    heartbeatsReceived: 0,
+    antiEntropyRounds: 0,
+    syncRepairs: 0,
+    keyMismatch: 0,
+    keyMismatchEvents: 0,
+    watchdogResets: 0,
+    syncRetries: 0,
   };
+}
+
+/** What `/health` reports for the fan-out (ids and counts only, never a secret). */
+export interface FanoutHealth {
+  /** `ok`; `bus-down` (Redis lost or a subscription missing); `key-mismatch` (§3.5, degraded). */
+  state: 'ok' | 'bus-down' | 'key-mismatch' | 'stopped';
+  peers: number;
+}
+
+/** Key details for operators (`/metrics` `fanout.keys`): public key ids and instance ids only. */
+export interface FanoutKeyStatus {
+  activeKeyId: string;
+  acceptedKeyIds: string[];
+  /** Peers whose messages carry a key this instance doesn't accept (unauthenticated ids). */
+  unknownKeyPeers: { sender: string; keyId: string }[];
+  /** Authenticated peers that don't accept this instance's active key. */
+  peersRejectingOurKey: string[];
 }
 
 export interface FanoutOptions {
@@ -144,6 +198,10 @@ export interface FanoutOptions {
   initialSyncMs: number;
   remoteStoreDelayMs: number;
   instanceName?: string | undefined;
+  /** Anti-entropy period per open document (COLLAB_FANOUT_ANTI_ENTROPY_MS, default 60 s). */
+  antiEntropyMs?: number;
+  /** Heartbeat period (default 5 s); a peer is live for three periods. Tests shorten it. */
+  heartbeatMs?: number;
   remoteLimits?: Partial<RemoteLimits>;
   /** Wall clock (Unix ms) for `sentAt` and freshness; monotonic ms for local timing. */
   wall?: () => number;
@@ -177,6 +235,26 @@ const DIFF_CACHE_MS = 1_000;
 const MAX_REMOTE_CLIENTS_PER_SENDER = 64;
 const MAX_REMOTE_CLIENTS_PER_ROOM = 1_024;
 const SUBSCRIBE_TIMEOUT_MS = 2_000;
+const RESUBSCRIBE_MAX_BACKOFF_MS = 5_000;
+/**
+ * Resyncing every document when keys match again happens at most this often (postponed, never
+ * dropped): unauthenticated messages can make the mismatch come and go (§16.2 E5).
+ */
+const RESYNC_ALL_INTERVAL_MS = 30_000;
+const MAX_UNKNOWN_KEY_PEERS = 256;
+/** New unknown-key senders noted per minute (they come from unauthenticated headers). */
+const MAX_NEW_UNKNOWN_KEY_PEERS_PER_MINUTE = 16;
+/**
+ * Catch-up replies one sender can get from one document per second (of its 8): an instance that
+ * loads and reconnects twice within a second still gets all three answers.
+ */
+const SYNC_REPLIES_PER_SENDER_PER_SECOND = 3;
+/** An unanswered recovery catch-up request is sent again this many times, every 2 s. */
+const SYNC_RETRIES = 3;
+/** Own messages not echoed back for this many heartbeat periods: the subscription is gone. */
+const WATCHDOG_PERIODS = 3;
+/** A document answers awareness queries at most this often (one answer serves every peer). */
+const AWARENESS_ANSWER_INTERVAL_MS = 1_000;
 const LOG_INTERVAL_MS = 60_000;
 
 interface Buffered {
@@ -200,15 +278,21 @@ interface Room {
   recheckScheduled: boolean;
   storeTimer: NodeJS.Timeout | undefined;
   lastSyncRequest: number;
-  /** Requester (sender hex) → when we last replied to it, for the 1/s limit. */
+  /**
+   * (requester, its state vector, our version) → when we last replied, for the 1/s limit: only a
+   * reply that would be the same is suppressed (M2d: a requester that reconnects within a second,
+   * or a document that changed, gets its answer).
+   */
   repliedAt: Map<string, number>;
   /**
-   * Responder (sender hex) → when we last sent it a second-half delta. Kept apart from
-   * `repliedAt`: having answered a peer's request must not stop us sending it what it lacks.
+   * The same for second-half deltas we send. Kept apart from `repliedAt`: having answered a peer's
+   * request must not stop us sending it what it lacks.
    */
   deltaSentAt: Map<string, number>;
+  /** Bumped by every change to the document (any origin): part of the throttle keys. */
+  version: number;
   /** Replies sent in the current one-second window (any requester). */
-  replyWindow: { start: number; count: number; bytes: number };
+  replyWindow: { start: number; count: number; bytes: number; bySender: Map<string, number> };
   /** (their state vector, ours) → diff, for {@link DIFF_CACHE_MS}. */
   diffCache: Map<string, { diff: Uint8Array; at: number }>;
   /** Waiters for the first SYNC_REPLY addressed to us (initial load). */
@@ -217,6 +301,13 @@ interface Room {
   remoteClients: Map<number, string>;
   /** Client ids whose states this instance published (so their removal is published too). */
   publishedClients: Set<number>;
+  /** Something failed to publish: catch up (both ways) once the bus works. */
+  dirty: boolean;
+  /** A recovery catch-up waiting for its first answer: sent again if none comes (§16.2 E3). */
+  catchUp: { since: number; tries: number } | undefined;
+  awarenessAnsweredAt: number;
+  /** Changes applied from peers (any route): tells a repairing catch-up from an empty one. */
+  remoteChanges: number;
 }
 
 export class Fanout implements Extension {
@@ -237,7 +328,33 @@ export class Fanout implements Extension {
   private readonly wall: () => number;
   private readonly mono: () => number;
   private expiryTimer: NodeJS.Timeout | undefined;
+  private heartbeatTimer: NodeJS.Timeout | undefined;
+  private antiEntropyTimer: NodeJS.Timeout | undefined;
   private stopped = false;
+  /**
+   * Live peers (authenticated heartbeats), least recently heard first. Bounded by the replay
+   * guard, which refuses messages from more than 1 024 senders before they get here.
+   */
+  private readonly peers = new Map<string, { seen: number; acceptsOurKey: boolean }>();
+  /** Senders seen signing with a key not accepted here (from unauthenticated headers). */
+  private readonly unknownKeyPeers = new Map<string, { keyId: string; seen: number }>();
+  private keyMismatch = false;
+  private lastResyncAll = Number.NEGATIVE_INFINITY;
+  private resyncTimer: NodeJS.Timeout | undefined;
+  /**
+   * Channel → since when a message we published there has not come back to us (the watchdog,
+   * §16.2 E1). The control channel and open documents' channels only.
+   */
+  private readonly echoWaits = new Map<string, number>();
+  /** Since when every publish fails although the bus says it is up (a blackholed connection). */
+  private failingSince: number | undefined;
+  private unknownKeyWindow = { start: Number.NEGATIVE_INFINITY, added: 0 };
+  /** A subscription is missing (bus lost, or a subscribe failed): re-subscribe when possible. */
+  private degraded = false;
+  private lostAt: number | undefined;
+  private losses = 0;
+  private resubscribing: Promise<void> | undefined;
+  private resubscribeAgain = false;
 
   constructor(private readonly opts: FanoutOptions) {
     this.wall = opts.wall ?? Date.now;
@@ -261,17 +378,31 @@ export class Fanout implements Extension {
       ...(opts.remoteLimits ? { limits: opts.remoteLimits } : {}),
     });
     opts.bus.onMessage((channel, message) => this.handle(channel, message));
+    opts.bus.onLost(() => this.guard(() => this.onBusLost()));
+    opts.bus.onReady(() => this.guard(() => this.onBusReady()));
+  }
+
+  private get heartbeatMs(): number {
+    return this.opts.heartbeatMs ?? 5_000;
   }
 
   /** Subscribes to the control channel; never throws (a down bus is caught up with later). */
   async start(): Promise<void> {
     this.expiryTimer = setInterval(() => this.guard(() => this.remote.expire()), 1_000);
     this.expiryTimer.unref();
+    this.heartbeatTimer = setInterval(() => this.guard(() => this.tick()), this.heartbeatMs);
+    this.heartbeatTimer.unref();
+    this.antiEntropyTimer = setInterval(
+      () => this.guard(() => this.antiEntropy()),
+      this.opts.antiEntropyMs ?? 60_000,
+    );
+    this.antiEntropyTimer.unref();
     try {
-      await this.withTimeout(this.opts.bus.subscribe(CONTROL_CHANNEL), SUBSCRIBE_TIMEOUT_MS);
-      this.subscribedChannels.add(CONTROL_CHANNEL);
+      await this.withTimeout(this.subscribeControl(), SUBSCRIBE_TIMEOUT_MS);
+      this.heartbeat();
     } catch (e) {
       this.metrics.subscribeFailures++;
+      this.degraded = true; // the heartbeat tick re-subscribes once the bus is up
       this.opts.logger.warn(
         { err: (e as Error).message },
         'fan-out: control channel not subscribed',
@@ -284,16 +415,20 @@ export class Fanout implements Extension {
     if (this.stopped) return;
     this.stopped = true;
     clearInterval(this.expiryTimer);
+    clearInterval(this.heartbeatTimer);
+    clearInterval(this.antiEntropyTimer);
+    clearTimeout(this.resyncTimer);
     for (const room of [...this.rooms.values()]) this.closeRoom(room);
     await this.publish(CONTROL_CHANNEL, MessageType.INSTANCE_LEAVING, '', Buffer.alloc(0));
     await this.opts.bus.close();
   }
 
-  /** Remote-content figures (deferral queue, quarantine) for /metrics. */
+  /** Remote-content figures (deferral queue, quarantine) and key status for /metrics. */
   snapshot(): Record<string, unknown> {
     const { validateMsTotal, ...rest } = this.metrics;
     return {
       ...rest,
+      keys: this.keyStatus(),
       rejected: { ...this.metrics.rejected },
       deferralDrops: { ...this.metrics.deferralDrops },
       invalidContentBy: { ...this.metrics.invalidContentBy },
@@ -304,6 +439,7 @@ export class Fanout implements Extension {
       rooms: this.rooms.size,
       senders: this.replay.size,
       busUp: this.opts.bus.up,
+      peers: this.livePeers(),
       senderId: this.sender.idHex,
       ...(this.opts.instanceName ? { instanceName: this.opts.instanceName } : {}),
     };
@@ -338,25 +474,35 @@ export class Fanout implements Extension {
       lastSyncRequest: Number.NEGATIVE_INFINITY,
       repliedAt: new Map(),
       deltaSentAt: new Map(),
-      replyWindow: { start: Number.NEGATIVE_INFINITY, count: 0, bytes: 0 },
+      version: 0,
+      replyWindow: { start: Number.NEGATIVE_INFINITY, count: 0, bytes: 0, bySender: new Map() },
       diffCache: new Map(),
       syncWaiters: [],
       remoteClients: new Map(),
       publishedClients: new Set(),
+      dirty: false,
+      catchUp: undefined,
+      awarenessAnsweredAt: Number.NEGATIVE_INFINITY,
+      remoteChanges: 0,
     };
     this.rooms.set(documentName, room);
     // Hocuspocus destroys every document it lets go of: on unload (before afterUnloadDocument)
     // and when a load fails (with no unload hook at all). That is the one place a room closes.
     document.once('destroy', () => this.closeRoom(room));
     // Any change (deletions too, which leave the state vector as it is) makes cached diffs stale.
-    document.on('update', () => room.diffCache.clear());
+    document.on('update', (_u: Uint8Array, origin: unknown) => {
+      room.diffCache.clear();
+      room.version++;
+      if (origin === FANOUT_REMOTE) room.remoteChanges++;
+    });
     try {
       await this.withTimeout(this.reconcile(room.channel), SUBSCRIBE_TIMEOUT_MS);
       room.subscribed = this.subscribedChannels.has(room.channel);
     } catch (e) {
       // Degraded, not refused: the document is served from the database and catches up once
-      // the bus is back (M2d). Live edits from other instances are delayed meanwhile.
+      // the bus is back. Live edits from other instances are delayed meanwhile.
       this.metrics.subscribeFailures++;
+      this.degraded = true;
       this.opts.logger.warn(
         { room: documentName, err: (e as Error).message },
         'fan-out: document opened without its channel (bus down)',
@@ -391,7 +537,10 @@ export class Fanout implements Extension {
       setTimeout(() => resolve(false), this.opts.initialSyncMs).unref();
     });
     this.requestSync(room, true);
-    if (!(await answered)) this.metrics.initialSyncTimeouts++;
+    if (!(await answered)) {
+      this.metrics.initialSyncTimeouts++;
+      room.catchUp ??= { since: this.mono(), tries: 0 }; // keep asking a few times (E3)
+    }
   }
 
   async onChange({ documentName, transactionOrigin, update }: onChangePayload): Promise<void> {
@@ -507,10 +656,15 @@ export class Fanout implements Extension {
       if (this.stopped || !this.subscribedChannels.has(channel)) return;
       this.metrics.received++;
       const opened = openEnvelope(message, channel, this.opts.keyring, this.opts.limits);
-      if (!opened.ok) return this.reject(opened.reason, undefined, channel);
+      if (!opened.ok) {
+        if (opened.reason === 'unknown-key' && channel === CONTROL_CHANNEL) {
+          this.noteUnknownKey(message);
+        }
+        return this.reject(opened.reason, undefined, channel);
+      }
       const e = opened.envelope;
       const verdict = this.replay.accept(e.senderId, e.seq, e.sentAt, this.wall());
-      if (verdict === 'own') return;
+      if (verdict === 'own') return this.noteEcho(channel);
       if (verdict !== 'ok') return this.reject(verdict, e.senderId, channel);
       if (this.remote.isQuarantined(e.senderId.toString('hex'))) {
         return this.reject('quarantined', e.senderId, channel);
@@ -520,9 +674,8 @@ export class Fanout implements Extension {
       const payload = decoded.payload;
 
       // The envelope admits control types only on the control channel, and only them there.
-      if (payload.type === MessageType.HEARTBEAT || payload.type === MessageType.INSTANCE_LEAVING) {
-        return this.onControl(e.senderId, payload.type);
-      }
+      if (payload.type === MessageType.HEARTBEAT) return this.onHeartbeat(e.senderId, payload);
+      if (payload.type === MessageType.INSTANCE_LEAVING) return this.onLeaving(e.senderId);
       const room = this.rooms.get(e.room);
       if (!room) return; // not open here: never load a document for a message
       if (room.state === 'loading') return this.bufferWhileLoading(room, e.senderId, payload);
@@ -530,12 +683,11 @@ export class Fanout implements Extension {
     });
   }
 
-  private onControl(sender: Buffer, type: MessageType): void {
-    if (type === MessageType.INSTANCE_LEAVING) {
-      const hex = sender.toString('hex');
-      for (const room of this.rooms.values()) this.removeRemoteClients(room, hex);
-    }
-    // HEARTBEAT: key-mismatch detection and peer health are M2d.
+  private onLeaving(sender: Buffer): void {
+    const hex = sender.toString('hex');
+    this.peers.delete(hex);
+    for (const room of this.rooms.values()) this.removeRemoteClients(room, hex);
+    this.updateKeyState();
   }
 
   private bufferWhileLoading(room: Room, sender: Buffer, payload: DocPayload): void {
@@ -629,13 +781,13 @@ export class Fanout implements Extension {
 
   /** A peer asks for what it lacks: the diff from its state vector, plus ours (two-way delta). */
   private answerSync(room: Room, requester: Buffer, stateVector: Uint8Array): void {
-    const hex = requester.toString('hex');
+    const key = replyKey(requester, stateVector, room.version);
     const now = this.mono();
-    if (now - (room.repliedAt.get(hex) ?? Number.NEGATIVE_INFINITY) < SYNC_REPLY_INTERVAL_MS) {
+    if (now - (room.repliedAt.get(key) ?? Number.NEGATIVE_INFINITY) < SYNC_REPLY_INTERVAL_MS) {
       return;
     }
-    remember(room.repliedAt, hex, now);
-    if (!this.takeReplySlot(room)) return;
+    if (!this.takeReplySlot(room, requester.toString('hex'))) return;
+    remember(room.repliedAt, key, now); // after the budget: the table grows ≤ 8 a second
     const diff = this.diffFor(room, stateVector);
     if (diff.byteLength > this.opts.limits.maxDocumentBytes) {
       this.metrics.syncDiffTooLarge++;
@@ -660,20 +812,25 @@ export class Fanout implements Extension {
   ): void {
     if (!reply.target.equals(this.sender.id)) return; // addressed to another instance
     this.metrics.syncRepliesReceived++;
+    const changes = room.remoteChanges;
     this.receiveContent(room, sender, reply.diff, true);
+    if (room.remoteChanges > changes) this.metrics.syncRepairs++;
     for (const resolve of room.syncWaiters.splice(0)) resolve();
+    room.catchUp = undefined;
     // Second half of the delta: what the responder lacks, addressed to it alone, no further reply.
     if (reply.stateVector.length === 0) return;
-    const hex = sender.toString('hex');
+    const key = replyKey(sender, reply.stateVector, room.version);
     const now = this.mono();
-    if (now - (room.deltaSentAt.get(hex) ?? Number.NEGATIVE_INFINITY) < SYNC_REPLY_INTERVAL_MS) {
+    if (now - (room.deltaSentAt.get(key) ?? Number.NEGATIVE_INFINITY) < SYNC_REPLY_INTERVAL_MS) {
       return;
     }
-    if (!this.takeReplySlot(room)) return;
+    if (!this.takeReplySlot(room, sender.toString('hex'))) return;
     const diff = this.diffFor(room, reply.stateVector);
-    if (!hasContent(diff) || diff.byteLength > this.opts.limits.maxDocumentBytes) return;
+    if (lacksNothing(diff, reply.diff) || diff.byteLength > this.opts.limits.maxDocumentBytes) {
+      return;
+    }
     if (!this.takeReplyBytes(room, diff.byteLength)) return;
-    remember(room.deltaSentAt, hex, now);
+    remember(room.deltaSentAt, key, now);
     this.metrics.syncRepliesSent++;
     void this.publish(
       room.channel,
@@ -689,19 +846,26 @@ export class Fanout implements Extension {
    * before the diff is encoded (so the budget bounds CPU too), bytes once its size is known (at
    * most twice the document limit a second). Past it, requests wait for the requester's next round.
    */
-  private takeReplySlot(room: Room): boolean {
+  private takeReplySlot(room: Room, peer: string): boolean {
     const now = this.mono();
     const w = room.replyWindow;
     if (now - w.start >= 1_000) {
       w.start = now;
       w.count = 0;
       w.bytes = 0;
+      w.bySender.clear();
     }
-    if (w.count >= SYNC_REPLIES_PER_ROOM_PER_SECOND) {
+    const fromPeer = w.bySender.get(peer) ?? 0;
+    // A fair share each (§16.2 E3): one sender can't take the whole document's budget.
+    if (
+      w.count >= SYNC_REPLIES_PER_ROOM_PER_SECOND ||
+      fromPeer >= SYNC_REPLIES_PER_SENDER_PER_SECOND
+    ) {
       this.metrics.syncRepliesThrottled++;
       return false;
     }
     w.count++;
+    w.bySender.set(peer, fromPeer + 1); // ≤ 8 entries: cleared every second
     return true;
   }
 
@@ -790,6 +954,9 @@ export class Fanout implements Extension {
       .ownedClients(room.name)
       .filter((id) => room.document.awareness.getStates().has(id));
     if (ids.length === 0) return;
+    const now = this.mono();
+    if (now - room.awarenessAnsweredAt < AWARENESS_ANSWER_INTERVAL_MS) return;
+    room.awarenessAnsweredAt = now;
     for (const id of ids) room.publishedClients.add(id);
     this.publishAwareness(room, encodeAwarenessUpdate(room.document.awareness, ids));
   }
@@ -832,13 +999,14 @@ export class Fanout implements Extension {
   }
 
   /** Asks every peer for what this instance lacks; at most once per document per 2 s. */
-  private requestSync(room: Room, force: boolean): void {
+  private requestSync(room: Room, force: boolean): boolean {
     const now = this.mono();
-    if (!force && now - room.lastSyncRequest < SYNC_REQUEST_INTERVAL_MS) return;
+    if (!force && now - room.lastSyncRequest < SYNC_REQUEST_INTERVAL_MS) return false;
     room.lastSyncRequest = now;
     this.metrics.syncRequestsSent++;
     const payload = encodeSyncRequest(Y.encodeStateVector(room.document));
     void this.publish(room.channel, MessageType.SYNC_REQUEST, room.name, payload);
+    return true;
   }
 
   // ---- publishing -----------------------------------------------------------------------------
@@ -874,13 +1042,22 @@ export class Fanout implements Extension {
     void this.publish(room.channel, MessageType.AWARENESS, room.name, update);
   }
 
-  /** Seals and publishes one message. Never rejects: a failure is counted (catch-up repairs). */
+  /**
+   * Seals and publishes one message. Never rejects: a failure is counted, and the document is
+   * marked for catch-up once the bus works (the heartbeat tick).
+   */
   private async publish(
     channel: string,
     type: MessageType,
     room: string,
     payload: Uint8Array,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    // Redis sends our own messages back to us: the watchdog waits for that (§16.2 E1). Armed
+    // before publishing (the echo may arrive before the publish resolves). Waits armed while
+    // degraded are cleared when the resubscribe completes (the watchdog doesn't run before). A
+    // failed publish leaves it armed: another publish on the channel follows within a tick (the
+    // heartbeat; the document's catch-up), and its echo clears it.
+    this.armEcho(channel, room);
     try {
       const message = sealEnvelope(
         {
@@ -897,12 +1074,368 @@ export class Fanout implements Extension {
       );
       await this.opts.bus.publish(channel, message);
       this.metrics.published++;
+      this.failingSince = undefined;
+      return true;
     } catch (e) {
       this.metrics.publishFailures++;
+      if (this.opts.bus.up) this.failingSince ??= this.mono();
+      const open = this.rooms.get(room);
+      if (open) open.dirty = true;
       this.logOnce('publish-failed', () =>
         this.opts.logger.warn({ err: (e as Error).message }, 'fan-out: publish failed'),
       );
+      return false;
     }
+  }
+
+  // ---- recovery, heartbeats, keys (M2d; §3.5, §6.5) -------------------------------------------
+
+  private async subscribeControl(): Promise<void> {
+    if (this.subscribedChannels.has(CONTROL_CHANNEL)) return;
+    const losses = this.losses;
+    await this.opts.bus.subscribe(CONTROL_CHANNEL);
+    // Acknowledged by a connection that has dropped since: that subscription is gone.
+    if (this.losses === losses) this.subscribedChannels.add(CONTROL_CHANNEL);
+  }
+
+  /** The subscriber connection dropped: every subscription went with it. */
+  private onBusLost(): void {
+    if (this.stopped) return;
+    this.losses++;
+    this.metrics.busLost++;
+    this.lostAt ??= this.mono();
+    this.degraded = true;
+    this.subscribedChannels.clear();
+    for (const room of this.rooms.values()) room.subscribed = false;
+    this.opts.logger.warn('fan-out: bus lost; live edits from other instances wait for it');
+  }
+
+  private onBusReady(): void {
+    if (this.stopped || !this.degraded) return; // the first connect: nothing to restore
+    void this.resubscribe();
+  }
+
+  /**
+   * Subscribes the control channel and every open document again (a barrier: all acknowledged),
+   * retrying with backoff (100 ms × 2ⁿ, at most 5 s) until the bus is lost again; then every
+   * document catches up both ways and re-shares presence (§6.5).
+   */
+  private resubscribe(): Promise<void> {
+    if (this.resubscribing) {
+      this.resubscribeAgain = true;
+      return this.resubscribing;
+    }
+    const run = (async () => {
+      const losses = this.losses;
+      for (let attempt = 0; !this.stopped && this.losses === losses; attempt++) {
+        try {
+          await this.withTimeout(
+            Promise.all([
+              this.subscribeControl(),
+              ...[...this.rooms.values()].map((r) => this.reconcile(r.channel)),
+            ]),
+            SUBSCRIBE_TIMEOUT_MS,
+          );
+        } catch {
+          this.metrics.resubscribeFailures++;
+          await sleep(Math.min(100 * 2 ** attempt, RESUBSCRIBE_MAX_BACKOFF_MS));
+          continue;
+        }
+        if (this.stopped || this.losses !== losses) return;
+        for (const room of this.rooms.values()) {
+          room.subscribed = this.subscribedChannels.has(room.channel);
+        }
+        this.echoWaits.clear();
+        // From what is subscribed, not assumed: a document that began loading meanwhile and
+        // failed its own subscribe keeps the instance degraded, so the tick retries (§16.2 E2).
+        this.degraded = !this.fullySubscribed();
+        this.metrics.resubscribes++;
+        if (this.lostAt !== undefined) this.metrics.lastRecoveryMs = this.mono() - this.lostAt;
+        this.lostAt = undefined;
+        this.opts.logger.info({ rooms: this.rooms.size }, 'fan-out: bus back; catching up');
+        this.heartbeat();
+        this.resyncAll(true);
+        return;
+      }
+    })();
+    this.resubscribing = run.finally(() => {
+      this.resubscribing = undefined;
+      if (this.resubscribeAgain) {
+        this.resubscribeAgain = false;
+        if (this.degraded && !this.stopped) void this.resubscribe();
+      }
+    });
+    return this.resubscribing;
+  }
+
+  /**
+   * Every open document asks its peers for what it lacks (they answer what we lack too), and
+   * presence is shared again. Unforced, at most every {@link RESYNC_ALL_INTERVAL_MS}.
+   */
+  private resyncAll(force: boolean): void {
+    const now = this.mono();
+    if (!force && now - this.lastResyncAll < RESYNC_ALL_INTERVAL_MS) {
+      // Postponed, not dropped (§16.2 E4): documents that diverged still catch up.
+      this.resyncTimer ??= setTimeout(
+        () => {
+          this.resyncTimer = undefined; // (stop() clears the timer)
+          this.resyncAll(false);
+        },
+        this.lastResyncAll + RESYNC_ALL_INTERVAL_MS - now,
+      ).unref();
+      return;
+    }
+    clearTimeout(this.resyncTimer);
+    this.resyncTimer = undefined;
+    this.lastResyncAll = now;
+    for (const room of this.rooms.values()) {
+      if (room.state !== 'open') continue;
+      room.dirty = false;
+      room.catchUp = { since: now, tries: 0 };
+      this.requestSync(room, true);
+      void this.publish(room.channel, MessageType.AWARENESS_QUERY, room.name, Buffer.alloc(0));
+      room.awarenessAnsweredAt = Number.NEGATIVE_INFINITY;
+      this.answerAwarenessQuery(room);
+    }
+  }
+
+  /** Every heartbeat period: heartbeat, forget silent peers, retry what failed. */
+  private tick(): void {
+    // (Never after stop(): it clears the timer.)
+    this.heartbeat();
+    this.updateKeyState();
+    if (!this.opts.bus.up) return;
+    if (this.degraded) {
+      void this.resubscribe();
+      return;
+    }
+    if (this.watchdog()) return;
+    const now = this.mono();
+    for (const room of this.rooms.values()) {
+      if (room.state !== 'open') continue;
+      if (room.dirty) {
+        room.dirty = false;
+        room.catchUp = { since: now, tries: 0 };
+        this.requestSync(room, true);
+        room.awarenessAnsweredAt = Number.NEGATIVE_INFINITY;
+        this.answerAwarenessQuery(room);
+      } else if (room.catchUp && now - room.catchUp.since >= SYNC_REQUEST_INTERVAL_MS) {
+        // Unanswered (throttled, or the answer was lost): ask again, a few times (§16.2 E3).
+        if (room.catchUp.tries >= SYNC_RETRIES) {
+          room.catchUp = undefined;
+          continue;
+        }
+        room.catchUp = { since: now, tries: room.catchUp.tries + 1 };
+        this.metrics.syncRetries++;
+        this.requestSync(room, true);
+      }
+    }
+  }
+
+  /**
+   * Redis sends every message back to its publisher's own subscription. When ours stop coming
+   * back (a subscription dropped without the connection closing, a half-open socket after a long
+   * blackhole), or every publish fails for as long while the connections look up (a blackhole:
+   * commands time out, nothing closes), the bus is treated as lost: the subscriber reconnects and everything is
+   * re-subscribed and caught up (§16.2 E1). Control: within 3 heartbeat periods; a document:
+   * within 3 periods of a publish there (at worst one anti-entropy round later).
+   */
+  private watchdog(): boolean {
+    const now = this.mono();
+    const limit = WATCHDOG_PERIODS * this.heartbeatMs;
+    const late = (since: number | undefined) => since !== undefined && now - since > limit;
+    if (late(this.echoWaits.get(CONTROL_CHANNEL)) || late(this.failingSince)) {
+      this.metrics.watchdogResets++;
+      this.opts.logger.warn(
+        late(this.failingSince)
+          ? 'fan-out: every publish fails although the bus looks up; reconnecting it'
+          : 'fan-out: own messages no longer come back; reconnecting the bus',
+      );
+      this.echoWaits.clear();
+      this.failingSince = undefined;
+      this.onBusLost();
+      this.opts.bus.reconnect();
+      return true;
+    }
+    for (const room of this.rooms.values()) {
+      if (room.state !== 'open' || !late(this.echoWaits.get(room.channel))) continue;
+      this.metrics.watchdogResets++;
+      this.logOnce(`watchdog:${room.name}`, () =>
+        this.opts.logger.warn(
+          { room: room.name },
+          'fan-out: document channel silent; re-subscribing',
+        ),
+      );
+      this.echoWaits.delete(room.channel);
+      room.subscribed = false;
+      this.subscribedChannels.delete(room.channel);
+      this.degraded = true;
+    }
+    if (this.degraded) void this.resubscribe();
+    return this.degraded;
+  }
+
+  /** Starts waiting for an echo on the channel, unless already waiting. */
+  private armEcho(channel: string, room: string): void {
+    if (channel !== CONTROL_CHANNEL && !this.rooms.get(room)?.subscribed) return;
+    if (!this.echoWaits.has(channel)) this.echoWaits.set(channel, this.mono());
+  }
+
+  /** One of our own messages came back: that subscription works. */
+  private noteEcho(channel: string): void {
+    this.echoWaits.delete(channel);
+  }
+
+  /** Every document's channel is subscribed (the control channel: in the barrier just passed). */
+  private fullySubscribed(): boolean {
+    for (const room of this.rooms.values()) {
+      if (!this.subscribedChannels.has(room.channel)) return false;
+    }
+    return true;
+  }
+
+  private heartbeat(): void {
+    this.metrics.heartbeatsSent++;
+    const ids = this.opts.keyring.ids.map((id) => Buffer.from(id, 'hex'));
+    void this.publish(CONTROL_CHANNEL, MessageType.HEARTBEAT, '', encodeHeartbeat(ids));
+  }
+
+  /** Anti-entropy (§6.5): every open document asks for what it may have missed. */
+  private antiEntropy(): void {
+    if (this.stopped || this.degraded || !this.opts.bus.up) return;
+    for (const room of this.rooms.values()) {
+      if (room.state !== 'open') continue; // (subscribed: not degraded, so every room is)
+      if (this.requestSync(room, false)) this.metrics.antiEntropyRounds++;
+    }
+  }
+
+  private onHeartbeat(sender: Buffer, payload: { acceptedKeyIds: Buffer[] }): void {
+    const hex = sender.toString('hex');
+    this.metrics.heartbeatsReceived++;
+    const acceptsOurKey = payload.acceptedKeyIds.some((id) =>
+      id.equals(this.opts.keyring.active.id),
+    );
+    this.peers.delete(hex); // re-inserted last: the map stays ordered by when we heard it
+    this.peers.set(hex, { seen: this.mono(), acceptsOurKey });
+    if (!acceptsOurKey) {
+      this.logOnce(`peer-rejects-key:${hex}`, () =>
+        this.opts.logger.error(
+          {
+            sender: hex,
+            ourKey: this.opts.keyring.active.idHex,
+            theyAccept: payload.acceptedKeyIds.map((id) => id.toString('hex')),
+            alert: 'fanout_key_mismatch',
+          },
+          'fan-out key mismatch: a peer does not accept the key this instance signs with',
+        ),
+      );
+    }
+    this.updateKeyState();
+  }
+
+  /**
+   * A control message signed with a key not accepted here: a peer with other keys (§3.5). Its
+   * sender and key ids come from the unauthenticated header: they are only logged and shown.
+   */
+  private noteUnknownKey(message: Buffer): void {
+    // (`unknown-key` comes after the size checks: the header is all there.)
+    const sender = message.subarray(16, 32).toString('hex');
+    const keyId = message.subarray(8, 16).toString('hex');
+    // A live peer proves its id with every authenticated heartbeat: a header claiming it is
+    // someone else's (§16.2 E5). (A restarted instance has a new id.)
+    if (this.isLivePeer(sender)) return;
+    if (!this.unknownKeyPeers.has(sender)) {
+      const now = this.mono();
+      const w = this.unknownKeyWindow;
+      if (now - w.start >= LOG_INTERVAL_MS) {
+        w.start = now;
+        w.added = 0;
+      }
+      // Bounded in number and in rate: the existing entries already make the state `key-mismatch`.
+      if (this.unknownKeyPeers.size >= MAX_UNKNOWN_KEY_PEERS) return;
+      if (w.added >= MAX_NEW_UNKNOWN_KEY_PEERS_PER_MINUTE) return;
+      w.added++;
+    }
+    this.unknownKeyPeers.set(sender, { keyId, seen: this.mono() });
+    this.logOnce(`key-mismatch:${sender}`, () =>
+      this.opts.logger.error(
+        {
+          sender,
+          keyId,
+          accepting: this.opts.keyring.ids,
+          alert: 'fanout_key_mismatch',
+        },
+        `fan-out key mismatch: instance ${sender} signs with key ${keyId}, not accepted here`,
+      ),
+    );
+    this.updateKeyState();
+  }
+
+  /** Forgets silent peers and works out whether keys mismatch; resyncs when they match again. */
+  private updateKeyState(): void {
+    this.forgetSilentPeers();
+    const mismatch =
+      this.unknownKeyPeers.size > 0 || [...this.peers.values()].some((p) => !p.acceptsOurKey);
+    if (mismatch && !this.keyMismatch) this.metrics.keyMismatchEvents++;
+    if (!mismatch && this.keyMismatch) {
+      this.opts.logger.info('fan-out: keys match again; catching up every document');
+      this.resyncAll(false);
+    }
+    this.keyMismatch = mismatch;
+    this.metrics.keyMismatch = mismatch ? 1 : 0;
+  }
+
+  /** Peers not heard from for three heartbeat periods are gone. */
+  private forgetSilentPeers(): void {
+    const now = this.mono();
+    const ttl = 3 * this.heartbeatMs;
+    for (const [hex, p] of this.peers) if (now - p.seen > ttl) this.peers.delete(hex);
+    for (const [hex, p] of this.unknownKeyPeers) {
+      if (now - p.seen > ttl) this.unknownKeyPeers.delete(hex);
+    }
+  }
+
+  private isLivePeer(hex: string): boolean {
+    const p = this.peers.get(hex);
+    return p !== undefined && this.mono() - p.seen <= 3 * this.heartbeatMs;
+  }
+
+  /** Live peers, counted without changing anything (`/health` must not have effects, E5). */
+  private livePeers(): number {
+    let n = 0;
+    for (const hex of this.peers.keys()) if (this.isLivePeer(hex)) n++;
+    return n;
+  }
+
+  /** For `/health`: degraded states are reported, never a failure (D6). */
+  health(): FanoutHealth {
+    // (The key state is the tick's, at most one heartbeat period old: reading changes nothing.)
+    const state = this.stopped
+      ? 'stopped'
+      : this.degraded || !this.opts.bus.up
+        ? 'bus-down'
+        : this.keyMismatch
+          ? 'key-mismatch'
+          : 'ok';
+    return { state, peers: this.livePeers() };
+  }
+
+  /**
+   * Which keys are in play, for `/metrics` (not `/health`, which load balancers and anyone who
+   * reaches the port can read: the state alone is reported there, §16.2).
+   */
+  keyStatus(): FanoutKeyStatus {
+    return {
+      activeKeyId: this.opts.keyring.active.idHex,
+      acceptedKeyIds: this.opts.keyring.ids,
+      unknownKeyPeers: [...this.unknownKeyPeers]
+        .slice(0, 10)
+        .map(([sender, p]) => ({ sender, keyId: p.keyId })),
+      peersRejectingOurKey: [...this.peers]
+        .filter(([, p]) => !p.acceptsOurKey)
+        .slice(0, 10)
+        .map(([hex]) => hex),
+    };
   }
 
   // ---- storing remote changes -----------------------------------------------------------------
@@ -941,6 +1474,7 @@ export class Fanout implements Extension {
     room.storeTimer = undefined;
     for (const resolve of room.syncWaiters.splice(0)) resolve();
     this.remote.forget(room.name);
+    this.echoWaits.delete(room.channel);
     void this.reconcile(room.channel).catch(() => undefined);
   }
 
@@ -954,8 +1488,10 @@ export class Fanout implements Extension {
       const wanted = !this.stopped && this.rooms.has(channel.slice(CHANNEL_PREFIX.length));
       const have = this.subscribedChannels.has(channel);
       if (wanted && !have) {
+        const losses = this.losses;
         await this.opts.bus.subscribe(channel);
-        this.subscribedChannels.add(channel);
+        // Acknowledged by a connection that has dropped since: that subscription is gone.
+        if (this.losses === losses) this.subscribedChannels.add(channel);
       } else if (!wanted && have) {
         this.subscribedChannels.delete(channel);
         await this.opts.bus.unsubscribe(channel);
@@ -986,7 +1522,11 @@ export class Fanout implements Extension {
     const now = this.mono();
     const last = this.logged.get(key);
     if (last !== undefined && now - last < LOG_INTERVAL_MS) return;
-    if (this.logged.size > 10_000) this.logged.clear();
+    if (this.logged.size >= 10_000) {
+      // Forget what may be logged again anyway; if still full, don't track (or log) a new key.
+      for (const [k, at] of this.logged) if (now - at >= LOG_INTERVAL_MS) this.logged.delete(k);
+      if (this.logged.size >= 10_000) return;
+    }
     this.logged.set(key, now);
     log();
   }
@@ -1020,10 +1560,17 @@ function sizeOf(payload: Extract<DocPayload, { type: 1 | 3 | 4 }>): number {
     : payload.update.byteLength;
 }
 
-/** Whether an update carries any struct or deletion (not the 2-byte empty update). */
-function hasContent(update: Uint8Array): boolean {
-  const decoded = Y.decodeUpdate(update);
-  return decoded.structs.length > 0 || decoded.ds.clients.size > 0;
+/**
+ * Whether the second half of a delta would tell the responder nothing (§16.2 E6): `ours` (our
+ * diff from its state vector) has no struct, and every deletion in it is already in `theirs`
+ * (the responder's reply, which carries its whole delete set).
+ */
+function lacksNothing(ours: Uint8Array, theirs: Uint8Array): boolean {
+  const mine = Y.decodeUpdate(ours);
+  if (mine.structs.length > 0) return false;
+  if (mine.ds.clients.size === 0) return true;
+  const known = Y.decodeUpdate(theirs).ds;
+  return Y.equalDeleteSets(Y.mergeDeleteSets([known, mine.ds]), known);
 }
 
 /** Sets a throttle timestamp, dropping entries older than a second once the map grows. */
@@ -1032,4 +1579,14 @@ function remember(map: Map<string, number>, key: string, now: number): void {
     for (const [k, at] of map) if (now - at >= SYNC_REPLY_INTERVAL_MS) map.delete(k);
   }
   map.set(key, now);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms).unref());
+}
+
+/** The throttle key of a catch-up answer: who asks, from which state, of which version of ours. */
+function replyKey(peer: Buffer, stateVector: Uint8Array, version: number): string {
+  const sv = createHash('sha256').update(stateVector).digest('base64url').slice(0, 22);
+  return `${peer.toString('hex')}:${version}:${sv}`;
 }
