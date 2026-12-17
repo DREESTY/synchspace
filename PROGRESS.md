@@ -1091,6 +1091,50 @@ findings draft.
 
   Details: spec §18.
 
+### M5 — load harness and performance baseline (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+- **What it does:** measures; changes no behaviour. No dependency, migration or infrastructure.
+  Spec §19.
+- **Built:**
+  - `/metrics`: persistence, delivery-lag and validation percentiles, plus process memory, CPU
+    and event-loop figures (per read);
+  - the load harness `apps/collab/load/` (`npx tsx load/run.ts [smoke|full]`): real collab
+    processes with production timings, real Postgres and Redis, WebSocket clients, the signed
+    revocation heartbeat. It runs 16 scenarios;
+  - `load/validate-bench.ts`;
+  - the CI smoke test `test/integration/load-smoke.test.ts`;
+  - the backend `RevocationThroughputMeasurement` (off unless `-Dsyncspace.measure=true`).
+- **Baseline (one Windows laptop; local figures, not production capacity):**
+  - propagation p95 6–11 ms and p99 12–50 ms with 200 users on 1–3 instances;
+  - 1 000 documents and 2 000 connections per instance: p99 210 ms, 241 MiB, 26 % CPU;
+  - acknowledgements p95 ≤ 2.15 s;
+  - a 15 s Redis outage converged 1.3 s after Redis returned; an instance kill was repaired in
+    74 ms; nothing was lost;
+  - Redis CPU ≤ 3.6 %.
+  - §5.2 targets: met locally, except:
+    - 50 + 150 clients on one document (the single harness process saturates);
+    - reconnect with client backoff (not modelled).
+- **M2 findings:**
+  - the 1 MiB validation figure was not the worst case. Dense updates of that size block the
+    event loop for ≈ 370–600 ms (D-M5-1);
+  - Ed25519 signs ≈ 750/s on a quiet machine (≈ 234/s under load), and the publisher drains
+    ≈ 300 events/s (D-M5-3);
+  - the catch-up budget can be exhausted by a fan-out key holder using many sender ids. Honest
+    first syncs fell back to the database 8/8 times (D-M5-2);
+  - silent loss was closed in M4.
+- **Found and fixed during M5 (harness):** no revocation heartbeat. Every write waited for an
+  authorization; at 2 000 connections per instance the server refused 278 sessions fail-closed.
+  The baseline was re-run with the heartbeat.
+- **Independent review:** 19 items (4 high, 5 medium, 10 low), every figure-affecting one fixed
+  before the final run (spec §19.6).
+- **For owner decision:** D-M5-1 to D-M5-4 (spec §19.5). The §5.2 targets are to be confirmed
+  or revised.
+- **Results, 2026-12-17:**
+  - collab unit 395/395 and integration 135/135;
+  - fan-out coverage gate 100 %;
+  - M5 mutations 15/15 killed;
+  - backend `verify` 477 tests, 0 failures (the measurement class runs only when named with `-Dtest`);
+  - typecheck, ESLint and Prettier clean.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)

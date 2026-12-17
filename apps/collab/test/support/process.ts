@@ -68,7 +68,7 @@ export async function spawnCollab(
   const output: string[] = [];
   const keep = (chunk: Buffer) => {
     for (const line of chunk.toString().split('\n')) if (line.trim()) output.push(line);
-    if (output.length > 400) output.splice(0, output.length - 400);
+    if (output.length > 20_000) output.splice(0, output.length - 20_000);
   };
   child.stdout!.on('data', keep);
   child.stderr!.on('data', keep);

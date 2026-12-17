@@ -1,6 +1,6 @@
 # Phase 5 — Signed Redis Fan-out: Architecture & Security Specification
 
-> **DRAFT, revision 2 (2026-12-15), for owner review.** Sections 13–18 record what has been
+> **DRAFT, revision 2 (2026-12-15), for owner review.** Sections 13–19 record what has been
 > built on branch `phase-5-m2ab-fanout-core` since then. No migration or dependency was added.
 >
 > **Owner review of revision 1 (2026-12-15):**
@@ -1957,3 +1957,251 @@ introductions; the reply counter; the order of health states; M3 presence on for
 | Crashed instance's last stored edit reached a peer (anti-entropy 5 s) | 4.9 s after the kill |
 | Random kills: acknowledged edits stored | 5/5 runs, every acknowledged edit (0–36 per run) and every resent one |
 | Silent peer forgotten (and its presence removed) | 15–20 s (checked once per heartbeat) |
+
+## 19. M5 as implemented: load harness and performance baseline (2026-12-17, DRAFT until reviewed)
+
+M5 measures; it changes no behaviour. No dependency, migration or infrastructure was added, and
+nothing was optimised. Every figure below comes from **one Windows laptop** (Intel i5-1135G7,
+4 cores / 8 threads, 16 GiB; Node 22.17.1; JDK 21.0.13; Postgres and Redis in Docker Desktop).
+Clients, the fake backend and the harness share one Node process. These are **local baselines
+for comparison between versions, not production capacity**.
+
+### 19.1 What was built
+
+- **`/metrics` additions** (`src/stats.ts`, `src/metrics.ts`, `src/fanout/fanout.ts`):
+  - `persistMs`, `fanout.deliveryLagMs` (envelope `sentAt` to receipt, UPDATE messages; wall
+    clocks, so skew between hosts shows in it) and `fanout.validateMs`: nearest-rank
+    percentiles of the last 2 048 samples, count and maximum of all;
+  - `process`: RSS, heap, CPU time, and event-loop delay and utilization **since the previous
+    read** (the delay histogram has a floor of the timer resolution, ≈ 15 ms on Windows).
+  - No content, names, tokens or keys. Sampling only; no code path changed.
+- **The harness** (`apps/collab/load/`, not shipped): `npx tsx load/run.ts [smoke|full]
+  [scenario…]`.
+  - Real collab instances (separate processes in `full`, with the **production** persistence
+    and fan-out timings: debounce 500/2 000 ms, remote store delay 2 000 ms, recheck 60 s), real
+    Postgres and Redis, real WebSocket clients (`TestClient`), the fake backend of the
+    integration tests, and the backend's **signed revocation heartbeat every second**.
+  - Propagation: each edit carries a token, every other client records when it sees it; the
+    expected and missing counts are reported with the percentiles.
+  - Acknowledgement latency (edit → the `persisted` message that covers it), per-instance CPU,
+    memory and event loop, Redis server CPU, commands and bytes (`INFO`), stored rows and bytes.
+  - Scenarios: Redis round trip, 40 documents × 5 users on 1, 2 and 3 instances, 30 writers on
+    one document (steady and bursty), a 3 MB document, ≈ 1 MiB updates (plain and the M2
+    marked case), presence, a 200-client reconnect storm, a 15 s Redis outage, an instance
+    killed (TerminateProcess) under load, a catch-up flood, 1 000 documents per instance,
+    50 editors + 150 readers on one document, a 5-minute session.
+  - `load/validate-bench.ts`: validation cost by update shape.
+  - Results are written to `load/results/` (ignored by git).
+- **CI smoke**: `test/integration/load-smoke.test.ts` runs the `smoke` profile (in-process,
+  small) for 5 scenarios and checks convergence, no missing propagation, no lost edit after an
+  outage, no storm failure, and generous latency limits.
+- **Backend measurement**: `RevocationThroughputMeasurement` (JUnit, off unless
+  `-Dsyncspace.measure=true`, needs the local Redis): signing cost and the publisher queue
+  under bursts.
+
+### 19.2 Baseline (full profile, 2026-12-17)
+
+All runs converged; **no expected propagation sample was missing in any scenario**, and no
+acknowledged edit was missing from the database after the outage or the kill.
+
+| Scenario | Propagation p50 / p95 / p99 (ms) | Acknowledged p50 / p95 / p99 (ms) | Per instance CPU · RSS max · loop delay p99 (worst second) |
+|---|---|---|---|
+| 40 docs × 5 users, 1 instance, 200 edits/s | 2.0 / 6.0 / 11.9 | 1 026 / 2 145 / 2 350 | 25 % · 147 MiB · 80 ms |
+| same, 2 instances | 3.3 / 7.8 / 23.3 | 757 / 2 006 / 2 281 | 25–26 % · 144 MiB · 44 ms |
+| same, 3 instances | 3.9 / 10.7 / 50.4 | 571 / 1 586 / 2 068 | 25–26 % · 144 MiB · 54–130 ms |
+| 30 writers, one document, steady | 9.7 / 36.1 / 51.1 | — | 13 % · 148 MiB · 25 ms |
+| 30 writers, bursts of 600 edits | 38.5 / 108 / 143 | — | 8 % · 144 MiB · 25 ms |
+| 1 000 documents and 2 000 connections per instance (2 instances), 100 edits/s | 3.3 / 9.9 / 210 | 529 / 568 / 923 | 26 % · 241 MiB · 238 ms |
+| 50 editors + 150 readers, one document (**harness-bound**, see 19.4) | 162 / 669 / 962 | 1 470 / 2 718 / 3 339 | 12–13 % · 144 MiB · 65 ms |
+| 5-minute session, 20 documents | 3.0 / 4.9 / 5.8 | — | 4.5 % · RSS 123→132 and 96→106 MiB |
+| Presence, across instances (100 samples) | 3.7 / 5.2 / 7.6 | — | — |
+
+| Other measurement | Result |
+|---|---|
+| Redis publish→receive, 200 B / 64 KiB | p50 0.4 / 50 ms, p99 0.9 / 69 ms |
+| Fan-out delivery lag (envelope to receipt), 3 instances | p50 1–2 ms, p99 43–51 ms |
+| Validation of a peer's update (normal edits) | p50 0.03 ms, p99 ≤ 0.4 ms |
+| Persistence (one append) | p50 5.8–6.7 ms, p99 34–154 ms |
+| Rows appended per edit (1 / 2 / 3 instances) | 0.11 / 0.32 / 0.56 (≤ instances, D4); 2.0 at 1 000 docs (one edit per document per batch) |
+| Stored footprint per edit (snapshot + log, after the run) | 20 / 44 / 68 bytes |
+| Redis server CPU, worst scenario | 3.6 % (≈ 200 commands/s, 198 KiB/s out) |
+| 3 MB document: first open on a second instance / a second client | 178 ms / 53 ms |
+| ≈ 900 KB plain update: to a client on the other instance; validation | 61 ms; 2.8 ms |
+| ≈ 972 KB marked update (M2 case): same | 229 ms; 22 ms (M2 measured 72 ms) |
+| Reconnect storm, 200 clients at once | all resynced, p50 730 ms, max 1.72 s; 116 authorizations/s |
+| 15 s Redis outage, 4 writers × 5 documents | converged 1.32 s after Redis returned; 0 lost |
+| Instance killed under load (3 instances) | clients moved in ≤ 49 ms; a marker everywhere 74 ms after the kill; 0 lost |
+| Opening 2 000 connections per instance | 46 s at 10 concurrent opens (harness-paced) |
+
+Validation by shape (`load/validate-bench.ts`, empty target, median of 15 after 3 warm-ups;
+validation is synchronous, so this is event-loop time):
+
+| Shape | Bytes | Validate p50 / p95 (ms) | Throughput | Apply p50 (ms) |
+|---|---|---|---|---|
+| plain text, one paragraph | 1 000 050 | 3.1 / 18 | 323 MB/s | 2.0 |
+| M2 case: 200 marked paragraphs | 1 023 780 | 16 / 32 | 64 MB/s | 9.2 |
+| 4 000 / 8 000 / 16 000 small paragraphs | 0.25 / 0.49 / 0.99 MB | 103 / 185 / **371** | 2.4–2.7 MB/s | 55 / 122 / 234 |
+| formatting changing on every character, 5 000 / 10 000 / 20 000 chars | 0.23 / 0.47 / 0.96 MB | 150 / 311 / **599** | 1.5 MB/s | 69 / 132 / 294 |
+| lists nested 200 deep | 816 981 | 6.3 (refused: too deep) | — | — |
+
+Backend revocation signing (`RevocationThroughputMeasurement`, SunEC Ed25519, one thread):
+
+| | Quiet machine | While the load harness ran |
+|---|---|---|
+| Cold (first 200 signatures) | 3.3 ms each | 3.8 ms |
+| Warm | 1.15 ms p50, 2.7 ms p99: **≈ 750 signatures/s** | 4.2 ms p50: ≈ 234/s |
+| `Signature.getInstance` + `initSign` per call vs one initialised `Signature` | 1.48 vs 1.44 ms: not the cost | — |
+| Publisher (sign + Redis publish, one worker), bursts of 1 000 / 3 000 events from 8 threads | drained at ≈ 298 events/s: 3.4 s / 10.1 s; max queue depth 995 / 2 996 (capacity 10 000); 0 dropped | 125 / 82 events/s |
+
+### 19.3 The M2 findings, investigated
+
+1. **≈ 1 MiB update validated in 72 ms.** The M2 case now measures 16–22 ms. It was not the
+   worst case: updates of the same size made of many small items cost **≈ 370 ms (small
+   paragraphs) to ≈ 600 ms (per-character formatting)** of blocked event loop, and applying them
+   costs as much again. Validation runs at 1.5–2.7 MB/s for dense structure; the 1 MiB byte
+   limit is therefore not a time limit. Every client with edit access can send such an update,
+   one per message. **Recommendation (owner decision, §19.5):** bound the number of items per
+   update (not only bytes), or validate large updates off the event loop. Not changed in M5.
+2. **Ed25519 signing ≈ 270 messages/s per backend instance.** The cost is the JDK's Ed25519
+   itself: re-creating the `Signature` per call costs < 3 %. A quiet machine signs ≈ 750/s;
+   under CPU contention it fell to ≈ 234/s. The publisher's single worker (sign, then publish)
+   drains ≈ 300 events/s, so a burst of 3 000 per-user revocations takes ≈ 10 s to leave the
+   backend (queue capacity 10 000, nothing dropped). Workspace- and document-scope events are
+   one message each. **Recommendation:** if bulk per-user revocation matters, sign on several
+   threads (no dependency) before considering another provider (a dependency, needs approval).
+3. **Silent subscription loss delaying peers.** Closed in M4 (≈ 4.7 s); in this baseline a 15 s
+   outage converged 1.3 s after Redis returned, and a killed instance's peers had everything in
+   74 ms.
+4. **Catch-up budgets exhausted by excessive requests: confirmed.** A holder of the fan-out key
+   publishing signed `SYNC_REQUEST`s (empty state vector, the costliest answer):
+
+   | Flood | Honest first syncs answered | Responder CPU while flooded |
+   |---|---|---|
+   | none | 8/8 (p50 77 ms) | 5 % |
+   | 200/s, one sender id | 8/8 | 2 % |
+   | 200/s, 64 sender ids | **0/8** (initial-sync timeouts 8/8) | 10.5 % |
+   | 1 000/s, 64 sender ids | **0/8** | 10.9 % |
+
+   The per-sender budget is bypassed by inventing sender ids, and the per-room reply budget
+   (128) is then spent on the attacker. The cost to the responder stays small (≤ 11 % CPU, no
+   loop stall). The honest instance does not fail: its first sync times out after 1 s and it
+   serves the database state (M4 reports `catching-up` for an unanswered catch-up while peers
+   hold the document; health was not sampled in this scenario). Edits still unstored on
+   the other instance reach it with the next anti-entropy round or the next stored change (M4
+   reconciliation). Only a holder of the fan-out key can do this (an insider or a compromised
+   instance), which the threat model already treats as able to corrupt documents.
+   **Recommendation:** answer only sender ids introduced by a heartbeat, and give newly
+   introduced peers priority over the rest of the budget.
+
+### 19.4 Reading these numbers
+
+- **Harness-bound results.** In "50 editors + 150 readers" the harness's own event loop was
+  92 % busy (loop delay p99 463 ms) while the two instances were 11 % busy: the latencies there
+  are the harness's. One client process cannot measure that scenario; several load processes
+  could. The 1 000-document run kept the harness at 16 %.
+- **A harness defect found and fixed during M5.** The first full runs had no revocation
+  heartbeat, so collab trusted no write lease. Every write more than 3 s after a check waited
+  for an authorization from the fake backend, which shares the harness process, so latencies
+  were inflated. At 2 000 connections per instance those checks took more than 5 s, and the
+  server closed 278 sessions with `4503 unavailable` (fail-closed, as designed: the refused
+  edits were never acknowledged). All figures above are from runs with the heartbeat, as in
+  production.
+- **What is not measured.**
+  - The backend's CPU and memory under collaboration load: the fake backend stands in for it.
+    Only signing was measured.
+  - The web client's reconnect backoff (the harness reconnects at once), so the §5.2 "95 %
+    reconnected within 10 s" target is not measured end to end.
+  - Periodic re-checks were off in the 1 000-document run (thousands of authorizations a
+    minute to the in-process fake backend).
+  - Collab runs through `tsx` with `NODE_ENV=test`, not the built output: memory includes the
+    loader.
+- **Variance.** This laptop's figures moved 2–3× with background load (signing: 750/s quiet,
+  234/s under load). Compare runs on the same machine only, and repeat before acting.
+
+### 19.5 Against the §5.2 targets, and decisions for the owner
+
+| §5.2 target | Measured here | Verdict (local) |
+|---|---|---|
+| 50 editors + 150 readers on one document, 2 instances | runs and converges; latencies harness-bound | **not measurable** with one harness process |
+| 1 000 documents, 2 000 connections per instance | done: 241 MiB, 26 % CPU | met |
+| Propagation same instance p95 < 100 ms; across p95 < 250, p99 < 500 ms | 6 ms; 8–11 ms p95, 23–50 ms p99 (210 ms p99 at 1 000 documents) | met |
+| Acknowledgement p95 < 2.5 s | 0.57–2.15 s (2.7 s in the harness-bound run) | met except the harness-bound run |
+| Reconnection after an instance dies | moved and current in < 0.1 s, nothing lost (without client backoff) | partly measured |
+| Recovery after Redis returns < 5 s | 1.3 s | met |
+| CPU < 70 % of a core per instance | ≤ 26 % | met |
+| RSS < 512 MB at 1 000 documents | 241 MiB | met |
+| Redis CPU < 50 % | ≤ 3.6 % | met |
+| Rows per change ≤ instances | 0.11–0.56 (2.0 at 1 000 docs, 2 instances) | met |
+
+Decisions requested (nothing implemented):
+
+- **D-M5-1:** validation time is not bounded by the 1 MiB byte limit (≈ 600 ms for dense
+  structure). Bound items per update, validate off the event loop, or accept.
+- **D-M5-2:** catch-up replies only to introduced senders, new peers first (§19.3 item 4).
+- **D-M5-3:** revocation signing on more than one thread if bulk per-user revocation must
+  leave the backend faster than ≈ 300 events/s.
+- **D-M5-4:** confirm or revise the §5.2 targets from this baseline; a multi-process harness is
+  needed before the 200-client document target can be judged.
+
+### 19.6 Independent review of M5 and fixes
+
+A read-only reviewer reported 19 items. The ones that made figures wrong (all fixed, and the
+baseline re-run afterwards):
+
+1. **High:** the large-update wait compared empty texts, so it reported ≈ 0 ms. Fixed: it waits
+   for state-vector equality, on a fresh pair of instances per shape.
+2. **High:** "converged after kill" included the rest of the writing period. Fixed: a marker per
+   document after the kill. Clients now move in parallel and are matched by exact URL.
+3. **High:** event-loop delay never reset and was read as one lifetime figure. Fixed: per-read
+   windows, utilization added, idle floor documented. Per-shape figures come from fresh
+   instances.
+4. **High:** the full profile ran with the test timings (debounce 50 ms, remote store 0 ms).
+   Fixed: production timings, and counters are read only after the remote store delay.
+5. **Medium:** the 15 ms timer granularity inflated presence and large-update waits. Fixed:
+   event-loop-turn polling for those measurements.
+6. **Medium:** missing samples went unnoticed and harness load was invisible. Fixed: expected
+   and missing counts; harness loop delay and utilization reported.
+7. **Medium:** in-process mode reported process-wide figures per instance. Fixed: marked
+   `sharedProcess`.
+8. **Medium:** catch-up flood CPU was diluted by idle time. Fixed: measured only while the
+   flood runs; the other instance's replies reported.
+9. **Medium:** the Java timer lookup was ambiguous (published or failed). Fixed: the
+   `outcome=published` tag, and assertions that every event was sent and none dropped.
+10. **Low/medium:** the cold signing figure depended on test order. Fixed: `@Order`.
+11. **Low:** rates, footprint naming, counters read while seeds were in flight. Fixed: rate over
+    the writing time, `footprintBytesPerEdit`, seeds settle first.
+12. **Low:** percentile rank one too high. Fixed: nearest rank.
+13. **Low:** negative delivery lag showed as max 0. Fixed.
+14. **Low:** the deadline was reported as a figure. Fixed: `converged` flags.
+15. **Low:** test quality. Fixed: the smoke test checks missing samples, that the outage really
+    happened, and storm completeness.
+16. **Low:** comments and process-mode notes. Fixed or recorded in §19.4.
+
+Not changed:
+- `/metrics` stays unauthenticated on the collab port, as before M5. It now also shows process
+  figures.
+- Percentile windows of 2 048 samples (documented).
+- The reviewer's claim that the fake backend's call list counts more than authorizations: it
+  counts authorizations only.
+
+Found while running (fixed in the harness, §19.4): the missing revocation heartbeat. Also,
+Windows refused a process start once (exit 0xC0000142); the harness now retries it and says so.
+
+### 19.7 Results (2026-12-17)
+
+- Collab unit: 395/395 (22 files). New: `test/stats.test.ts` (8 tests), and assertions on the
+  fan-out samples in `test/fanout/fanout.test.ts`.
+- Integration: 135/135 (13 files, real Postgres and Redis), including the new
+  `test/integration/load-smoke.test.ts`.
+- Fan-out coverage gate: 100 % (1600/1600 statements, 884/884 branches, 265/265 functions,
+  1354/1354 lines).
+- Mutation checks (M5's production changes): 15 mutants, all killed.
+  - 11 in `src/stats.ts`: one survivor of the first run (the last slot of a full buffer never
+    used) was killed by a new test.
+  - 3 on the fan-out sampling lines.
+  - 1 on the persistence sample.
+- Typecheck, ESLint and Prettier clean.
+- Full load profile: every scenario converged, with no missing sample (§19.2). The results JSON
+  stays local (`load/results/`, ignored).
+- Backend `./mvnw -B -ntp verify`: 477 tests, 0 failures. The measurement class is not matched by
+  Surefire's default patterns and is gated by `-Dsyncspace.measure=true`; run by name it passes 3/3.

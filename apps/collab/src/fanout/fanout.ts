@@ -1,3 +1,4 @@
+import { Samples } from '../stats.js';
 import { STORED_ORIGIN } from '../origins.js';
 import { createHash } from 'node:crypto';
 import type {
@@ -467,6 +468,9 @@ export class Fanout implements Extension {
   /** A subscription is missing (bus lost, or a subscribe failed): re-subscribe when possible. */
   private degraded = false;
   private lostAt: number | undefined;
+  /** Recent samples for `/metrics` (M5). */
+  private readonly deliveryLag = new Samples();
+  private readonly validateSamples = new Samples();
   private losses = 0;
   private resubscribing: Promise<void> | undefined;
   private resubscribeAgain = false;
@@ -486,6 +490,7 @@ export class Fanout implements Extension {
       onQuarantine: (sender, reason, room) => this.onQuarantine(sender, reason, room),
       now: this.mono,
       onValidate: (ms) => {
+        this.validateSamples.add(ms);
         this.metrics.validations++;
         this.metrics.validateMsTotal += ms;
         if (ms > this.metrics.validateMsMax) this.metrics.validateMsMax = ms;
@@ -565,6 +570,8 @@ export class Fanout implements Extension {
       rejected: { ...this.metrics.rejected },
       deferralDrops: { ...this.metrics.deferralDrops },
       invalidContentBy: { ...this.metrics.invalidContentBy },
+      deliveryLagMs: this.deliveryLag.summary(),
+      validateMs: this.validateSamples.summary(),
       validateMsAvg: this.metrics.validations
         ? Math.round((validateMsTotal / this.metrics.validations) * 100) / 100
         : 0,
@@ -842,6 +849,8 @@ export class Fanout implements Extension {
       const decoded = decodePayload(e, this.opts.limits);
       if (!decoded.ok) return this.reject('malformed', e.senderId, channel);
       const payload = decoded.payload;
+      // Publish to receipt, wall clocks (Redis and the event loop, plus any clock skew; M5).
+      if (payload.type === MessageType.UPDATE) this.deliveryLag.add(this.wall() - e.sentAt);
 
       // The envelope admits control types only on the control channel, and only them there.
       if (payload.type === MessageType.HEARTBEAT) return this.onHeartbeat(e.senderId, payload);

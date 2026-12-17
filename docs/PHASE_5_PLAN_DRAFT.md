@@ -475,6 +475,13 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 - **Risks:** upstream resync gaps (Option 1); flaky timing; use seeded, bounded waits.
 
 ### M5 — Load harness and baseline
+
+> **Implemented 2026-12-17** (branch `phase-5-m2ab-fanout-core`, not pushed): specification §19
+> (harness, `/metrics` additions, the local baseline, the M2 findings investigated, decisions
+> D-M5-1 to D-M5-4). Measurement only; no behaviour changed. §5.2 targets: met locally except
+> the 200-client document (harness-bound, not measurable with one load process) and reconnect
+> with client backoff (not modelled). The targets await owner confirmation. The outline below
+> is the original plan.
 - **Objective:** measure before tuning.
 - **Collab:** `/metrics` additions (propagation and fan-out counters, CPU and memory); the load
   generator from `TestClient` (`apps/collab/load/`, not shipped).
