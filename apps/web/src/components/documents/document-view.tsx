@@ -48,10 +48,17 @@ export function DocumentView({ documentId }: { documentId: string }) {
   const create = useCreatePage(ws);
   const [sharing, setSharing] = useState(false);
   const qc = useQueryClient();
-  // The server closed the page for us: what the tree and this page show is out of date too.
+  // The collaboration server closed this page for us (access withdrawn). The editor then shows
+  // why, and how many changes couldn't be saved. What the tree shows is out of date too, so it
+  // is refreshed; this page's own refetch now fails (404), and that must not replace the
+  // explanation with a generic "not available" (it did, within one round trip). Remembered per
+  // page: another page starts afresh.
+  const [lostId, setLostId] = useState<string>();
+  const lost = lostId === documentId;
   const onLostAccess = useCallback(() => {
+    setLostId(documentId);
     void qc.invalidateQueries({ queryKey: docKeys.all(ws.id) });
-  }, [qc, ws.id]);
+  }, [qc, ws.id, documentId]);
 
   const loaded = doc.data?.id;
   useEffect(() => {
@@ -70,7 +77,8 @@ export function DocumentView({ documentId }: { documentId: string }) {
       </LoadingRegion>
     );
 
-  if (doc.error || !doc.data) {
+  // (After a lost access the last data stays: React Query keeps it when a refetch fails.)
+  if (!doc.data || (doc.error && !lost)) {
     const notFound = doc.error instanceof ApiError && doc.error.status === 404;
     return (
       <EmptyState
@@ -93,6 +101,8 @@ export function DocumentView({ documentId }: { documentId: string }) {
 
   const d = doc.data;
   const title = untitled(d.title);
+  // Nothing on a page we lost may still act on it: the editor keeps its place (and its state).
+  const editable = canEdit(d.access) && !lost;
   const kids = children.data?.pages.flatMap((p) => p.items) ?? [];
 
   return (
@@ -101,11 +111,7 @@ export function DocumentView({ documentId }: { documentId: string }) {
         <div className="min-w-0 flex-1">
           <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight sm:text-3xl">
             <DocIcon emoji={d.iconEmoji} className="text-2xl sm:text-3xl" />
-            {canEdit(d.access) ? (
-              <PageTitle ws={ws} page={d} />
-            ) : (
-              <span className="truncate">{title}</span>
-            )}
+            {editable ? <PageTitle ws={ws} page={d} /> : <span className="truncate">{title}</span>}
           </h1>
           <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <Badge tone={d.visibility === 'PRIVATE' ? 'warning' : 'neutral'}>
@@ -122,28 +128,30 @@ export function DocumentView({ documentId }: { documentId: string }) {
             <span>Updated {formatDateTime(d.updatedAt)}</span>
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={() => setSharing(true)}>
-            <Share2 aria-hidden="true" /> Share
-          </Button>
-          <PageMenu
-            ws={ws}
-            page={d}
-            template={d.template}
-            triggerClassName="size-8 border border-border"
-            onTrashed={() =>
-              router.push(`/w/${ws.slug}/documents${d.template ? '/templates' : ''}`)
-            }
-          />
-        </div>
+        {!lost && (
+          <div className="flex shrink-0 items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setSharing(true)}>
+              <Share2 aria-hidden="true" /> Share
+            </Button>
+            <PageMenu
+              ws={ws}
+              page={d}
+              template={d.template}
+              triggerClassName="size-8 border border-border"
+              onTrashed={() =>
+                router.push(`/w/${ws.slug}/documents${d.template ? '/templates' : ''}`)
+              }
+            />
+          </div>
+        )}
       </header>
 
-      <AttachmentsProvider workspaceId={ws.id} documentId={d.id} canEdit={canEdit(d.access)}>
+      <AttachmentsProvider workspaceId={ws.id} documentId={d.id} canEdit={editable}>
         <DocumentEditor ws={ws} documentId={d.id} access={d.access} onLostAccess={onLostAccess} />
-        <AttachmentsPanel />
+        {!lost && <AttachmentsPanel />}
       </AttachmentsProvider>
 
-      {!d.template && (
+      {!d.template && !lost && (
         <section className="mt-8 border-t border-border pt-6" aria-labelledby="subpages">
           <div className="mb-3 flex items-center justify-between">
             <h2 id="subpages" className="text-sm font-medium text-muted-foreground">
@@ -183,7 +191,7 @@ export function DocumentView({ documentId }: { documentId: string }) {
         </section>
       )}
 
-      {sharing && (
+      {sharing && !lost && (
         <ShareDialog ws={ws} documentId={d.id} title={title} open onOpenChange={setSharing} />
       )}
     </article>

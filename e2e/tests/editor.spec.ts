@@ -8,6 +8,7 @@ import {
   docs,
   grantAccess,
   openPage,
+  pageReloadRefused,
   rawClients,
   status,
 } from '../support/documents';
@@ -207,7 +208,9 @@ test('revoking access closes the open page and nothing more reaches it', async (
   await page.keyboard.type('Draft by Eddie');
   await expect(status(page)).toHaveAttribute('data-status', 'saved');
 
+  const refused = pageReloadRefused(page, doc.id);
   await ok(await owner.api.delete(`${docs(ws.id)}/${doc.id}/access/${editor.api.userId}`));
+  await refused; // the page's own reload fails now: the explanation must outlast it
   await expect(page.getByText("You don't have access to this page anymore")).toBeVisible();
   await expect(body(page)).toHaveCount(0); // the content is gone from the screen
 
