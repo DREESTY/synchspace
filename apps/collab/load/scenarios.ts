@@ -1,4 +1,5 @@
 import { performance as perf } from 'node:perf_hooks';
+import { reconnectDelayMs } from '@syncspace/shared';
 import * as Y from 'yjs';
 import { contentString } from '../test/support/client.js';
 import { newId } from '../test/support/db.js';
@@ -59,6 +60,11 @@ export interface Profile {
   /** One busy document: editors and readers across two instances. */
   busyEditors: number;
   busyReaders: number;
+  /** Redis lost by every instance at once (M6): instances, and documents open on all of them. */
+  recoveryInstances: number;
+  recoveryDocs: number;
+  /** Clients on an instance killed at load (M6, §5.2 "reconnection after an instance dies"). */
+  killClients: number;
   /**
    * `production`: the default persistence and fan-out timings (persist debounce 500 / 2 000 ms,
    * remote store delay 2 000 ms, recheck 60 s). `test`: the integration tests' short ones.
@@ -92,6 +98,9 @@ export const PROFILES: Record<string, Profile> = {
     scaleClientsPerDoc: 2,
     busyEditors: 5,
     busyReaders: 10,
+    recoveryInstances: 3,
+    recoveryDocs: 4,
+    killClients: 20,
     timings: 'test',
   },
   full: {
@@ -112,6 +121,9 @@ export const PROFILES: Record<string, Profile> = {
     scaleClientsPerDoc: 4,
     busyEditors: 50,
     busyReaders: 150,
+    recoveryInstances: 4,
+    recoveryDocs: 100,
+    killClients: 1_000,
     timings: 'production',
   },
 };
@@ -135,12 +147,12 @@ async function withCluster<T>(
   ctx: Ctx,
   instances: number,
   body: (cluster: Cluster) => Promise<T>,
-  opts: { proxyFirst?: boolean; env?: Record<string, string> } = {},
+  opts: { proxyFirst?: boolean; proxyAll?: boolean; env?: Record<string, string> } = {},
 ): Promise<T> {
   const cluster = new Cluster(ctx.backend, ctx.profile.mode, ctx.env);
   try {
     for (let i = 0; i < instances; i++)
-      await cluster.add(opts.env ?? {}, i === 0 && !!opts.proxyFirst);
+      await cluster.add(opts.env ?? {}, !!opts.proxyAll || (i === 0 && !!opts.proxyFirst));
     // Instances know each other (introductions) before clients arrive.
     await sleep(500);
     return await body(cluster);
@@ -623,8 +635,15 @@ export async function redisInterruption(ctx: Ctx): Promise<Result> {
   );
 }
 
-/** An instance killed under load (process mode): its clients move; nothing acknowledged lost. */
-export async function instanceFailure(ctx: Ctx): Promise<Result> {
+/**
+ * An instance killed under load (process mode): its clients move; nothing acknowledged lost.
+ * `immediate`: every client of the victim reconnects at once (M5). `client`: each waits as the web
+ * client does after a drop: the provider's one-second pause plus `reconnectDelayMs(0)` (M6).
+ */
+export async function instanceFailure(
+  ctx: Ctx,
+  policy: 'immediate' | 'client' = 'immediate',
+): Promise<Result> {
   const p = ctx.profile;
   return withCluster(ctx, 3, async (cluster) => {
     const [victim, ...survivors] = cluster.instances as [Instance, Instance, Instance];
@@ -636,21 +655,24 @@ export async function instanceFailure(ctx: Ctx): Promise<Result> {
       3,
       prop,
     );
-    const writing = steadyWriting(clients, prop, 2, 8);
+    const writing = steadyWriting(clients, prop, 2, policy === 'client' ? 12 : 8);
     await sleep(3_000);
+    const callsBefore = ctx.backend.calls.length;
     await victim.kill();
     const killedAt = performance.now();
-    // Clients of the victim notice and reconnect to a survivor (as the web client does), at once.
+    // Clients of the victim notice and reconnect to a survivor.
     const moved: number[] = [];
     await Promise.all(
       clients.flatMap((cs, d) =>
         cs.map(async (c, i) => {
           if (c.url !== victim.url) return;
+          if (policy === 'client') await sleep(1_000 + reconnectDelayMs(0));
           cs[i] = await reconnect(c, survivors[i % 2]!, docs[d]!);
           moved.push(performance.now() - killedAt);
         }),
       ),
     );
+    const authorize = authorizeRate(ctx.backend.calls.slice(callsBefore));
     // Then a marker per document, typed on a client of a survivor: time from the kill until every
     // client of every document has it.
     const markers = clients.map((cs, d) => {
@@ -677,9 +699,13 @@ export async function instanceFailure(ctx: Ctx): Promise<Result> {
       }
     }
     const result: Result = {
+      policy,
       edits,
       clientsMoved: moved.length,
       movedMs: percentiles(moved),
+      authorizeCalls: authorize.calls,
+      authorizePeakPer100ms: authorize.peakPer100ms,
+      authorizeSpreadMs: authorize.spreadMs,
       markerEverywhereAfterKillMs: convergedMs,
       markerEverywhere: markersEverywhere,
       converged: ok,
@@ -1138,4 +1164,255 @@ export async function busyDocument(ctx: Ctx): Promise<Result> {
     await closeAll([all]);
     return result;
   });
+}
+
+/** Authorize calls: how many, the most in any 100 ms, and first to last. */
+function authorizeRate(calls: { at: number }[]): {
+  calls: number;
+  peakPer100ms: number;
+  spreadMs: number;
+} {
+  if (calls.length === 0) return { calls: 0, peakPer100ms: 0, spreadMs: 0 };
+  const at = calls.map((c) => c.at).sort((a, b) => a - b);
+  let peak = 0;
+  for (let i = 0, j = 0; i < at.length; i++) {
+    while (at[i]! - at[j]! >= 100) j++;
+    peak = Math.max(peak, i - j + 1);
+  }
+  return { calls: at.length, peakPer100ms: peak, spreadMs: round(at.at(-1)! - at[0]!) };
+}
+
+/**
+ * Redis lost by every instance at once, then back (M6): several instances recover together. How far
+ * apart do they come back, how much catch-up traffic does that cause, are catch-up replies
+ * throttled away, does any instance run a recovery twice or trip its watchdog afterwards, does
+ * health say `ok` before an instance is caught up, and is anything acknowledged lost?
+ */
+export async function redisRecovery(ctx: Ctx): Promise<Result> {
+  const p = ctx.profile;
+  return withCluster(
+    ctx,
+    p.recoveryInstances,
+    async (cluster) => {
+      const instances = cluster.instances;
+      const prop = new Propagation();
+      const { docs, clients } = await openDocs(
+        ctx,
+        instances,
+        p.recoveryDocs,
+        instances.length,
+        prop,
+      );
+      const writing = steadyWriting(clients, prop, 0.5, p.outageSeconds + 12);
+      await sleep(2_000);
+      for (const i of instances) i.proxy!.cut();
+      const cutAt = performance.now();
+      await sleep(p.outageSeconds * 1000);
+      // A marker per document on each instance, typed just before Redis returns: they reach the
+      // other instances only through the recovery.
+      const markers = clients.map((cs, d) =>
+        cs.map((c, k) => {
+          c.type(`<r${d}.${k}>`, 0);
+          return `<r${d}.${k}>`;
+        }),
+      );
+      const before = await allMetrics(instances);
+      for (const i of instances) i.proxy!.restore();
+      const restoredAt = performance.now();
+      const recoveredMs: (number | undefined)[] = instances.map(() => undefined);
+      const okMs: (number | undefined)[] = instances.map(() => undefined);
+      let okBeforeRecovered = 0;
+      const deadline = restoredAt + 120_000;
+      let markersMs: number | undefined;
+      while (performance.now() < deadline) {
+        const t = performance.now() - restoredAt;
+        await Promise.all(
+          instances.map(async (inst, k) => {
+            const [m, h] = await Promise.all([
+              inst.metrics(),
+              fetch(`${inst.httpUrl}/health`).then(
+                (r) => r.json() as Promise<{ fanout?: { state?: string } }>,
+              ),
+            ]);
+            const back = (m.fanout?.resubscribes ?? 0) > (before[k]!.fanout?.resubscribes ?? 0);
+            if (back) recoveredMs[k] ??= round(t);
+            if (h.fanout?.state === 'ok') {
+              if (!back) okBeforeRecovered++;
+              else okMs[k] ??= round(t);
+            }
+          }),
+        );
+        if (
+          markersMs === undefined &&
+          clients.every((cs, d) =>
+            cs.every((c) => markers[d]!.every((mk) => contentString(c.doc).includes(mk))),
+          )
+        ) {
+          markersMs = round(performance.now() - restoredAt);
+        }
+        if (markersMs !== undefined && okMs.every((x) => x !== undefined)) break;
+        await sleep(20);
+      }
+      const edits = await writing;
+      await drain(clients);
+      // Afterwards, quiet: watchdog resets or bus losses now would be false alarms.
+      const settled = await allMetrics(instances);
+      await sleep(15_000);
+      const later = await allMetrics(instances);
+      const after = settled;
+      let missing = 0;
+      for (let d = 0; d < docs.length; d++) {
+        const stored = contentString(await storedState(docs[d]!.documentId));
+        for (const m of contentString(clients[d]![0]!.doc).matchAll(/\[\d+\.\d+\]|<r\d+\.\d+>/g)) {
+          if (!stored.includes(m[0])) missing++;
+        }
+      }
+      const delta = (f: (m: Metrics) => number) => counterDelta(before, after, f);
+      const recovered = recoveredMs.filter((x): x is number => x !== undefined);
+      const result: Result = {
+        instances: instances.length,
+        documents: docs.length,
+        clients: clients.flat().length,
+        outageSeconds: round((restoredAt - cutAt) / 1000),
+        edits,
+        recoveredMs,
+        recoverySpreadMs: recovered.length
+          ? round(Math.max(...recovered) - Math.min(...recovered))
+          : null,
+        healthOkMs: okMs,
+        healthOkBeforeRecovered: okBeforeRecovered,
+        markersEverywhereMs: markersMs ?? null,
+        converged: await converged(clients),
+        missingFromDatabase: missing,
+        resubscribesPerInstance: after.map(
+          (m, k) => (m.fanout?.resubscribes ?? 0) - (before[k]!.fanout?.resubscribes ?? 0),
+        ),
+        resubscribeFailures: delta((m) => m.fanout?.resubscribeFailures ?? 0),
+        syncRequests: delta((m) => m.fanout?.syncRequestsSent ?? 0),
+        syncReplies: delta((m) => m.fanout?.syncRepliesSent ?? 0),
+        syncRepliesThrottled: delta((m) => m.fanout?.syncRepliesThrottled ?? 0),
+        syncRetries: delta((m) => m.fanout?.syncRetries ?? 0),
+        syncRepairs: delta((m) => m.fanout?.syncRepairs ?? 0),
+        readBackRepairs: delta((m) => m.fanout?.readBackRepairs ?? 0),
+        falseAlarmsAfterRecovery: {
+          watchdogResets: counterDelta(settled, later, (m) => m.fanout?.watchdogResets ?? 0),
+          busLost: counterDelta(settled, later, (m) => m.fanout?.busLost ?? 0),
+          resubscribes: counterDelta(settled, later, (m) => m.fanout?.resubscribes ?? 0),
+        },
+        propagationMs: prop.report(),
+      };
+      await closeAll(clients);
+      return result;
+    },
+    { proxyAll: true },
+  );
+}
+
+/**
+ * §5.2 "reconnection after an instance dies", at load (M6): `killClients` clients on one instance
+ * (two per document), each document also open on a survivor; the victim is killed and its clients
+ * move to the two survivors. `immediate`: all at once, and a failed handshake is retried at once.
+ * `client`: as the web client, the provider's one-second pause plus `reconnectDelayMs(attempt)`,
+ * the attempt growing with each failed handshake. Reports time to resynced (target: 95 % within
+ * 10 s, all within 35 s), the authorize rate the backend sees, the survivors' load, and losses.
+ */
+export async function instanceKillAtLoad(
+  ctx: Ctx,
+  policy: 'immediate' | 'client',
+): Promise<Result> {
+  const p = ctx.profile;
+  return withCluster(ctx, 3, async (cluster) => {
+    const [victim, ...survivors] = cluster.instances as [Instance, Instance, Instance];
+    const docsCount = Math.max(1, Math.round(p.killClients / 2));
+    const docs: Doc[] = [];
+    for (let d = 0; d < docsCount; d++) docs.push(await newDoc(ctx.backend));
+    const onVictim: { c: TestClient; d: number; token: string }[] = [];
+    const watchers: TestClient[] = [];
+    const slots = docs.flatMap((_, d) => [0, 1, 2].map((i) => ({ d, i })));
+    const openedAt = performance.now();
+    await openMany(slots, ctx.profile.mode === 'process' ? 10 : 25, async ({ d, i }) => {
+      if (i < 2) onVictim.push({ c: await connect(ctx.backend, victim, docs[d]!), d, token: '' });
+      else watchers[d] = await connect(ctx.backend, survivors[d % 2]!, docs[d]!);
+    });
+    const openMs = round(performance.now() - openedAt);
+    // One edit per victim client, unsaved at the kill for some: carried over and resent.
+    onVictim.forEach((v, k) => {
+      v.token = `[${v.d}.${k}]`;
+      v.c.type(v.token, 0);
+    });
+    await sleep(300);
+    const sampler = newSampler(ctx, survivors);
+    await sampler.start();
+    const callsBefore = ctx.backend.calls.length;
+    await victim.kill();
+    const killedAt = performance.now();
+    const resynced: number[] = [];
+    let failedHandshakes = 0;
+    const failureReasons: Record<string, number> = {};
+    let gaveUp = 0;
+    await Promise.all(
+      onVictim.map(async (v, k) => {
+        const target = survivors[k % 2]!;
+        for (let attempt = 0; ; attempt++) {
+          if (policy === 'client')
+            await sleep((attempt === 0 ? 1_000 : 0) + reconnectDelayMs(attempt));
+          try {
+            v.c = await reconnect(v.c, target, docs[v.d]!);
+            resynced.push(performance.now() - killedAt);
+            return;
+          } catch (e) {
+            failedHandshakes++;
+            const why = (e as Error).message.replace(/ of ws:\S+/, '').slice(0, 60);
+            failureReasons[why] = (failureReasons[why] ?? 0) + 1;
+            if (performance.now() - killedAt > 60_000) {
+              gaveUp++;
+              return;
+            }
+          }
+        }
+      }),
+    );
+    const usage = await sampler.stop();
+    const authorize = authorizeRate(ctx.backend.calls.slice(callsBefore));
+    const sorted = [...resynced].sort((a, b) => a - b);
+    const within = (ms: number) =>
+      round((sorted.filter((t) => t <= ms).length / onVictim.length) * 100);
+    // Every edit typed on the victim reached the database through the survivors.
+    await sleep(ctx.settleMs + 1_000);
+    let missing = 0;
+    for (let d = 0; d < docs.length; d++) {
+      const stored = contentString(await storedState(docs[d]!.documentId));
+      for (const v of onVictim.filter((x) => x.d === d)) if (!stored.includes(v.token)) missing++;
+    }
+    const result: Result = {
+      policy,
+      clientsOnVictim: onVictim.length,
+      openMs,
+      resyncedMs: percentiles(resynced),
+      resyncedWithin10sPercent: within(10_000),
+      resyncedWithin35sPercent: within(35_000),
+      failedHandshakes,
+      failureReasons,
+      gaveUp,
+      authorizeCalls: authorize.calls,
+      authorizePeakPer100ms: authorize.peakPer100ms,
+      authorizePeakPerSecond: authorizePeakPerSecond(ctx.backend.calls.slice(callsBefore)),
+      authorizeSpreadMs: authorize.spreadMs,
+      missingFromDatabase: missing,
+      survivors: usage,
+    };
+    for (const v of onVictim) await v.c.disconnect().catch(() => {});
+    for (const w of watchers) await w?.disconnect().catch(() => {});
+    return result;
+  });
+}
+
+function authorizePeakPerSecond(calls: { at: number }[]): number {
+  const at = calls.map((c) => c.at).sort((a, b) => a - b);
+  let peak = 0;
+  for (let i = 0, j = 0; i < at.length; i++) {
+    while (at[i]! - at[j]! >= 1_000) j++;
+    peak = Math.max(peak, i - j + 1);
+  }
+  return peak;
 }

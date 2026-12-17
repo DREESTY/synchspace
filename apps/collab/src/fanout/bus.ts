@@ -16,7 +16,11 @@ export interface FanoutBus {
   subscribers(channel: string): Promise<number>;
   /** Called synchronously for every message received on a subscribed channel. */
   onMessage(handler: (channel: string, message: Buffer) => void): void;
-  /** The subscriber connection was lost (its subscriptions are gone) / is back and empty. */
+  /**
+   * The subscriber connection was lost (its subscriptions are gone) / the bus is usable again:
+   * the subscriber back and empty, and the publisher up (M6: they reconnect on their own
+   * schedules, and the catch-up that follows `ready` publishes).
+   */
   onLost(handler: () => void): void;
   onReady(handler: () => void): void;
   /**
@@ -29,9 +33,45 @@ export interface FanoutBus {
   close(): Promise<void>;
 }
 
+/**
+ * A retry delay in the upper half of a window that doubles with each attempt, up to `capMs`
+ * ("equal jitter"; Phase 5 M6). Instances that lost Redis at the same moment would otherwise retry
+ * on the same schedule and come back within milliseconds of each other (measured: four instances
+ * within 75 ms), each then re-subscribing and catching up every document at once. Half the window
+ * is kept as a floor, so a retry never comes almost at once by chance, and repeated failures always
+ * wait longer.
+ */
+export function jitteredBackoffMs(
+  attempt: number,
+  baseMs: number,
+  capMs: number,
+  random: () => number = Math.random,
+): number {
+  const n = Number.isFinite(attempt) ? Math.max(0, Math.min(Math.floor(attempt), 30)) : 0;
+  const window = Math.min(capMs, baseMs * 2 ** n);
+  const r = Math.min(Math.max(random(), 0), 1);
+  return Math.round(window / 2 + (r * window) / 2);
+}
+
+/** The longest wait between two attempts to reach Redis again. */
+export const BUS_RETRY_MAX_MS = 2_000;
+
+/**
+ * ioredis's reconnect delay (`times` counts from 1): the upper half of 100 ms × 2^times, at most
+ * {@link BUS_RETRY_MAX_MS}. Measured (M6, spec §20.5): with a 5 s cap the last of four instances
+ * could wait almost 5 s after Redis returned, and the §5.2 "converged within 5 s" target was
+ * missed in 3 of 4 runs; at 2 s, two connection attempts per instance every 1–2 s while Redis is
+ * down cost it nothing measurable, and instances still return spread over a second.
+ */
+export function busRetryDelayMs(times: number, random: () => number = Math.random): number {
+  return jitteredBackoffMs(times, 100, BUS_RETRY_MAX_MS, random);
+}
+
 export interface RedisBusOptions {
   url: string;
   onError?: (err: Error) => void;
+  /** Tests: the reconnect delay of each connection (default {@link busRetryDelayMs}). */
+  retryDelayMs?: (times: number, connection: 'pub' | 'sub') => number;
 }
 
 /**
@@ -50,6 +90,8 @@ export class RedisBus implements FanoutBus {
   private subReady = false;
   private closed = false;
   private readonly everReady = new Set<Redis>();
+  /** The subscriber came back; `ready` not yet announced (the publisher may still be down). */
+  private readyPending = false;
 
   constructor(opts: RedisBusOptions) {
     const common = {
@@ -62,25 +104,50 @@ export class RedisBus implements FanoutBus {
       // TCP keepalive probes after 10 s idle (the OS default is about 2 hours), so a dead
       // subscriber socket is noticed even when nothing is sent on it.
       keepAlive: 10_000,
-      retryStrategy: (times: number) => Math.min(100 * 2 ** Math.min(times, 6), 5_000),
     };
-    this.pub = new Redis(opts.url, { ...common, connectionName: 'collab-fanout-pub' });
-    this.sub = new Redis(opts.url, { ...common, connectionName: 'collab-fanout-sub' });
+    const delay = opts.retryDelayMs ?? ((times: number) => busRetryDelayMs(times));
+    this.pub = new Redis(opts.url, {
+      ...common,
+      connectionName: 'collab-fanout-pub',
+      retryStrategy: (times: number) => delay(times, 'pub'),
+    });
+    this.sub = new Redis(opts.url, {
+      ...common,
+      connectionName: 'collab-fanout-sub',
+      retryStrategy: (times: number) => delay(times, 'sub'),
+    });
     const onError = (err: Error) => opts.onError?.(err);
     this.pub.on('error', onError);
-    this.pub.on('ready', () => this.everReady.add(this.pub));
+    this.pub.on('ready', () => {
+      this.everReady.add(this.pub);
+      this.announceReady();
+    });
     this.sub.on('error', onError);
     // 'ready' only ever follows a state with subReady false (start, or the 'close' below).
     this.sub.on('ready', () => {
       this.everReady.add(this.sub);
       this.subReady = true;
-      for (const h of this.readyHandlers) h();
+      this.readyPending = true;
+      this.announceReady();
     });
     this.sub.on('close', () => {
+      this.readyPending = false;
       if (!this.subReady || this.closed) return;
       this.subReady = false;
       for (const h of this.lostHandlers) h();
     });
+  }
+
+  /**
+   * `ready` once the subscriber is back and the publisher is up, whichever comes last (M6). With
+   * jittered, independent retries the subscriber may return first; announcing then made the
+   * fan-out send its catch-up requests through a publisher still down, and they were lost until
+   * the next heartbeat (up to 5 s).
+   */
+  private announceReady(): void {
+    if (!this.readyPending || !this.up) return;
+    this.readyPending = false;
+    for (const h of this.readyHandlers) h();
   }
 
   get up(): boolean {

@@ -198,6 +198,16 @@ function replyDiff(message: Buffer): Uint8Array {
   return decoded.payload.diff;
 }
 
+/** Whom a SYNC_REPLY (on ROOM) is addressed to. */
+function decodeTarget(message: Buffer): Buffer {
+  const opened = openEnvelope(message, channelFor(ROOM), sharedKeys, LIMITS);
+  if (!opened.ok) throw new Error(opened.reason);
+  const decoded = decodePayload(opened.envelope, LIMITS);
+  if (!decoded.ok || decoded.payload.type !== MessageType.SYNC_REPLY)
+    throw new Error('not a reply');
+  return decoded.payload.target;
+}
+
 /** What a reply's diff shows when applied to an empty document. */
 function shownBy(message: Buffer): string {
   const d = new Y.Doc();
@@ -1178,6 +1188,8 @@ describe('review fixes', () => {
     await settle();
     expect(a.fanout.metrics.syncRepliesSent).toBe(8);
     expect(a.fanout.metrics.syncRepliesThrottled).toBe(22);
+    // M6: held over to the next windows rather than dropped, within the same budget.
+    expect(a.fanout.metrics.syncRepliesPostponed).toBe(22);
     // Bytes count too: a diff of more than twice the document limit a second is held back.
     const big = node(hub, { limits: { maxUpdateBytes: 64_000, maxDocumentBytes: 16_384 } });
     const cb = await big.open(OTHER_ROOM);
@@ -1194,15 +1206,172 @@ describe('review fixes', () => {
     await settle();
     expect(big.fanout.metrics.syncRepliesSent).toBe(2); // ≈12 KB each, 32 KB a second
     expect(big.fanout.metrics.syncRepliesThrottled).toBe(2);
-    // A second later, the budget is back.
+    // A second later, the budget is back: the two held over are sent first (M6), and fill it.
     await new Promise((r) => setTimeout(r, 1_050));
+    expect(big.fanout.metrics.syncRepliesSent).toBe(4);
     await new Outsider(spy).send(
       MessageType.SYNC_REQUEST,
       OTHER_ROOM,
       encodeSyncRequest(Y.encodeStateVector(new Y.Doc())),
     );
     await settle();
-    expect(big.fanout.metrics.syncRepliesSent).toBe(3);
+    expect(big.fanout.metrics.syncRepliesSent).toBe(4); // over this second's bytes: held over
+    expect(big.fanout.metrics.syncRepliesPostponed).toBe(3);
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(big.fanout.metrics.syncRepliesSent).toBe(5);
+  });
+
+  it('M6: replies over the budget are held over (at most 32, counted once), sent in the next windows, never to a refused or departed peer', async () => {
+    const hub = new MemoryHub();
+    const a = node(hub);
+    const ca = await a.open();
+    await para(ca, 'state');
+    await settle();
+    const spy = hub.connect();
+    const empty = Y.encodeStateVector(new Y.Doc());
+    const sv = encodeSyncRequest(empty);
+    const askers = Array.from({ length: 50 }, () => new Outsider(spy));
+    for (const o of askers) await o.send(MessageType.SYNC_REQUEST, ROOM, sv);
+    await settle();
+    const m = a.fanout.metrics;
+    expect(m.syncRepliesSent).toBe(8);
+    expect(m.syncRepliesThrottled).toBe(42);
+    expect(m.syncRepliesPostponed).toBe(32); // the other 10 dropped
+    type Held = Map<string, { peer: Buffer; stateVector: Uint8Array }>;
+    const room = internals(a.fanout).rooms.get(ROOM) as { postponedReplies: Held };
+    const held = room.postponedReplies;
+    const key = (o: Outsider) => `answer:${o.sender.id.toString('hex')}`;
+    // A held-over requester asks again (another state vector): replaced, not counted again.
+    const again = askers[8]!;
+    expect(held.has(key(again))).toBe(true);
+    const later = Y.encodeStateVector(doc(ca));
+    await again.send(MessageType.SYNC_REQUEST, ROOM, encodeSyncRequest(later));
+    await settle();
+    expect(m.syncRepliesPostponed).toBe(32);
+    expect(held.get(key(again))!.stateVector).toEqual(later);
+    // Copies, not views of the received message.
+    expect(held.get(key(again))!.peer.buffer.byteLength).toBe(held.get(key(again))!.peer.length);
+    // One held-over peer is quarantined, another leaves: neither gets its reply.
+    const refused = askers[9]!.sender.id.toString('hex');
+    const remote = (a.fanout as unknown as { remote: { isQuarantined(h: string): boolean } })
+      .remote;
+    const isQuarantined = remote.isQuarantined.bind(remote);
+    remote.isQuarantined = (h) => h === refused || isQuarantined(h);
+    (internals(a.fanout) as unknown as { onLeaving(s: Buffer): void }).onLeaving(
+      askers[10]!.sender.id,
+    );
+    expect(held.size).toBe(31);
+    // The next window: 8 more, the rest held again (not counted again); then the next.
+    await until(() => m.syncRepliesSent === 16, 'the next window', 2_000);
+    await settle();
+    expect(m.syncRepliesSent).toBe(16);
+    expect(m.syncRepliesPostponed).toBe(32);
+    await until(() => held.size === 0, 'all sent', 5_000);
+    expect(m.syncRepliesSent).toBe(8 + 30); // 31 held, one of them refused
+    expect(m.syncRepliesPostponed).toBe(32);
+    const to = (o: Outsider) =>
+      sentReplies(a).filter((r) => decodeTarget(r).equals(o.sender.id)).length;
+    expect(to(again)).toBe(1);
+    expect(to(askers[9]!)).toBe(0);
+    expect(to(askers[10]!)).toBe(0);
+  });
+
+  it('M6: held-over replies wait for the window’s real end, and are dropped when the document closes', async () => {
+    let now = 1_000_000;
+    const hub = new MemoryHub();
+    const a = node(hub, { mono: () => now });
+    const ca = await a.open();
+    await para(ca, 'state');
+    await settle();
+    const spy = hub.connect();
+    const sv = encodeSyncRequest(Y.encodeStateVector(new Y.Doc()));
+    for (let i = 0; i < 9; i++) await new Outsider(spy).send(MessageType.SYNC_REQUEST, ROOM, sv);
+    await settle();
+    expect(a.fanout.metrics.syncRepliesSent).toBe(8);
+    // Its timer fires (1 ms real time) while this clock says the window hasn't ended: it waits.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(a.fanout.metrics.syncRepliesSent).toBe(8);
+    now += 1_000;
+    await until(() => a.fanout.metrics.syncRepliesSent === 9, 'sent once the window ended');
+    expect(a.fanout.metrics.syncRepliesPostponed).toBe(1);
+    // Held over again (that reply took one slot of this window), then the document closes
+    // before the window ends: nothing more is sent.
+    for (let i = 0; i < 8; i++) await new Outsider(spy).send(MessageType.SYNC_REQUEST, ROOM, sv);
+    await settle();
+    const sent = a.fanout.metrics.syncRepliesSent;
+    expect(a.fanout.metrics.syncRepliesPostponed).toBe(2);
+    await ca.disconnect();
+    a.conns = [];
+    await until(() => internals(a.fanout).rooms.size === 0, 'unloaded');
+    now += 5_000;
+    await new Promise((r) => setTimeout(r, 1_100));
+    expect(a.fanout.metrics.syncRepliesSent).toBe(sent);
+  });
+
+  it('M6: a known sender refused for its clock is caught up with once accepted again; a replayed recording is not', async () => {
+    const hub = new MemoryHub();
+    const a = node(hub);
+    await a.open();
+    await a.open(OTHER_ROOM);
+    await settle();
+    const spy = hub.connect();
+    const sv = encodeSyncRequest(Y.encodeStateVector(new Y.Doc()));
+    const peer = new Outsider(spy);
+    const recorded = peer.seal(MessageType.SYNC_REQUEST, ROOM, sv);
+    await spy.publish(channelFor(ROOM), recorded); // known from now on
+    await settle();
+    const t = internals(a.fanout) as unknown as {
+      staleSenders: Set<string>;
+      rooms: Map<string, { dirty: boolean }>;
+      pruneStaleSenders(): void;
+      onLeaving(sender: Buffer): void;
+      replay: { forget(id: Buffer): void };
+    };
+    const clean = () => {
+      for (const r of t.rooms.values()) r.dirty = false;
+    };
+    clean();
+
+    // Someone without the key replays the recording much later: refused (as stale or a replay),
+    // and nothing else: the instance does not catch every document up because of it.
+    const old = Date.now() - 10 * 60_000;
+    const stranger = new Outsider(spy);
+    await spy.publish(channelFor(ROOM), stranger.seal(MessageType.SYNC_REQUEST, ROOM, sv, old));
+    await spy.publish(channelFor(ROOM), recorded);
+    await settle();
+    expect(t.staleSenders.size).toBe(0); // the stranger was unknown, the recording not newer
+    await peer.send(MessageType.SYNC_REQUEST, ROOM, sv);
+    await settle();
+    expect(a.fanout.metrics.clockRecoveries).toBe(0);
+    expect([...t.rooms.values()].some((r) => r.dirty)).toBe(false);
+
+    // The peer itself, its clock 10 minutes off: refused, remembered; back in step: every open
+    // document catches up (marked for the next tick), once.
+    await spy.publish(channelFor(ROOM), peer.seal(MessageType.SYNC_REQUEST, ROOM, sv, old));
+    await settle();
+    expect(t.staleSenders.size).toBe(1);
+    clean();
+    await peer.send(MessageType.SYNC_REQUEST, ROOM, sv);
+    await peer.send(MessageType.SYNC_REQUEST, ROOM, sv);
+    await settle();
+    expect(a.fanout.metrics.clockRecoveries).toBe(1);
+    expect([...t.rooms.values()].map((r) => r.dirty)).toEqual([true, true]);
+    expect(t.staleSenders.size).toBe(0);
+
+    // Forgotten with the replay guard (here: quarantined), or gone: forgotten here too.
+    await spy.publish(channelFor(ROOM), peer.seal(MessageType.SYNC_REQUEST, ROOM, sv, old));
+    const leaver = new Outsider(spy);
+    await leaver.send(MessageType.SYNC_REQUEST, ROOM, sv);
+    await spy.publish(channelFor(ROOM), leaver.seal(MessageType.SYNC_REQUEST, ROOM, sv, old));
+    await settle();
+    expect(t.staleSenders.size).toBe(2);
+    t.pruneStaleSenders(); // both still known: kept
+    expect(t.staleSenders.size).toBe(2);
+    t.replay.forget(peer.sender.id);
+    t.pruneStaleSenders();
+    expect(t.staleSenders).toEqual(new Set([leaver.sender.id.toString('hex')]));
+    t.onLeaving(leaver.sender.id); // (this node isn't started: no control channel to say it)
+    expect(t.staleSenders.size).toBe(0);
   });
 
   it('D2: a catch-up diff never carries pending structs, even from a document holding some', async () => {

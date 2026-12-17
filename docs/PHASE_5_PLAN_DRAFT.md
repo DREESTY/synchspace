@@ -491,6 +491,16 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 - **Risks:** laptop variance; record machine details and repeat runs.
 
 ### M6 — Reconnect storms and the handshake watchdog
+
+> **Implemented 2026-12-17** (branch `phase-5-m6-m8`, not pushed): specification §20. Web:
+> jittered reconnects and same-socket retries of `unavailable`, the deadline restarting on
+> authentication; collab: jittered Redis reconnect and resubscribe, `ready` once both connections
+> are up, held-over catch-up replies, catch-up after a clock recovery. The PROGRESS medium item is
+> closed. Measured on one laptop: the 10 s / 95 % reconnect target met with the client policy on a
+> quiet machine, missed when the machine was busy (survivors CPU-bound); 35 s / 100 % and zero
+> loss met in every run; Redis-recovery convergence within 5 s not demonstrated on this machine
+> (main neither). No cold-load limit added (not indicated by the measurements). The outline below
+> is the original plan.
 - **Objective:** an instance dying doesn't cause a retry storm; resolves the M6 medium item.
 - **Web:** the handshake deadline extends while the server is making progress, or the server
   sends progress; jittered first retry. Tests extend `session.test.ts`.

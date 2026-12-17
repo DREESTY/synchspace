@@ -2205,3 +2205,222 @@ Windows refused a process start once (exit 0xC0000142); the harness now retries 
   stays local (`load/results/`, ignored).
 - Backend `./mvnw -B -ntp verify`: 477 tests, 0 failures. The measurement class is not matched by
   Surefire's default patterns and is gated by `-Dsyncspace.measure=true`; run by name it passes 3/3.
+
+## 20. M6 as implemented: reconnect storms and the watchdog (2026-12-17, DRAFT until reviewed)
+
+Branch `phase-5-m6-m8`. Plan §8 M6: an instance dying must not cause a retry storm, the §5.2
+reconnect targets must be met, and the PROGRESS medium item (a slow authorization dropped the
+session every ~16 s) must be closed. The M4 watchdog (§18) was reviewed first and kept; M6 adds
+to it only where a measurement or a test showed a fault. No dependency, migration or
+infrastructure change.
+
+### 20.1 What was measured before changing anything
+
+On the unchanged code (full profile, one laptop):
+
+- **Redis recovery** (4 instances, 100 documents, 400 clients, 15 s outage): every instance
+  came back within 75 ms of the others (deterministic ioredis backoff), one resubscribe each,
+  converged 2.9 s after Redis returned, nothing missing. Synchronised, but harmless at this size.
+- **Instance killed at load, clients reconnecting at once** (1 000 clients on the victim, 3
+  instances): p95 resynced 32.2 s; only **79.8 % within 10 s** (target 95 %); 202 failed
+  handshakes; authorize peak 227 per 100 ms. **The §5.2 target was missed.**
+- **The same with the client's jittered first retry** (below): p95 6.7 s, 100 % within 10 s,
+  no failed handshake, authorize peak 163 per 100 ms.
+- The harness itself had a bug: it reported every edit of both kill runs as missing from the
+  database. Each marker embedded the client's Yjs client id, and the check read that id again
+  afterwards; a debug run showed the markers stored but with ids that no longer matched the ones
+  read back (the cause of the change was not pursued). Fixed: each client's marker is a fixed
+  string kept from when it was typed; after the fix, 0 missing.
+
+So the web client's reconnect policy decides whether the target is met; the server side needed
+only safeguards, and a per-instance cold-load limit was **not** needed (plan: "proposed after
+measurement").
+
+### 20.2 What changed
+
+**Web client** (`apps/web/src/lib/collab/session.ts`, shared `reconnectDelayMs`):
+
+1. Every reconnect waits the provider's 1 s plus `reconnectDelayMs(failures)`: full jitter over
+   [0, 2 s] the first time, then the upper half of `min(30 s, 2 s·2ⁿ)` after each failed
+   handshake in a row; reset by a completed sync.
+2. The 15 s handshake deadline restarts on authentication (progress): authorizing and loading
+   each get their own 15 s. (Authorization is bounded at 5 s server-side.)
+3. `unavailable` (the server couldn't decide: backend slow or down) is retried on the same
+   socket after the same growing, jittered delay, with `provider.authenticate()` (token, then
+   the sync step). Before M6 the page waited for the 15 s deadline and reconnected 1 s later, in
+   step with every other page refused at the same moment: the PROGRESS medium item.
+4. The deadline pauses while such a retry is pending; the retry is cancelled when the socket
+   drops or a new one opens.
+5. Coming back online connects after a random part of the 2 s spread, not the backoff.
+6. Review fix, also for the existing re-authentication after `unauthenticated`/`token-expired`:
+   both retries now call `authenticate()`. The server's per-document close drops the document
+   and the provider clears its pending updates, so a token alone authenticated the page but
+   never synced it again; the page waited for the deadline.
+
+A socket that never received a message is retried by the provider's own connect loop with its
+jittered exponential backoff (`jitter: true`, at most 30 s); the delay above applies to the next
+`connect()`.
+
+**Collab fan-out** (`apps/collab/src/fanout/`):
+
+1. **Jittered bus backoff.** ioredis's reconnect delay uses equal jitter: the upper half of
+   `min(2 s, 100 ms·2ⁿ)` (`busRetryDelayMs`). The resubscribe retry does too, keeping M4's 5 s
+   cap (`jitteredBackoffMs`). Instances that lost Redis together no longer return within
+   milliseconds of each other. The reconnect cap was 5 s at first; measured, the last of four
+   instances then waited up to ≈ 5 s after Redis returned, and convergence missed 5 s in 3 of 4
+   runs (5.5–9.1 s). At 2 s: reconnected 0.3–1.8 s after Redis returned (§20.5).
+2. **The publisher back after the subscriber.** With jitter, an instance's two Redis connections
+   return at different moments, and two faults followed, both found by tests:
+   - the bus announced `ready` when the subscriber returned, so the fan-out's catch-up requests
+     went through a publisher still down and were lost until the next heartbeat (up to 5 s; the
+     M2d test "recovery runs when Redis is back" failed 2 runs in 5). `ready` is now announced
+     once the subscriber is back **and** the publisher is up, whichever comes last; a
+     deterministic test brings the subscriber back first (per-connection retry delays, a test
+     option);
+   - a publish failing while the publisher was down armed an echo wait that was overdue by the
+     time it came back, and the watchdog reset a bus that had just recovered (the four-instance
+     integration test: three resubscribes instead of one). A publish that fails while the bus was
+     or went down no longer leaves its own echo wait armed. A publish failing while the bus looks
+     up still does (the M4 blackhole case). This still matters when the publisher drops alone.
+3. **Held-over catch-up replies.** A reply over a document's budget (8 a second, twice the
+   document limit in bytes) was dropped. The requester clears its catch-up at the first reply from
+   any peer, so it never asked again, and the two instances stayed apart until anti-entropy
+   (60 s) while both reported `ok`. Found by the flapping test. Such replies now wait for the end
+   of the budget window. Per requester and kind the latest state vector wins, at most 32 per
+   document; more are dropped, as all were before. They are copied out of the received message,
+   skipped for a quarantined or departed peer, dropped when the document closes, and counted once
+   (`syncRepliesPostponed`). The budget itself is unchanged: no more replies or bytes a second
+   than before.
+4. **Clock recovery.** A peer whose messages are refused as stale (clocks more than
+   `COLLAB_FANOUT_MAX_SKEW_MS` apart) loses everything it sends meanwhile. When it is accepted
+   again, every open document catches up at the next tick (`clockRecoveries`) instead of waiting
+   for anti-entropy. Only a stale message with a seq newer than any accepted from a sender the
+   replay guard knows counts. A replayed recording is also stale but can't carry a newer seq
+   without the key, so replaying old messages cannot trigger catch-ups (review fix). The set is
+   bounded by the replay guard and pruned with it, and by departures. A jump of 10 minutes or
+   more makes the jumped side forget its peers (the replay guard's idle window), so only the
+   other side recovers; its catch-up is two-way and repairs both.
+
+### 20.3 Independent adversarial review (M6) and fixes
+
+A read-only reviewer reported 14 items (1 high, 2 medium, 1 medium-high, 10 low or test
+quality):
+
+1. **High:** the `unavailable` retry sent only the token, so the page authenticated but never
+   synced. Fixed: `authenticate()` in both retries (§20.2 web item 6), with tests that the sync
+   step follows.
+2. **Medium:** a pending retry outlived its socket, hid a hung new socket from the deadline and
+   sent a second token. Fixed: cancelled on drop and on open.
+3. **Medium-high:** a replayed old message, needing no key, could make every instance catch up
+   every document once per heartbeat. Fixed: only a newer seq of a known sender counts.
+4. **Low-medium:** stale senders never expired. Fixed: pruned with the replay guard and on
+   leaving.
+5. **Low:** comments claimed the delay applied to never-opened sockets. Corrected.
+6. **Low:** coming back online waited the full backoff. Fixed.
+7. **Low:** the echo-wait cleanup checked the bus only after the failure. Fixed: before and
+   after; the outdated comment was corrected.
+8. **Low:** held-over replies could be counted twice, re-sent to quarantined peers, and kept
+   the whole received message. Fixed.
+9. to 12. **Test quality:** the "latest wins" test used a new sender; the dead-instance
+   integration test measures its own waits (renamed: it tests the server under the client's
+   policy; the policy itself is tested in `session.test.ts`); the clock test checked a counter
+   only; measurement lines were printed with `console.log`. All fixed.
+13. **Suspected:** the reply timer firing early. It happened (one coverage run counted a reply
+    twice) and is fixed by item 8: an early timer finds the budget spent and holds the replies
+    again, uncounted.
+14. **Not changed (documented):** a fan-out key holder flooding catch-up requests fills the
+    32 held-over slots, so honest replies over the budget are dropped as before M6. Holding over
+    adds no protection there (finding D-M5-2 stands).
+
+### 20.4 Residual risks and limits
+
+- A forward clock jump of 10 minutes or more on one instance: only its peers recover (above).
+  Clocks must still be kept by NTP (§18.4); M6 shortens the repair, it does not make skew safe.
+- The client policy is the reconnect-storm defence. A client that ignores it (an old tab built
+  before M6, or a hostile client) reconnects at once; the server's 5 s authorize timeout and the
+  backend's own limits bound the damage, as before.
+- A held-over reply is answered against the requester's old state vector; the diff may be larger
+  than needed, never wrong.
+- The resubscribe jitter is checked by `jitteredBackoffMs`'s unit tests and the measurements,
+  not by a test of the resubscribe loop's timing.
+
+### 20.5 Measurements (full profile, one Windows laptop, 2026-12-17)
+
+These are local figures from one machine that was also running other desktop applications
+(≈ 45 % CPU of its own at times); they are not production capacity. Each comparison below was
+run back to back, under the same conditions.
+
+**Redis recovery** (4 instances, 100 documents, 400 clients, ≈ 15.5 s outage, edits throughout),
+main's fan-out source and M6's interleaved, three runs each:
+
+| | main | M6 |
+|---|---|---|
+| reconnected after Redis returned | 1.3–4.2 s (all instances together) | 0.3–1.8 s (spread) |
+| a marker typed after the restore, on every client | 5.5, 4.2, 4.2 s | 4.1, 4.5, 5.0 s |
+| last instance healthy (`ok`) | 9.7–11.3 s | 6.7–8.2 s |
+| resubscribes per instance; false alarms after recovery | 1; 0 | 1; 0 |
+| converged; missing from the database | yes; 0 | yes; 0 |
+
+The §5.2 "converged within 5 s" target is borderline at this size on this laptop, for main and M6
+alike; earlier main runs of 1.3–2.9 s (M5) partly reflected a fixed outage length that happened
+to end just before main's synchronised retry. M6 changes reconnect and health, not convergence.
+
+The interleaved runs above predate the last fix (`ready` once both connections are up). Final
+code, three more runs: markers everywhere 4.8, 8.7 and 4.3 s; reconnected 0.2–4.5 s; last
+instance healthy 5.4, 15.4 and 10.2 s; one resubscribe each, no false alarm, nothing missing. In
+the 8.7 s run the harness saw all four instances recover at the same 3.26 s, a sign that its own
+polling stalled (the machine was busy); the spread of these figures is the machine's as much as
+the code's. **The 5 s convergence target is not demonstrated on this laptop at 4 × 100
+documents** (for main either); it needs production-like hardware to judge.
+
+**An instance killed at load** (3 instances; 1 000 clients on the victim, 2 per document, plus
+one watcher per document on a survivor; each client types, then the victim is killed):
+
+| | at once (no policy) | web client policy |
+|---|---|---|
+| first run, unchanged code (opening 17 s) | 79.8 % within 10 s, p95 32.2 s, 202 refusals | 100 % within 10 s, p95 6.7 s, 0 refusals |
+| A/B, quiet machine (opening 14 s): main / M6 | — | 100 % / 100 % within 10 s, p95 5.86 / 5.87 s, 0 / 0 refusals |
+| final code, busy machine (opening 23 s) | 77.5 % within 10 s, p95 11.3 s, 232 refusals | 69.5 % within 10 s, p95 11.8 s, 36 refusals |
+
+In every run 100 % resynced within 35 s and nothing was missing from the database. With the
+machine busy, the survivors were CPU-bound (86–91 % CPU, event-loop utilisation 0.86–0.96):
+spreading reconnects cannot help a saturated server, and the extra 1–3 s of the client's wait then
+shows. The harness counts a refused (`unavailable`) handshake as a failure and retries it at once
+(no policy) or after the client's delay; before the M6 harness fix a refusal waited a 30 s
+timeout, which is why the first "at once" run's tail reached 32 s.
+
+Verdict: the 10 s / 95 % reconnect target is met on this machine when it isn't otherwise loaded,
+with the web client's policy, and missed when it is. The 35 s / 100 % and zero-loss targets were
+met in every run. A per-instance cold-load limit was not added: the server was CPU-bound, not
+herded, when the target was missed. Production capacity needs measuring on production-like
+machines (Phase 10/11).
+
+### 20.6 Results (2026-12-17)
+
+- Collab unit: 408/408 (23 files). New: `test/fanout/storms.test.ts` (9: jittered delays and
+  their spread, thirty bus losses under a Redis-like and a tampering carrier, the subscriber back
+  before the publisher, a publisher dropping during a publish, a wall clock 10 minutes ahead);
+  in `test/fanout/fanout.test.ts` 3 (held-over replies, early timers and closing, stale senders);
+  in `test/fanout/bus.test.ts` 1 (`ready` once both connections are up). The D5 test now expects
+  held-over replies instead of dropped ones (the budget assertions are unchanged).
+- Integration: 141/141 (14 files, real Postgres and Redis), including the new
+  `test/integration/reconnect-storms.test.ts` (6: four instances losing Redis together, twelve
+  random interruptions, a healthy instance staying out of recovery, a 60 s outage, an instance
+  killed and restarted four times, clients of a dead instance waiting as the web client does).
+- Fan-out coverage gate: 100 % (1680/1680 statements, 929/929 branches, 281/281 functions,
+  1424/1424 lines).
+- Web unit: 282/282 (43 files; `session.test.ts` 27, 9 new). Shared: 124/124 (6 new for
+  `reconnectDelayMs`).
+- Mutation checks: 26 mutants, all killed. Web 9: deadline reset on authentication, failure
+  count reset on sync, the `unavailable` retry, `initialDelay` fixed at 0, token without sync in
+  either retry (2), no cancel on drop, no cancel on open, online keeps the backoff. Collab 17: the
+  echo-wait drop and its two one-sided variants (3), stale only with a newer seq, catch-up on
+  recovery, hold-over instead of drop, counted once, quarantined peers, departed peers, the
+  close path, leaving and pruning stale senders (2), deleting re-held replies, bus jitter,
+  backoff jitter, `ready` with the publisher down. Two first survivors led to a new test (the
+  publisher back during a failure) and to removing a redundant check (early timers).
+- Flakiness: the thirty-loss tests passed 20 runs in a row before the review fixes and 3 after;
+  the M2d recovery test passed 10/10 after the `ready` fix (it had failed 2 of 5 before it).
+- E2E with fresh builds (Edge): `editor`, `collab`, `revocation`, `sessions` and
+  `refresh-resilience`, 25/25, including the half-open handshake and server-restart tests.
+- Typecheck (collab, web, shared), ESLint and Prettier clean.

@@ -4,6 +4,7 @@ import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protocols/awareness';
 import * as Y from 'yjs';
+import { RECONNECT_SPREAD_MS } from '@syncspace/shared';
 import { documentExtensions } from '@syncspace/shared/editor';
 
 const auth = vi.hoisted(() => ({
@@ -58,7 +59,8 @@ type Internals = {
 };
 
 let sessions: CollabSession[] = [];
-function open(): CollabSession {
+/** `random`: the retry delays' random source (0: the shortest delay of each window). */
+function open(random: () => number = () => 0): CollabSession {
   const s = new CollabSession({
     workspaceId: 'w1',
     documentId: 'd1',
@@ -66,6 +68,7 @@ function open(): CollabSession {
     color: '#e11d48',
     url: 'ws://collab.test',
     WebSocketPolyfill: SilentSocket,
+    random,
   });
   sessions.push(s);
   return s;
@@ -99,9 +102,207 @@ describe('CollabSession', () => {
     expect(SilentSocket.all).toHaveLength(1); // not yet
     s.watchConnecting(t + CONNECT_TIMEOUT_MS + 1);
     expect(SilentSocket.all[0]!.closed).toBe(true);
-    // A fresh attempt after the usual backoff (1 s, with jitter).
-    await vi.waitFor(() => expect(SilentSocket.all).toHaveLength(2), { timeout: 5000 });
+    // A fresh attempt from the provider's own connect loop (this socket never opened).
+    await vi.waitFor(() => expect(SilentSocket.all).toHaveLength(2), { timeout: 6000 });
     expect(SilentSocket.all[0]!.closed).toBe(true);
+  });
+
+  describe('retries without a stampede (Phase 5 M6)', () => {
+    type Wire = {
+      socket: { status: string; configuration: { initialDelay: number } };
+      handshakeFailures: number;
+    };
+    const wire = (s: CollabSession) => s as unknown as Wire;
+    const emit = (s: CollabSession, event: string, payload: unknown) =>
+      (s.provider as unknown as { emit(e: string, p: unknown): void }).emit(event, payload);
+    const dropSocket = (s: CollabSession) =>
+      (wire(s).socket as unknown as { emit(e: string, p: unknown): void }).emit('close', {
+        event: { code: 1006, reason: '' },
+      });
+
+    it('the first reconnect after a drop waits a random part of the spread window', async () => {
+      let r = 0.75;
+      const s = open(() => r);
+      await vi.waitFor(() => expect(SilentSocket.all).toHaveLength(1));
+      dropSocket(s);
+      expect(wire(s).socket.configuration.initialDelay).toBe(0.75 * RECONNECT_SPREAD_MS);
+      r = 0.1;
+      dropSocket(s);
+      expect(wire(s).socket.configuration.initialDelay).toBe(0.1 * RECONNECT_SPREAD_MS);
+    });
+
+    it('a handshake that timed out makes the next reconnect wait longer, and a sync resets it', async () => {
+      const s = open(() => 0);
+      await vi.waitFor(() => expect(SilentSocket.all).toHaveLength(1));
+      const t = Date.now();
+      s.watchConnecting(t);
+      s.watchConnecting(t + CONNECT_TIMEOUT_MS + 1);
+      expect(wire(s).handshakeFailures).toBe(1);
+      expect(wire(s).socket.configuration.initialDelay).toBe(RECONNECT_SPREAD_MS); // attempt 1
+      wire(s).socket.status = 'connecting'; // the next attempt's socket, stuck again
+      s.watchConnecting(t + CONNECT_TIMEOUT_MS + 2);
+      s.watchConnecting(t + 2 * CONNECT_TIMEOUT_MS + 3);
+      expect(wire(s).handshakeFailures).toBe(2);
+      expect(wire(s).socket.configuration.initialDelay).toBe(2 * RECONNECT_SPREAD_MS);
+
+      emit(s, 'synced', { state: true });
+      expect(wire(s).handshakeFailures).toBe(0);
+      dropSocket(s);
+      expect(wire(s).socket.configuration.initialDelay).toBe(0); // a fresh first try
+    });
+
+    it('a server making progress is not cut off: authentication restarts the handshake deadline', async () => {
+      const s = open();
+      await vi.waitFor(() => expect(SilentSocket.all).toHaveLength(1));
+      wire(s).socket.status = 'connected';
+      const t = Date.now();
+      s.watchConnecting(t);
+      s.watchConnecting(t + CONNECT_TIMEOUT_MS - 1_000);
+      emit(s, 'authenticated', { scope: 'read-write' }); // now loading the document
+      s.watchConnecting(t + CONNECT_TIMEOUT_MS + 5_000); // would have fired without the progress
+      expect(SilentSocket.all[0]!.closed).toBe(false);
+      s.watchConnecting(t + 2 * CONNECT_TIMEOUT_MS + 5_001); // but a stuck load still is
+      expect(SilentSocket.all[0]!.closed).toBe(true);
+    });
+
+    it('"unavailable" tries the handshake again on the same socket, later after each refusal in a row', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const s = open(() => 0);
+        wire(s).socket.status = 'connected';
+        const sent = vi.spyOn(s.provider, 'sendToken').mockResolvedValue(undefined);
+        const synced = vi.spyOn(s.provider, 'startSync').mockReturnValue(undefined);
+
+        s.watchConnecting(0);
+        inner(s).onRefused('unavailable');
+        inner(s).onRefused('unavailable'); // the same refusal, told twice: counted once
+        expect(wire(s).handshakeFailures).toBe(1);
+        // While it waits on purpose, the handshake deadline doesn't run (it would close the socket).
+        s.watchConnecting(10 * CONNECT_TIMEOUT_MS);
+        expect(SilentSocket.all.every((w) => !w.closed)).toBe(true);
+        vi.advanceTimersByTime(RECONNECT_SPREAD_MS - 1);
+        expect(sent).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(sent).toHaveBeenCalledTimes(1);
+        // The token, then the sync step: the server dropped the document with its refusal, and
+        // sends it again only when asked (M6 review: a token alone authenticated, never synced).
+        await vi.advanceTimersByTimeAsync(0);
+        expect(synced).toHaveBeenCalledTimes(1);
+
+        inner(s).onRefused('unavailable'); // refused again: twice as long
+        vi.advanceTimersByTime(2 * RECONNECT_SPREAD_MS - 1);
+        expect(sent).toHaveBeenCalledTimes(1);
+        vi.advanceTimersByTime(1);
+        expect(sent).toHaveBeenCalledTimes(2);
+        expect(s.getSnapshot().status).not.toBe('signed-out');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a pending retry is cancelled when the socket drops or a new one opens', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const s = open(() => 0);
+        const sent = vi.spyOn(s.provider, 'sendToken').mockResolvedValue(undefined);
+        wire(s).socket.status = 'connected';
+        inner(s).onRefused('unavailable');
+        dropSocket(s); // its reconnect handshakes by itself
+        wire(s).socket.status = 'connected';
+        vi.advanceTimersByTime(100 * RECONNECT_SPREAD_MS);
+        expect(sent).not.toHaveBeenCalled();
+        // And the deadline runs again: a hung new socket is not hidden behind the old retry.
+        expect((s as unknown as { retryTimer: unknown }).retryTimer).toBeUndefined();
+
+        (s as unknown as { refusalCounted: boolean }).refusalCounted = false;
+        inner(s).onRefused('unavailable');
+        emit(s, 'open', { event: {} }); // a new socket opened
+        vi.advanceTimersByTime(100 * RECONNECT_SPREAD_MS);
+        expect(sent).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a page the server closes as "unavailable" on a socket that stays open keeps its retry', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const s = open(() => 0);
+        const sent = vi.spyOn(s.provider, 'sendToken').mockResolvedValue(undefined);
+        wire(s).socket.status = 'connected';
+        // The provider relays a per-page close to onClose, socket still open.
+        (
+          s.provider as unknown as {
+            configuration: { onClose(p: { event: { code: number; reason: string } }): void };
+          }
+        ).configuration.onClose({ event: { code: 1000, reason: 'unavailable' } });
+        vi.advanceTimersByTime(RECONNECT_SPREAD_MS);
+        expect(sent).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('back online: connects after a random part of the spread only, not the backoff', () => {
+      const s = open(() => 0.5);
+      wire(s).handshakeFailures = 5; // the backoff would be 15–30 s
+      wire(s).socket.status = 'disconnected';
+      const connect = vi
+        .spyOn(wire(s).socket as unknown as { connect(): Promise<void> }, 'connect')
+        .mockResolvedValue(undefined);
+      window.dispatchEvent(new Event('online'));
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(wire(s).socket.configuration.initialDelay).toBe(0.5 * RECONNECT_SPREAD_MS);
+    });
+
+    it('many pages refused together retry spread out, not in step', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        let seed = 7;
+        const random = () => (seed = (seed * 16_807) % 2_147_483_647) / 2_147_483_647;
+        const at: number[] = [];
+        for (let i = 0; i < 50; i++) {
+          const s = open(random);
+          wire(s).socket.status = 'connected';
+          vi.spyOn(s.provider, 'sendToken').mockImplementation(async () => {
+            at.push(Date.now());
+          });
+          inner(s).onRefused('unavailable');
+        }
+        const start = Date.now();
+        vi.advanceTimersByTime(2 * RECONNECT_SPREAD_MS);
+        expect(at).toHaveLength(50);
+        const offsets = at.map((t) => t - start);
+        // Between 1× and 2× the spread (attempt 1), and not bunched: no 100 ms holds more than 10.
+        expect(Math.min(...offsets)).toBeGreaterThanOrEqual(RECONNECT_SPREAD_MS);
+        const buckets = new Map<number, number>();
+        for (const o of offsets)
+          buckets.set(Math.floor(o / 100), (buckets.get(Math.floor(o / 100)) ?? 0) + 1);
+        expect(Math.max(...buckets.values())).toBeLessThanOrEqual(10);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not retry an "unavailable" handshake once stopped, or once the socket itself dropped', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const s = open(() => 0);
+        const sent = vi.spyOn(s.provider, 'sendToken').mockResolvedValue(undefined);
+        inner(s).onRefused('unavailable'); // socket not connected: its reconnect sends the token
+        vi.advanceTimersByTime(10 * RECONNECT_SPREAD_MS);
+        expect(sent).not.toHaveBeenCalled();
+
+        wire(s).socket.status = 'connected';
+        (s as unknown as { refusalCounted: boolean }).refusalCounted = false;
+        inner(s).onRefused('unavailable');
+        inner(s).onRefused('access-revoked'); // stops for good before the retry fires
+        vi.advanceTimersByTime(100 * RECONNECT_SPREAD_MS);
+        expect(sent).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it.each(['access-revoked', 'not-found', 'document-deleted'])(
@@ -150,9 +351,12 @@ describe('CollabSession', () => {
     const sent = vi.spyOn(s.provider, 'sendToken').mockImplementation(async () => {
       await inner(s).token(); // what the provider does: ask the session for its token
     });
+    // Then the sync step: the server's close dropped the document (M6 review).
+    const synced = vi.spyOn(s.provider, 'startSync').mockReturnValue(undefined);
     inner(s).onRefused('unauthenticated');
     inner(s).onRefused('unauthenticated'); // the same refusal as close + auth failure: once
-    await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    await vi.waitFor(() => expect(synced).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    expect(sent).toHaveBeenCalledTimes(1);
     expect(auth.refresh).toHaveBeenCalledTimes(1); // refreshed before sending
     expect(s.getSnapshot().status).not.toBe('signed-out');
   });

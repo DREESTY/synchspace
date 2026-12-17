@@ -90,12 +90,35 @@ describe('RedisBus', () => {
     await b.unsubscribe(ch); // the subscription went with the connection: nothing to do
     expect(Date.now() - started).toBeLessThan(1_000); // no waiting while down
     p.restore();
-    // Reconnect backoff is at most 5 s (several attempts were refused while cut).
+    // Reconnect backoff is at most 2 s (several attempts were refused while cut).
     await until(() => ready > readyBefore && b.up, 'back up', 20_000);
     // Not re-subscribed by itself (the fan-out does it and catches up, M2d).
     const a = bus();
     expect(await a.subscribers(ch)).toBe(0);
   }, 40_000);
+
+  it('ready only once the publisher is up too, when the subscriber comes back first (M6)', async () => {
+    const p = await proxy();
+    // The subscriber retries every 50 ms, the publisher every 1.5 s.
+    const b = new RedisBus({ url: p.url, retryDelayMs: (_t, c) => (c === 'sub' ? 50 : 1_500) });
+    cleanups.push(() => b.close());
+    const upWhenReady: boolean[] = [];
+    b.onReady(() => upWhenReady.push(b.up));
+    await b.subscribe(channel());
+    await until(() => b.up, 'up');
+    const before = upWhenReady.length;
+    p.cut();
+    const pub = (b as unknown as { pub: { status: string } }).pub;
+    const sub = (b as unknown as { sub: { status: string } }).sub;
+    await until(() => pub.status !== 'ready' && sub.status !== 'ready', 'both saw the cut');
+    await new Promise((r) => setTimeout(r, 200));
+    p.restore();
+    await until(() => sub.status === 'ready', 'the subscriber back first');
+    expect(pub.status).not.toBe('ready');
+    expect(upWhenReady.length).toBe(before); // not yet
+    await until(() => upWhenReady.length > before, 'ready', 5_000);
+    expect(upWhenReady.slice(before)).toEqual([true]); // once, with both up
+  }, 20_000);
 
   it('reconnect(): both connections renewed (lost, then ready), usable again; a no-op once closed', async () => {
     const b = bus();

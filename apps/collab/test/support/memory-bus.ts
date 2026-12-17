@@ -59,6 +59,11 @@ export class MemoryBus implements FanoutBus {
   private lost: (() => void)[] = [];
   private ready: (() => void)[] = [];
   isUp = true;
+  /**
+   * The publisher connection alone is down (Redis's two connections reconnect on their own
+   * schedules): publishes fail, the bus is not `up`, subscriptions stay (M6).
+   */
+  publisherDown = false;
   published = 0;
   reconnects = 0;
   /** Messages this endpoint published, by channel (tests inspect them). */
@@ -67,11 +72,11 @@ export class MemoryBus implements FanoutBus {
   constructor(private readonly hub: MemoryHub) {}
 
   get up(): boolean {
-    return this.isUp;
+    return this.isUp && !this.publisherDown;
   }
 
   async publish(channel: string, message: Buffer): Promise<void> {
-    if (!this.isUp) throw new Error('bus down');
+    if (!this.isUp || this.publisherDown) throw new Error('bus down');
     this.published++;
     this.sent.push({ channel, message });
     this.hub.route(this, channel, message);

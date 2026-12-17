@@ -10,7 +10,7 @@ _Last updated: 2026-12-12 (Phase 4 M7 security and reliability review)_
 | 2 Authentication | ✅ Merged (PR #2), CI green |
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
 | 4 Documents | ✅ Merged (PR #5, merge commit `b3d0979`, 2026-12-13), CI green; plan: `docs/PHASE_4_PLAN.md` (approved 2026-12-11) |
-| 5 Real-time collaboration | 🔄 In progress: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2a and M2b implemented on `phase-5-m2ab-fanout-core`, awaiting review. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
+| 5 Real-time collaboration | 🔄 In progress: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2–M5 merged (PR #9); M6–M8 on `phase-5-m6-m8` (not pushed), awaiting review. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
 | 6 Offline-first | ⏳ Pending |
 | 7 History & comments | ⏳ Pending |
 | 8 Project management | ⏳ Pending |
@@ -876,7 +876,7 @@ Upstream `@hocuspocus/extension-redis` accepted forged content and presence and 
 on malformed input and during a Redis outage. A signed prototype passed every check. Details in the
 findings draft.
 
-### M2a — Hocuspocus contract and version pin (branch `phase-5-m2ab-fanout-core`, not merged)
+### M2a — Hocuspocus contract and version pin (merged, PR #9)
 - `@hocuspocus/server` range `^4.10.0` → `~4.10.0` (lockfile specifier only; 4.10.0 stays installed).
 - `apps/collab/test/hocuspocus-contract.test.ts`, 13 tests against a bare Hocuspocus server:
   - H1/H2: store hooks by origin;
@@ -895,7 +895,7 @@ findings draft.
   unhandled rejection, so the fan-out's must never reject. This is recorded in the specification
   (§7.1, H2).
 
-### M2b — fan-out protocol core (branch `phase-5-m2ab-fanout-core`, not merged; not wired into the server)
+### M2b — fan-out protocol core (merged, PR #9)
 - **`apps/collab/src/fanout/`:**
   - `keys.ts`: secret decoding and strength rules, HKDF-SHA256 key derivation, key ids, keyring;
   - `envelope.ts`: the v1 binary envelope, HMAC-SHA256 over a domain tag + channel + header +
@@ -928,7 +928,7 @@ findings draft.
 - `@vitest/coverage-v8` 5.1.2 (exact: its peer requires vitest 5.1.2, the installed version) as a collab devDependency.
 - `pnpm --filter @syncspace/collab test:coverage:fanout` enforces 100 % statements, branches, functions and lines on `apps/collab/src/fanout/` only; CI runs it after the TypeScript tests.
 
-### M2r — authenticated revocation channel (branch `phase-5-m2ab-fanout-core`, not merged; approved and finalised)
+### M2r — authenticated revocation channel (merged, PR #9)
 - **Backend:**
   - every revocation message, heartbeats included, is signed with Ed25519 (`SSRV1.<keyId>.<payload>.<signature>`) and carries the instance, a sequence number and `sentAt`;
   - one publisher thread numbers, signs and publishes in order; request threads only queue;
@@ -962,7 +962,7 @@ findings draft.
     - e2e `revocation`, `collab`, `sessions`, `access` specs 18/18;
     - coverage gate, typecheck, ESLint and Prettier clean.
 
-### M2c — multi-instance document editing (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+### M2c — multi-instance document editing (merged, PR #9)
 - **What it does:** with `COLLAB_FANOUT=on`, every collab instance holding a document shares its updates with the others over signed Redis pub/sub (spec §15). Off by default; nothing changes for one instance.
 - **Built:**
   - the `Fanout` extension:
@@ -1006,7 +1006,7 @@ findings draft.
 
   Details: spec §15.
 
-### M2d — recovery, synchronization and key rotation (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+### M2d — recovery, synchronization and key rotation (merged, PR #9)
 - **What it does:** the fan-out of M2c recovers by itself from Redis outages, lost messages and silent subscription loss, detects instances whose signing keys don't match, and reports its state (spec §16). No migration, no dependency, no wire-format change.
 - **Built:**
   - reconnect: re-subscribe everything as one barrier, with backoff; then every open document catches up both ways and re-shares presence;
@@ -1044,7 +1044,7 @@ findings draft.
 
   Details: spec §16.
 
-### M3 — presence and authorization across instances (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+### M3 — presence and authorization across instances (merged, PR #9)
 - **What it does:** presence converges across instances and is cleaned up when users leave, move, are revoked, or their instance goes silent; revocation is tested across instances (spec §17). No migration, no dependency, no wire-format change, no backend or frontend change.
 - **Built:**
   - a document opened while peers hold it asks who is there (shown 78 ms after joining);
@@ -1065,7 +1065,7 @@ findings draft.
 
   Details: spec §17.
 
-### M4 — failure recovery and resilience (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+### M4 — failure recovery and resilience (merged, PR #9)
 - **What it does:** defines and proves what the system guarantees about acknowledged edits, persistence, recovery and convergence (spec §18.1, G1–G5), and closes the four M2 limitations. No migration, no dependency, no wire-format change.
 - **Built:**
   - **faster watchdog:** its own clock, a probe on an idle control channel, stall detection, `COLLAB_FANOUT_WATCHDOG_MS` (3 s). A silent loss is now noticed in ≈ 4.7 s (was ≈ 15–20 s);
@@ -1091,7 +1091,7 @@ findings draft.
 
   Details: spec §18.
 
-### M5 — load harness and performance baseline (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+### M5 — load harness and performance baseline (merged, PR #9)
 - **What it does:** measures; changes no behaviour. No dependency, migration or infrastructure.
   Spec §19.
 - **Built:**
@@ -1135,6 +1135,43 @@ findings draft.
   - backend `verify` 477 tests, 0 failures (the measurement class runs only when named with `-Dtest`);
   - typecheck, ESLint and Prettier clean.
 
+### M6 — reconnect storms and the watchdog (branch `phase-5-m6-m8`, not pushed; awaiting review)
+- **What it does:** an instance dying, or Redis returning, no longer brings every client or instance
+  back at the same instant; closes the medium item above. No dependency, migration or
+  infrastructure. Spec §20.
+- **Web** (`lib/collab/session.ts`, shared `reconnectDelayMs`):
+  - reconnects wait 1 s plus a random part of 2 s, then the upper half of a window doubling to
+    30 s after each failed handshake; a sync resets it;
+  - the 15 s handshake deadline restarts on authentication;
+  - `unavailable` is retried on the same socket (token and sync) after the same delay; the
+    deadline pauses meanwhile; the retry is cancelled when the socket drops or a new one opens;
+  - back online: a random part of 2 s, not the backoff;
+  - review fix: both same-socket retries (also the existing re-authentication) now sync, not only
+    send the token.
+- **Collab fan-out:**
+  - jittered Redis reconnect (at most 2 s) and resubscribe backoff;
+  - `ready` only once both Redis connections are up; a publish failing while the publisher is
+    down arms no watchdog (two faults the jitter exposed, both found by tests);
+  - catch-up replies over the budget are held over to the next second instead of dropped (they
+    left instances apart until anti-entropy while both said `ok`); same budget;
+  - a peer refused for its clock and accepted again triggers a catch-up (only a newer seq from a
+    known sender counts, so replays without the key cannot).
+- **Measured** (one laptop, local figures; spec §20.5):
+  - instance killed with 1 000 clients: with the client policy, 100 % resynced within 10 s on a
+    quiet machine (main and M6 alike, p95 5.9 s; without the policy 79.8 %); on a busy machine
+    69.5–77.5 % (survivors CPU-bound). 100 % within 35 s and nothing lost in every run;
+  - Redis recovery, 4 × 100 documents: M6 reconnects faster and turns healthy sooner than main;
+    convergence 4.1–5.0 s (main 4.2–5.5 s) interleaved, 4.3–8.7 s in later runs. **The 5 s
+    target is not demonstrated on this machine** (for main either);
+  - no per-instance cold-load limit added: the server was CPU-bound, not herded, when targets
+    were missed.
+- **Independent review:** 14 items (1 high: the `unavailable` retry never synced); all fixed or
+  documented (spec §20.3).
+- **Results, 2026-12-17:** collab unit 408/408, integration 141/141, fan-out coverage 100 %
+  (1680/1680 statements, 929/929 branches), web 282/282, shared 124/124, mutations 26/26 killed,
+  e2e (editor, collab, revocation, sessions, refresh-resilience) 25/25 with fresh builds;
+  typecheck, ESLint and Prettier clean.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -1150,7 +1187,7 @@ Nothing here is resolved; each item stays until a change fixes it or the owner c
 1. ~~**Workspace avatar storage swap (Phase 3).**~~ — **fixed in M0** (branch `fix/workspace-avatar-storage-swap`, before Phase 5): confirm now writes the validated bytes to a new server-only key, which becomes the avatar; the upload key is deleted and queued in `storage_deletions` until its URL expires; rejected uploads are queued the same way; replaced and removed avatars are queued too. Regression tests in `WorkspaceAvatarIntegrationTest` (overwrite after confirm, rejected upload, concurrent confirms, replace and remove). No migration. Accepted Phase 3 risk, unchanged: a presigned avatar URL works for whoever holds it for 10 minutes.
 
 **Open Phase 4 limitations, by severity:**
-- **Medium (M6):** if the backend takes longer than 15 s to authorize a collab connection, the session drops and retries every ~16 s instead of waiting. Bounded, no leak.
+- ~~**Medium (M6):** if the backend takes longer than 15 s to authorize a collab connection, the session drops and retries every ~16 s instead of waiting. Bounded, no leak.~~ — **fixed in Phase 5 M6** (spec §20): the handshake deadline restarts on authentication, `unavailable` is retried on the same socket after a growing, jittered delay (token and sync), and reconnects are jittered.
 - **Low (M6):**
   - after revocation, page content stays in memory until the page unmounts (hidden at once);
   - ordered-list `start` and task `checked` are not range-checked (plain values, no injection);
@@ -1213,5 +1250,5 @@ Phase 1 implementation notes:
 2. Spring Boot 3.5 vs 4.x.
 
 ## Next steps
-- Phase 5: M2a, M2b and M2r are approved (M2r finalised after an independent review, §14.4). M2c and M2d are implemented on `phase-5-m2ab-fanout-core` (not pushed, no PR) and await the owner's review. Needing owner approval: the held-content change (spec §15.3) and dropping the full-resync fallback (§16.1). M3 does not start before that review. Scenarios B, F and G remain blocked (not defined in the repository).
+- Phase 5: M0–M5 are merged (PR #6, PR #9). M6 is implemented on `phase-5-m6-m8` (not pushed, no PR); M7 and M8 follow on the same branch, then the owner's review. Scenarios B, F and G remain blocked (not defined in the repository).
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.

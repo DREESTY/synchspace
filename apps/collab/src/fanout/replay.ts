@@ -96,6 +96,20 @@ export class ReplayGuard {
     return 'ok';
   }
 
+  /**
+   * Whether `seq` is newer than anything accepted from this known sender: only the sender itself
+   * (or a key holder) can produce that, never someone replaying recorded messages (M6). Reads only.
+   */
+  advances(senderId: Buffer, seq: number): boolean {
+    const state = this.senders.get(senderId.toString('hex'));
+    return state !== undefined && seq > state.lastSeq;
+  }
+
+  /** Whether this sender is remembered (not forgotten as idle or quarantined). Reads only. */
+  knows(senderHex: string): boolean {
+    return this.senders.has(senderHex);
+  }
+
   /** Forgets senders idle for longer than `idleMs` (oldest first). */
   expire(now: number): void {
     for (const [sender, state] of this.senders) {
