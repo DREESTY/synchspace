@@ -17,8 +17,27 @@ const PNG = readFileSync(
 );
 const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
 
-/** No WCAG 2.1 A/AA violation on the page as it is now; lists them all if there are any. */
+/**
+ * Waits until every finite animation has finished (menus fade in over 120 ms, dialogs over
+ * 160 ms). While one runs, text is blended with its container's partial opacity, so a scan in
+ * that window measures a frame, not the screen users read: CI once scanned the page menu 60–85 ms
+ * into its fade and found the danger item at 3.38:1 (5.41:1 at rest). Endless animations
+ * (spinners) are not waited for.
+ */
+async function settled(page: Page) {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  );
+}
+
+/** No WCAG 2.1 A/AA violation on the page once it has settled; lists them all if there are any. */
 async function expectAccessible(page: Page, what: string) {
+  await settled(page);
   const result = await new AxeBuilder({ page }).withTags(WCAG).analyze();
   const found = result.violations.map(
     (v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`,
@@ -60,7 +79,23 @@ test('every Phase 4 screen passes an automated WCAG 2.1 AA scan', async ({ page,
   await pageMenu(page, 'Plans').click();
   await expect(page.getByRole('menu')).toBeVisible();
   await expectAccessible(page, 'page menu');
+  // The danger item ("Move to trash", `text-danger`) has the least contrast margin of the menu,
+  // and least of all when highlighted (on `bg-muted`): checked in that state and in dark theme.
+  const trash = page.getByRole('menuitem', { name: 'Move to trash' });
+  await expect(trash).toHaveClass(/text-danger/);
+  await trash.hover();
+  await expect(trash).toHaveAttribute('data-highlighted', '');
+  await expectAccessible(page, 'page menu, danger item highlighted');
   await page.keyboard.press('Escape');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await pageMenu(page, 'Plans').click();
+  await expect(page.getByRole('menu')).toBeVisible();
+  await expectAccessible(page, 'page menu, dark theme');
+  await trash.hover();
+  await expect(trash).toHaveAttribute('data-highlighted', '');
+  await expectAccessible(page, 'page menu, dark theme, danger item highlighted');
+  await page.keyboard.press('Escape');
+  await page.emulateMedia({ colorScheme: 'light' });
 
   for (const [what, path, ready] of [
     ['pages', '/documents', 'Plans'],
