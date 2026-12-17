@@ -2507,3 +2507,111 @@ machines (Phase 10/11).
 - Controls: both of §21.3 item 7 failed as they should.
 - e2e typecheck, ESLint and Prettier clean. No collab process or port was left behind after any
   run.
+
+## 22. M8: Phase 5 QA and gate (2026-12-18, DRAFT until reviewed)
+
+M8 changes no behaviour. It reruns every suite on the final code, reviews what the phase changed,
+and brings the architecture, README and database documents up to date. **The Phase 5 gate does
+not close:** Scenarios B, F and G remain undefined (§22.4). Local results are not a claim of
+production readiness (§22.5).
+
+### 22.1 Full regression (2026-12-18, branch `phase-5-m6-m8`, one Windows laptop)
+
+| Suite | Result |
+|---|---|
+| Backend `./mvnw -B -ntp verify` | 477/477, BUILD SUCCESS (23 min 38 s) |
+| Collab unit | 408/408 (23 files); first run 406/408, see §22.2 |
+| Collab integration (real Postgres and Redis, processes killed) | 141/141 (14 files, 652 s) |
+| Fan-out coverage gate | 100 % (1680/1680 statements, 929/929 branches, 281/281 functions, 1424/1424 lines) |
+| Web unit | 282/282 (43 files) |
+| Shared | 124/124 (7 files) |
+| Browser e2e, full suite (Edge, fresh builds) | 79/79 in 26.3 min (busy machine; 18.5 min for 78 in M7) |
+| Load harness, smoke profile (16 scenarios) | exit 0; every converging scenario converged, 0 missing, 0 unacknowledged, 0 missing from the database |
+| Typecheck (collab, web, shared, e2e), ESLint, Prettier | clean |
+| `pnpm install --frozen-lockfile --offline` | lockfile consistent |
+
+**Load smoke figures** (20 clients per kill test, local; spec §19.4 on reading them):
+- **Instance killed:** 100 % resynced within 10 s, both immediately (p95 130 ms) and under the
+  client reconnect policy (p95 2.9 s, authorize peak 4 per 100 ms). 100 % within 35 s.
+- **Redis outage:** converged 929 ms after the restore.
+- **Redis recovery:** propagation p95 3.4 s, max 4.5 s; converged.
+- **Catch-up flood from 64 invented sender ids:** 0/8 honest first syncs answered. This is
+  unchanged from the M5 baseline (§19.3 item 4) and awaits decision D-M5-2.
+
+### 22.2 Fault found by the regression, and fixed
+
+The M6 thirty-loss storm tests failed once (both carriers) with `resubscribes` one above
+`busLost`, on a machine busy with the backend build. A diagnostic run reproduced it under
+parallel load. Each failure coincided with one per-document watchdog reset: a document's echo
+came back later than the test's 150 ms watchdog (3 heartbeats of 50 ms), and the instance
+resubscribed once more, as designed. That is a false alarm at the test's compressed timescale.
+Production's watchdog is 3 s, and the configuration refuses less than 1 s.
+
+**Fix (test only):** that test now uses `watchdogMs: 1000`, the production minimum. The strict
+assertion `resubscribes ≤ busLost` is kept, rather than loosened to include watchdog resets.
+Twelve parallel stressed runs then passed with no watchdog reset, and the full collab suite and
+coverage gate passed. No product code changed.
+
+### 22.3 Review
+
+- **Dependencies and lockfile:** over the whole phase, one dev dependency
+  (`@vitest/coverage-v8`, for the approved coverage gate) and `@hocuspocus/server` pinned to
+  `~4.10.0`. No runtime dependency added. M6–M8 change neither.
+  - `pnpm audit --prod`: 4 advisories (2 high, 2 moderate), all in the copy of `postcss` that
+    Next bundles for its build-time CSS processing (`apps/web > next > postcss`), not in Phase 5
+    code.
+  - Fixing it needs a Next upgrade or an override: a dependency decision for the owner.
+- **Migrations:** none in Phase 5 (V11 is still the latest). DATABASE.md records it.
+- **CI:** Phase 5 added a Redis service and the coverage gate to the JS job, and updated the
+  action versions (M0). M7 needs no workflow change. Risk: the e2e job's 30-minute timeout
+  against a suite now taking 18–26 minutes locally, plus the builds and the integration tests.
+- **Configuration:** every fan-out variable is validated at startup with ranges, and its errors
+  never echo secret values. Production refuses a missing fan-out secret, the development
+  secret, the service token reused as the secret, and missing or development revocation keys.
+  The README lists the variables.
+- **Secrets and logging:**
+  - no private key is committed; the development revocation key is derived from a published
+    label and refused in production (M2r design);
+  - secrets live in `KeyObject`s and print as key ids;
+  - the tests that capture logs across a key mismatch and configuration errors find no secret;
+  - payload content is never logged.
+- **Timers and leaks:** every fan-out timer is `unref`'d and cleared on `stop()` or on closing
+  a room (M6's per-room reply timer included); the resubscribe loop ends on stop. The web
+  session clears its timers on stop and destroy. The e2e fixture kills its processes on exit.
+- **Redis ACLs, NTP, keys:** see §22.5. Required by the decisions, documented, **neither
+  provisioned nor tested here.**
+- **Known bottlenecks** (§19.5, §12.7, §20.4):
+  - JDK Ed25519 signing, about 270–750 revocation messages per second per backend (D-M5-3);
+  - validation time not bounded by the byte limit, about 600 ms for dense structure (D-M5-1);
+  - the catch-up budget bypassed by invented sender ids (D-M5-2);
+  - survivors CPU-bound after an instance with 1 000 clients dies on a busy host;
+  - one harness process cannot judge the 200-client document target (D-M5-4).
+
+### 22.4 Gate status (ARCHITECTURE §11, plan M8)
+
+| Gate item | Status |
+|---|---|
+| CRDT convergence across instances: concurrent insert/delete, duplicates, restart | **Met locally:** integration `fanout.test.ts` (concurrent edits and deletions; random delays with duplicated messages; restart while others edit), `resilience.test.ts`, `reconnect-storms.test.ts`; browser `multi-instance.spec.ts` |
+| Scenarios B, F, G in two real browser sessions | **Blocked.** Defined nowhere in the repository (searched again in M8). Nothing invented. Needs the original brief, or an owner decision to amend the gate |
+| Fan-out default for production | **Owner decision** (plan M8): the code default is `off`; Phase 11 decides instance counts |
+
+### 22.5 What production needs (none of it verified in this repository)
+
+1. **Redis ACLs** (D9, required):
+   - only the backend's user may publish on `collab:revocations`;
+   - only collab users may publish on `syncspace:collab:fanout:v1:*`;
+   - collab users subscribe to both;
+   - no other client may publish on either.
+2. **NTP** on every backend and collab host. The windows are 30 s (fan-out envelopes), and
+   1.5 s back / 1 s forward (revocation heartbeats); `revocation_clock_skew_ms` reports skew.
+3. **Keys:**
+   - `COLLAB_FANOUT_SECRET`: at least 32 random bytes, the same on every instance, rotated with
+     the three-step procedure (§3.4);
+   - `SYNCSPACE_REVOCATION_SIGNING_KEY` (backend, Ed25519 PKCS#8) and
+     `COLLAB_REVOCATION_VERIFY_KEYS` (collab), rotated with §12.7;
+   - all provisioned outside the application and never logged.
+4. **Redis TLS** where the network between hosts is not private (D9).
+5. **Load balancing:** sticky or not, a reconnect may land on any instance (tested). Health
+   checks must treat `catching-up`, `bus-down` and `key-mismatch` as degraded, never as dead.
+6. **Capacity:** the measurements are local baselines (§19.4), not production capacity. A
+   multi-process load test on production-like hosts belongs to Phase 10/11.

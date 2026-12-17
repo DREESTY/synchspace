@@ -10,7 +10,7 @@ _Last updated: 2026-12-12 (Phase 4 M7 security and reliability review)_
 | 2 Authentication | ✅ Merged (PR #2), CI green |
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
 | 4 Documents | ✅ Merged (PR #5, merge commit `b3d0979`, 2026-12-13), CI green; plan: `docs/PHASE_4_PLAN.md` (approved 2026-12-11) |
-| 5 Real-time collaboration | 🔄 In progress: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2–M5 merged (PR #9); M6–M8 on `phase-5-m6-m8` (not pushed), awaiting review. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
+| 5 Real-time collaboration | 🔄 In progress: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2–M5 merged (PR #9); M6–M8 done on `phase-5-m6-m8` (not pushed), awaiting review. The gate stays open: Scenarios B, F, G blocked. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
 | 6 Offline-first | ⏳ Pending |
 | 7 History & comments | ⏳ Pending |
 | 8 Project management | ⏳ Pending |
@@ -1204,6 +1204,33 @@ findings draft.
 - **Not done:** green in CI is not verified (nothing pushed). The e2e job's 30-minute timeout
   may be too short for the longer suite.
 
+### M8 — Phase 5 QA and gate (branch `phase-5-m6-m8`, not pushed; awaiting review)
+- **Full regression, 2026-12-18:**
+  - backend `verify` 477/477;
+  - collab unit 408/408, integration 141/141, fan-out coverage 100 % (1680/1680 statements,
+    929/929 branches);
+  - web 282/282; shared 124/124;
+  - browser e2e 79/79 (26.3 min, busy machine);
+  - load smoke profile clean: 16 scenarios, nothing missing, unacknowledged or missing from the
+    database;
+  - typecheck, ESLint and Prettier clean; the frozen lockfile installs. Spec §22.1.
+- **Fault found and fixed:** the M6 thirty-loss storm test failed once under machine load. A
+  per-document watchdog at the test's 150 ms timescale resubscribed once more, by design. The
+  test now uses the production minimum of 1 s and keeps its strict assertion; 12 stressed runs
+  passed. Test-only change (spec §22.2).
+- **Review** (spec §22.3):
+  - no runtime dependency or migration in Phase 5;
+  - `pnpm audit --prod`: 4 `postcss` advisories inside Next (pre-existing; a dependency decision);
+  - secrets never committed or logged; timers cleared on stop.
+- **Docs:** ARCHITECTURE §4d (several instances as built) and the stale single-instance
+  statements, README (fan-out variables), DATABASE (no schema change), plan and spec §22.
+- **Gate:**
+  - CRDT convergence across instances is met locally;
+  - **Scenarios B, F and G stay blocked** (still undefined in the repository);
+  - the production fan-out default is the owner's decision.
+  - **No production readiness is claimed:** Redis ACLs, NTP, key provisioning and TLS are
+    documented requirements, not tested here (spec §22.5).
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -1280,7 +1307,17 @@ Phase 1 implementation notes:
 ## Open questions for the owner
 1. Hosting budget for Phase 11.
 2. Spring Boot 3.5 vs 4.x.
+3. Phase 5 gate: the text of Scenarios B, F and G (original brief), or an amended gate.
+4. Phase 5 decisions:
+   - D-M5-1: bound validation time;
+   - D-M5-2: catch-up replies only to introduced senders;
+   - D-M5-3: multi-threaded revocation signing;
+   - D-M5-4: confirm the §5.2 targets, and whether to build a multi-process harness;
+   - the production fan-out default;
+   - D4's production value;
+   - the e2e CI job timeout;
+   - the `postcss` advisories in Next.
 
 ## Next steps
-- Phase 5: M0–M5 are merged (PR #6, PR #9). M6 is implemented on `phase-5-m6-m8` (not pushed, no PR); M7 and M8 follow on the same branch, then the owner's review. Scenarios B, F and G remain blocked (not defined in the repository).
+- Phase 5: M0–M5 are merged (PR #6, PR #9). M6, M7 and M8 are done on `phase-5-m6-m8` (three commits, not pushed, no PR), awaiting the owner's review. The gate stays open: Scenarios B, F and G remain blocked (not defined in the repository). Phase 6 has not started.
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.

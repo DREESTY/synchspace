@@ -126,6 +126,13 @@ Existing rows keep NULL sources (blank pages); nothing is rewritten. Upgrading a
 
 Phase 4 M9 (integration and QA) changed no schema: no V12. The audit log's `target_type = 'DOCUMENT'` rows (already written since M2) became filterable through the API; `AuditQueryService` filters on the existing columns. M9's lifecycle e2e test checks that purging a page removes its `documents`, `document_updates`, `document_snapshots` and `attachments` rows and, through `storage_deletions`, its objects in MinIO.
 
+Phase 5 (several collab instances; M0–M8) changed no schema: no V12. Several instances share
+`document_updates` and `document_snapshots` unchanged. A change one instance received only from a
+peer may be appended by that instance as well (at most one row per instance holding the
+document; loading merges rows idempotently and compaction folds them, `docs/ARCHITECTURE.md`
+§4d). The compaction's exclusive advisory lock serialises instances as it serialised
+connections. The collab role's grants are unchanged.
+
 ### Content (later phases)
 | Table | Key columns | Constraints / indexes |
 |---|---|---|

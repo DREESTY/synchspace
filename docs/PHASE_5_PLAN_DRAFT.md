@@ -535,6 +535,13 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
   bounded timeouts.
 
 ### M8 — Phase QA and gate
+
+> **Run 2026-12-18** (branch `phase-5-m6-m8`, not pushed): specification §22. Full regression
+> green: backend 477/477; collab unit 408/408, integration 141/141, coverage 100 %; web
+> 282/282; shared 124/124; e2e 79/79; load smoke clean. One test-timing fault was found and fixed
+> (§22.2). ARCHITECTURE §4d, README, DATABASE and PROGRESS updated. **The gate does not close:**
+> Scenarios B, F and G stay blocked. The production fan-out default and decisions D-M5-1 to
+> D-M5-4 are the owner's. No production readiness is claimed (§22.5).
 - **Objective:** close Phase 5.
 - **Work:**
   - full regression (as M9 of Phase 4);

@@ -218,7 +218,11 @@ describe('repeated bus losses under a hostile carrier (M6)', () => {
         if (r < 0.1) return [Math.floor(random() * 40), Math.floor(random() * 40)]; // duplicated
         return [Math.floor(random() * 25)]; // delayed, so reordered
       };
-      const ns = [await node(hub), await node(hub), await node(hub)];
+      // The watchdog at its production minimum (1 s; here 20 heartbeats), not 3 heartbeats: losses
+      // are explicit in this test, and under machine load a document's echo can come back later
+      // than 150 ms, which resubscribes once more by design and would blur "one recovery per loss".
+      const opts = { watchdogMs: 1_000 };
+      const ns = [await node(hub, opts), await node(hub, opts), await node(hub, opts)];
       // Concurrent subscribe calls per endpoint and channel: two recoveries at once would overlap.
       let overlap = 0;
       for (const n of ns) {

@@ -105,6 +105,12 @@ Set in the root `.env` (defaults in `apps/collab/src/config.ts`):
 | `COLLAB_PERSIST_DEBOUNCE_MS` / `COLLAB_PERSIST_MAX_DEBOUNCE_MS` | 500 / 2000 | Write batching |
 | `COLLAB_COMPACT_AFTER_UPDATES` / `COLLAB_COMPACT_AFTER_BYTES` | 500 / 1 MiB | Compaction thresholds |
 | `COLLAB_RECHECK_INTERVAL_MS` | 60000 | Periodic access re-check of open sessions |
+| `COLLAB_FANOUT` | `off` | `on` runs several collab instances against one Redis (Phase 5; `docs/ARCHITECTURE.md` §4d). Off: one instance, as in Phase 4 |
+| `COLLAB_FANOUT_SECRET` / `COLLAB_FANOUT_SECRETS_ACCEPTED` | the development secret outside production | Shared fan-out key (base64, at least 32 bytes) / up to 2 more keys accepted during a rotation. Required in production, where the development secret and the service token are refused. Never logged |
+| `COLLAB_FANOUT_REDIS_URL` | `REDIS_URL` | Redis for the fan-out, if separate |
+| `COLLAB_FANOUT_REMOTE_STORE_DELAY_MS` | 2000 | When an instance stores changes it got only from peers (provisional, D4) |
+| `COLLAB_FANOUT_MAX_SKEW_MS` / `COLLAB_FANOUT_ANTI_ENTROPY_MS` / `COLLAB_FANOUT_WATCHDOG_MS` / `COLLAB_FANOUT_INITIAL_SYNC_MS` | 30000 / 60000 / 3000 / 1000 | Clock window, repair round, lost-subscription watchdog, catch-up wait before the first sync |
+| `COLLAB_INSTANCE_NAME` | none | A label for logs only |
 | `NEXT_PUBLIC_COLLAB_URL` (web) | `ws(s)://<page host>:1234` | Browser-facing URL, fixed at build time |
 
 ## Checks
