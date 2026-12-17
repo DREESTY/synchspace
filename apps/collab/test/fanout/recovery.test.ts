@@ -1227,6 +1227,8 @@ describe('M4: faster detection, reconciliation with the database, honest health'
     await until(() => b.fanout.health().state === 'catching-up', 'urgent read pending');
     await until(() => text(cb).includes('stored by A, never published'), 'read back');
     expect(b.fanout.metrics.readBackRepairs).toBe(1);
+    // Both open documents are read (ROOM's text can arrive before OTHER_ROOM's read is made).
+    await until(() => db.reads.length === 4, 'both open documents read');
     expect(db.reads.slice(2).map((r) => r.mark)).toEqual(['0', '0']); // incremental
     // Neither republished nor stored again (STORED_ORIGIN).
     expect(b.bus.sent.filter((m) => m.channel === channelFor(ROOM)).length).toBe(sent);
