@@ -326,3 +326,70 @@ describe('persistence', () => {
     expect(s.app.subscriber.connected).toBe(false);
   });
 });
+
+describe('readSince: reconciling open documents with the database (Phase 5 M4)', () => {
+  function edit(doc: Y.Doc, text: string): Uint8Array {
+    const sv = Y.encodeStateVector(doc);
+    const p = new Y.XmlElement('paragraph');
+    p.insert(0, [new Y.XmlText(text)]);
+    doc.getXmlFragment('default').insert(0, [p]);
+    return Y.encodeStateAsUpdate(doc, sv);
+  }
+
+  it('reads only what came after the mark; the mark stops before rows that are not settled', async () => {
+    const f = await fixture();
+    const pool = new pg.Pool({ connectionString: COLLAB_URL, max: 2 });
+    try {
+      const store = new DocumentStore(pool);
+      const doc = new Y.Doc();
+      await store.append(f.documentId, edit(doc, 'old'));
+      // Make the first row settled (older than 10 s), as if stored before the load.
+      await admin.query(
+        `UPDATE document_updates SET created_at = now() - interval '1 minute' WHERE document_id = $1`,
+        [f.documentId],
+      );
+      const first = await store.readSince(f.documentId, undefined);
+      expect(first.updates).toHaveLength(0); // a document just loaded has the settled rows
+      expect(first.full).toBe(false);
+      await store.append(f.documentId, edit(doc, 'new'));
+      const second = await store.readSince(f.documentId, first.mark);
+      expect(second.updates).toHaveLength(1);
+      expect(second.mark).toBe(first.mark); // not settled yet: read again next time
+      const again = await store.readSince(f.documentId, second.mark);
+      expect(again.updates).toHaveLength(1);
+      await admin.query(
+        `UPDATE document_updates SET created_at = now() - interval '1 minute' WHERE document_id = $1`,
+        [f.documentId],
+      );
+      const settled = await store.readSince(f.documentId, again.mark);
+      expect(settled.updates).toHaveLength(1);
+      expect(BigInt(settled.mark)).toBeGreaterThan(BigInt(first.mark));
+      const nothing = await store.readSince(f.documentId, settled.mark);
+      expect(nothing.updates).toHaveLength(0);
+      expect(nothing.mark).toBe(settled.mark);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('after compaction folded rows past the mark: everything (snapshot and log)', async () => {
+    const f = await fixture();
+    const pool = new pg.Pool({ connectionString: COLLAB_URL, max: 2 });
+    try {
+      const store = new DocumentStore(pool);
+      const doc = new Y.Doc();
+      await store.append(f.documentId, edit(doc, 'one'));
+      const first = await store.readSince(f.documentId, undefined);
+      await store.append(f.documentId, edit(doc, 'two'));
+      await store.compact(f.documentId);
+      await store.append(f.documentId, edit(doc, 'three'));
+      const read = await store.readSince(f.documentId, first.mark);
+      expect(read.full).toBe(true);
+      const copy = new Y.Doc();
+      for (const u of read.updates) Y.applyUpdate(copy, u);
+      expect(contentString(copy)).toBe(contentString(doc));
+    } finally {
+      await pool.end();
+    }
+  });
+});

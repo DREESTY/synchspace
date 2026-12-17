@@ -30,6 +30,10 @@ export interface CompactionResult {
  * so compaction never runs while an append is uncommitted: otherwise an update that got a lower
  * `seq` but committed later could be deleted with the merged rows, or skipped on load.
  */
+/** A stored row older than this can no longer be overtaken by one committing late (M4). */
+const SETTLED_SECONDS = 10;
+const READ_SINCE_TIMEOUT_MS = 10_000;
+
 export class DocumentStore {
   constructor(private readonly pool: pg.Pool) {}
 
@@ -72,6 +76,71 @@ export class DocumentStore {
       throw e;
     } finally {
       // A client that failed mid-transaction is discarded rather than returned to the pool.
+      client.release(failure);
+    }
+  }
+
+  /**
+   * What was stored after `mark` (Phase 5 M4, the fan-out's reconciliation of open documents).
+   * Identity values can commit out of order (two appends at once), so the returned mark only
+   * moves past rows older than {@link SETTLED_SECONDS}: newer ones are read again next time (a
+   * no-op for a document that has them). Without a mark: the rows after the settled point (a
+   * document just loaded has everything older). If compaction folded rows after the mark into
+   * the snapshot: everything (snapshot and log). One snapshot-isolated, read-only transaction,
+   * with a statement timeout so a slow database can't hold the connection.
+   */
+  async readSince(
+    documentId: string,
+    mark: string | undefined,
+  ): Promise<{ updates: Uint8Array[]; mark: string; full: boolean }> {
+    const client = await this.pool.connect();
+    let failure: Error | undefined;
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      await client.query(`SET LOCAL statement_timeout = ${READ_SINCE_TIMEOUT_MS}`);
+      const snap = await client.query<{ state: Buffer; last_seq: string }>(
+        'SELECT state, last_seq FROM document_snapshots WHERE document_id = $1',
+        [documentId],
+      );
+      const snapshotSeq = BigInt(snap.rows[0]?.last_seq ?? '0');
+      const updates: Uint8Array[] = [];
+      let from: bigint;
+      let full = false;
+      if (mark === undefined) {
+        const settled = await client.query<{ seq: string | null }>(
+          `SELECT max(seq) AS seq FROM document_updates
+            WHERE document_id = $1 AND created_at < now() - interval '${SETTLED_SECONDS} seconds'`,
+          [documentId],
+        );
+        const s = BigInt(settled.rows[0]?.seq ?? '0');
+        from = s > snapshotSeq ? s : snapshotSeq;
+      } else if (snapshotSeq > BigInt(mark)) {
+        full = true;
+        from = snapshotSeq;
+        updates.push(new Uint8Array(snap.rows[0]!.state));
+      } else {
+        from = BigInt(mark);
+      }
+      const rows = await client.query<{ seq: string; update: Buffer; settled: boolean }>(
+        `SELECT seq, "update", created_at < now() - interval '${SETTLED_SECONDS} seconds' AS settled
+           FROM document_updates WHERE document_id = $1 AND seq > $2 ORDER BY seq`,
+        [documentId, from.toString()],
+      );
+      await client.query('COMMIT');
+      let next = from;
+      let unsettled = false;
+      for (const r of rows.rows) {
+        updates.push(new Uint8Array(r.update));
+        // The mark stops at the first unsettled row: an older one may still commit before it.
+        if (!r.settled) unsettled = true;
+        if (!unsettled) next = BigInt(r.seq);
+      }
+      return { updates, mark: next.toString(), full };
+    } catch (e) {
+      failure = e as Error;
+      await client.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
       client.release(failure);
     }
   }

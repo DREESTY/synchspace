@@ -245,6 +245,11 @@ describe('fan-out between two instances', () => {
     expect(snap.busUp).toBe(true);
     expect(snap.validateMsAvg).toBeGreaterThanOrEqual(0);
     expect(snap).not.toHaveProperty('instanceName');
+    // M5 samples: one delivery lag per update received (B's one), one time per validation.
+    const samples = snap as unknown as Record<string, { count: number }>;
+    expect(samples['deliveryLagMs']!.count).toBe(1);
+    expect(a.fanout.metrics.validations).toBeGreaterThan(0);
+    expect(samples['validateMs']!.count).toBe(a.fanout.metrics.validations);
   });
 
   it('merges one turn’s changes into one message, and leaves oversize ones to catch-up', async () => {

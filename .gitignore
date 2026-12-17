@@ -45,3 +45,6 @@ test-results/
 e2e/test-results/
 e2e/playwright-report/
 e2e/logs/
+
+# Local load-test results (Phase 5 M5; summaries are recorded in docs)
+apps/collab/load/results/

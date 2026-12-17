@@ -1044,6 +1044,97 @@ findings draft.
 
   Details: spec §16.
 
+### M3 — presence and authorization across instances (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+- **What it does:** presence converges across instances and is cleaned up when users leave, move, are revoked, or their instance goes silent; revocation is tested across instances (spec §17). No migration, no dependency, no wire-format change, no backend or frontend change.
+- **Built:**
+  - a document opened while peers hold it asks who is there (shown 78 ms after joining);
+  - throttled presence answers are postponed, not dropped;
+  - a silent peer's users are removed after 15 s; on a bus loss lasting more than one heartbeat period, peers' presence is removed and comes back after the resubscribe;
+  - presumed removals remember a floor clock, so the owner's state shows at once and a delayed older state can't bring a departed user back;
+  - a stale state takes no ownership; clock jumps over 1 000 000 are refused;
+  - a moved browser shows at once on the instance it left (re-share on removal);
+  - removals of local presence are published again for 30 s after a failed publish, reconnect or query;
+  - fixed an M2c bug: when a connection closed, its id stayed "published here", so later states for it from a peer were dropped.
+- **Revocation across instances (tested):** a user revoked on two instances is closed on both, and their presence disappears everywhere; writes sent after the revocation while the backend decides land nowhere; a user revoked while one instance is cut off is never shown again there and can't come back through it. Measured window: closed within 14 ms, presence gone everywhere within 31 ms.
+- **Independent review:** 6 findings (2 medium, 1 low–medium, 1 low, 2 nits), all fixed with tests (spec §17.2): a key holder could crash an instance through a missing meta clock; a key holder could hide a user with a clock jump; a delayed old state could bring back a departed user; cursors flickered on every bus blip; a returning peer was never asked; a redundant postponed answer.
+- **Results, 2026-12-16:**
+  - collab unit 371/371 (21 files) and integration 121/121 (11 files);
+  - fan-out coverage gate 100 %;
+  - M3 mutations 34/35 killed (the survivor is equivalent, §17.4);
+  - typecheck, ESLint and Prettier clean.
+
+  Details: spec §17.
+
+### M4 — failure recovery and resilience (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+- **What it does:** defines and proves what the system guarantees about acknowledged edits, persistence, recovery and convergence (spec §18.1, G1–G5), and closes the four M2 limitations. No migration, no dependency, no wire-format change.
+- **Built:**
+  - **faster watchdog:** its own clock, a probe on an idle control channel, stall detection, `COLLAB_FANOUT_WATCHDOG_MS` (3 s). A silent loss is now noticed in ≈ 4.7 s (was ≈ 15–20 s);
+  - **reconciliation with the database:** each open document reads the update log after its mark (`DocumentStore.readSince`) at load, every anti-entropy round, and at once when a peer leaves or goes silent. Edits stored but never published (crash, lost Redis, an unload with failed publishes) reach every open copy. The state is neither republished nor stored again;
+  - **introductions:** a new instance is known to its peers within milliseconds;
+  - **`catching-up` health:** `ok` only when nothing known is missing (failed publishes, catch-ups unanswered or out of retries while peers hold the document, deferred updates, pending or failing reads).
+- **Guarantees (§18.1):**
+  - acknowledged = committed (G1);
+  - unacknowledged edits held by a client are resent to any instance (G2);
+  - open copies converge once failures end (G3);
+  - stored but unpublished edits reach open copies within one anti-entropy period, or at once on goodbye or silence (G4);
+  - health tells what an instance can know (G5);
+  - "Not guaranteed" is listed too.
+- **Tested with real process kills:** after storing and before publishing; after publishing and before storing; at random points (5 runs); kill and restart; plus a 20 s outage, Redis down at startup, backend down, key rotation while cut off, an unload with failed publishes.
+- **Independent review:** 11 findings (2 high, 1 medium–high, 3 medium, 4 low, 1 nit) plus weak tests, all fixed (spec §18.3). The two high ones: the first version's read-back was event-driven and missed unloads and later stores. It was replaced by reconciliation.
+- **For owner approval (§18.5):** reconciliation reads the database once per round per open document; the new `COLLAB_FANOUT_WATCHDOG_MS`; probe and introduction heartbeats.
+- **Results, 2026-12-16:**
+  - collab unit 387/387 and integration 134/134;
+  - fan-out coverage gate 100 %;
+  - M4 mutations 53/53 killed;
+  - e2e `revocation`, `collab`, `sessions`, `access`, `editor`, `templates` specs 32/32 (real stack, Edge);
+  - typecheck, ESLint and Prettier clean.
+
+  Details: spec §18.
+
+### M5 — load harness and performance baseline (branch `phase-5-m2ab-fanout-core`, not merged; awaiting review)
+- **What it does:** measures; changes no behaviour. No dependency, migration or infrastructure.
+  Spec §19.
+- **Built:**
+  - `/metrics`: persistence, delivery-lag and validation percentiles, plus process memory, CPU
+    and event-loop figures (per read);
+  - the load harness `apps/collab/load/` (`npx tsx load/run.ts [smoke|full]`): real collab
+    processes with production timings, real Postgres and Redis, WebSocket clients, the signed
+    revocation heartbeat. It runs 16 scenarios;
+  - `load/validate-bench.ts`;
+  - the CI smoke test `test/integration/load-smoke.test.ts`;
+  - the backend `RevocationThroughputMeasurement` (off unless `-Dsyncspace.measure=true`).
+- **Baseline (one Windows laptop; local figures, not production capacity):**
+  - propagation p95 6–11 ms and p99 12–50 ms with 200 users on 1–3 instances;
+  - 1 000 documents and 2 000 connections per instance: p99 210 ms, 241 MiB, 26 % CPU;
+  - acknowledgements p95 ≤ 2.15 s;
+  - a 15 s Redis outage converged 1.3 s after Redis returned; an instance kill was repaired in
+    74 ms; nothing was lost;
+  - Redis CPU ≤ 3.6 %.
+  - §5.2 targets: met locally, except:
+    - 50 + 150 clients on one document (the single harness process saturates);
+    - reconnect with client backoff (not modelled).
+- **M2 findings:**
+  - the 1 MiB validation figure was not the worst case. Dense updates of that size block the
+    event loop for ≈ 370–600 ms (D-M5-1);
+  - Ed25519 signs ≈ 750/s on a quiet machine (≈ 234/s under load), and the publisher drains
+    ≈ 300 events/s (D-M5-3);
+  - the catch-up budget can be exhausted by a fan-out key holder using many sender ids. Honest
+    first syncs fell back to the database 8/8 times (D-M5-2);
+  - silent loss was closed in M4.
+- **Found and fixed during M5 (harness):** no revocation heartbeat. Every write waited for an
+  authorization; at 2 000 connections per instance the server refused 278 sessions fail-closed.
+  The baseline was re-run with the heartbeat.
+- **Independent review:** 19 items (4 high, 5 medium, 10 low), every figure-affecting one fixed
+  before the final run (spec §19.6).
+- **For owner decision:** D-M5-1 to D-M5-4 (spec §19.5). The §5.2 targets are to be confirmed
+  or revised.
+- **Results, 2026-12-17:**
+  - collab unit 395/395 and integration 135/135;
+  - fan-out coverage gate 100 %;
+  - M5 mutations 15/15 killed;
+  - backend `verify` 477 tests, 0 failures (the measurement class runs only when named with `-Dtest`);
+  - typecheck, ESLint and Prettier clean.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)

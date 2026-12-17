@@ -1,6 +1,7 @@
 import type { Server } from '@hocuspocus/server';
 import { Redis } from 'ioredis';
 import pg from 'pg';
+import * as Y from 'yjs';
 import type { Logger } from 'pino';
 import { type Authorizer, HttpAuthorizer } from './auth/authorizer.js';
 import { JwksCache } from './auth/jwks.js';
@@ -21,6 +22,7 @@ import { documentContentModel } from '@syncspace/shared/editor';
 import { Metrics } from './metrics.js';
 import { Persistence } from './persistence/extension.js';
 import { DocumentStore } from './persistence/store.js';
+import { parseRoomName } from './rooms.js';
 import { createCollabServer } from './server.js';
 
 /** Replaceable parts, for tests (fault injection, a stand-in backend). */
@@ -95,8 +97,9 @@ export function createCollabApp(config: Config, deps: CollabDeps = {}): CollabAp
       ? { tokenRefreshLeadMs: deps.tokenRefreshLeadMs }
       : {}),
   });
+  const store = new DocumentStore(pool);
   const persistence = new Persistence({
-    store: new DocumentStore(pool),
+    store,
     authorizer,
     logger,
     metrics,
@@ -147,6 +150,16 @@ export function createCollabApp(config: Config, deps: CollabDeps = {}): CollabAp
       remoteStoreDelayMs: fanoutConfig.remoteStoreDelayMs,
       instanceName: fanoutConfig.instanceName,
       antiEntropyMs: fanoutConfig.antiEntropyMs,
+      watchdogMs: fanoutConfig.watchdogMs,
+      // Open documents reconcile with the database (M4): what peers stored but never published.
+      readStored: async (name, mark) => {
+        const room = parseRoomName(name)!; // (the fan-out only opens canonical rooms)
+        const read = await store.readSince(room.documentId, mark);
+        return {
+          update: read.updates.length === 0 ? null : Y.mergeUpdates(read.updates),
+          mark: read.mark,
+        };
+      },
       ...(deps.fanoutRemoteLimits ? { remoteLimits: deps.fanoutRemoteLimits } : {}),
     });
     logger.info(

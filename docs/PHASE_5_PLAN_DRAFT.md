@@ -430,6 +430,10 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 - **Risks:** write amplification; Hocuspocus internals (pinned 4.10.0).
 
 ### M3 — Presence and authorization across instances
+
+> **Implemented 2026-12-16** (branch `phase-5-m2ab-fanout-core`, not pushed): specification §17.
+> The outline below is the original plan.
+
 - **Objective:** presence and revocation behave as on one instance.
 - **Collab:**
   - cross-instance presence ownership (§3.5);
@@ -444,6 +448,13 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 - **Risks:** an awareness flood across instances (limits per connection already exist).
 
 ### M4 — Failure handling: Redis outage, instance crash, trust boundary
+
+> **Implemented 2026-12-16** (branch `phase-5-m2ab-fanout-core`, not pushed): specification §18
+> (guarantees G1–G5, reconciliation with the database, faster watchdog, `catching-up` health).
+> Message signing, error containment and the reconnect resync were built in M2b–M2d. The
+> frontend notice and Redis credentials stay as proposed, not built. The outline below is the
+> original plan.
+
 - **Objective:** defined, tested behaviour for §3.8 and the §3.3 decision.
 - **Collab:**
   - resync after a Redis reconnect;
@@ -464,6 +475,13 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 - **Risks:** upstream resync gaps (Option 1); flaky timing; use seeded, bounded waits.
 
 ### M5 — Load harness and baseline
+
+> **Implemented 2026-12-17** (branch `phase-5-m2ab-fanout-core`, not pushed): specification §19
+> (harness, `/metrics` additions, the local baseline, the M2 findings investigated, decisions
+> D-M5-1 to D-M5-4). Measurement only; no behaviour changed. §5.2 targets: met locally except
+> the 200-client document (harness-bound, not measurable with one load process) and reconnect
+> with client backoff (not modelled). The targets await owner confirmation. The outline below
+> is the original plan.
 - **Objective:** measure before tuning.
 - **Collab:** `/metrics` additions (propagation and fan-out counters, CPU and memory); the load
   generator from `TestClient` (`apps/collab/load/`, not shipped).

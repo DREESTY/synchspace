@@ -949,7 +949,8 @@ describe('review findings (§16.2)', () => {
     const cao = await a.open(OTHER_ROOM);
     await para(cao, 'on A, other room');
     await until(() => text(cbo).includes('on A, other room'), 'live in the other room');
-    expect(b.fanout.health().state).toBe('ok');
+    // (`catching-up` until the other room's recovery catch-up is answered: M4.)
+    await until(() => b.fanout.health().state === 'ok', 'health ok', 8_000);
   });
 
   it('E3: one sender id flooding requests leaves an honest first sync its share', async () => {
@@ -1080,4 +1081,463 @@ describe('review findings (§16.2)', () => {
     expect(text(cb)).not.toBe(text(ca));
     await until(() => text(cb) === text(ca), 'deletion delivered by the second half', 4_000);
   }, 10_000);
+});
+
+/** A stored document state: one paragraph. */
+function storedState(textValue: string): Uint8Array {
+  const d = new Y.Doc();
+  const p = new Y.XmlElement('paragraph');
+  p.insert(0, [new Y.XmlText(textValue)]);
+  d.getXmlFragment('default').insert(0, [p]);
+  return Y.encodeStateAsUpdate(d);
+}
+
+/** A peer `a` whose control messages to `b` can be cut (it goes silent for b). */
+function silenceable(hub: MemoryHub) {
+  const state = {
+    cut: false,
+    a: undefined as MemoryBus | undefined,
+    b: undefined as MemoryBus | undefined,
+  };
+  hub.plan = (channel, _m, from, to) =>
+    state.cut && from === state.a && to === state.b && channel === CONTROL_CHANNEL ? [] : [0];
+  return state;
+}
+
+/** A stand-in for the database's update log, with marks as `readSince` gives them. */
+function fakeDb() {
+  const rows = new Map<string, Uint8Array[]>();
+  const reads: Array<{ name: string; mark: string | undefined }> = [];
+  return {
+    reads,
+    store(name: string, update: Uint8Array) {
+      rows.set(name, [...(rows.get(name) ?? []), update]);
+    },
+    read: async (name: string, mark: string | undefined) => {
+      reads.push({ name, mark });
+      const all = rows.get(name) ?? [];
+      const from = mark === undefined ? all.length : Number(mark); // (a load has the rest)
+      const fresh = all.slice(from);
+      return { update: fresh.length ? Y.mergeUpdates(fresh) : null, mark: String(all.length) };
+    },
+  };
+}
+
+describe('M4: faster detection, reconciliation with the database, honest health', () => {
+  it('a silent loss is noticed by the probing watchdog well before three heartbeat periods', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub, { heartbeatMs: 1_000, watchdogMs: 300 });
+    await until(() => a.fanout.health().state === 'ok', 'up');
+    await sleep(200);
+    const t0 = Date.now();
+    a.bus.dropSilently(); // everything, the connection still "up"
+    await until(() => a.fanout.metrics.watchdogResets >= 1, 'noticed', 1_500);
+    const took = Date.now() - t0;
+    expect(took).toBeLessThan(1_500); // the old rule: 3 × 1 s plus a tick
+    expect(a.fanout.metrics.watchdogProbes).toBeGreaterThan(0);
+    await until(() => a.fanout.health().state !== 'bus-down', 'recovered');
+  });
+
+  it('an idle control channel is probed: a silent loss is noticed even with heartbeats a minute apart', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub, { heartbeatMs: 60_000, watchdogMs: 300 });
+    await sleep(400);
+    a.bus.dropSilently();
+    await until(() => a.fanout.metrics.watchdogResets >= 1, 'noticed by a probe', 1_500);
+    expect(a.fanout.metrics.watchdogProbes).toBeGreaterThan(0);
+  });
+
+  it('health: each condition alone says catching-up', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub);
+    await a.open();
+    const f = a.fanout as unknown as {
+      failingSince: number | undefined;
+      rooms: Map<string, { dirty: boolean; catchUp: unknown; readBack: { failures: number } }>;
+    };
+    const room = f.rooms.get(ROOM)!;
+    await until(() => a.fanout.health().state === 'ok', 'ok');
+    const alone = (set: () => void, unset: () => void) => {
+      set();
+      const state = a.fanout.health().state;
+      unset();
+      return state;
+    };
+    expect(
+      alone(
+        () => (f.failingSince = 1),
+        () => (f.failingSince = undefined),
+      ),
+    ).toBe('catching-up');
+    expect(
+      alone(
+        () => (room.dirty = true),
+        () => (room.dirty = false),
+      ),
+    ).toBe('catching-up');
+    expect(
+      alone(
+        () => (room.catchUp = { since: 0, tries: 0 }),
+        () => (room.catchUp = undefined),
+      ),
+    ).toBe('catching-up');
+    expect(
+      alone(
+        () => (room.readBack.failures = 1),
+        () => (room.readBack.failures = 0),
+      ),
+    ).toBe('catching-up');
+    expect(a.fanout.health().state).toBe('ok');
+  });
+
+  it('a new instance learns of existing ones at once, not at their next heartbeat', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub, { heartbeatMs: 60_000 });
+    await sleep(50);
+    const b = await node(hub, { heartbeatMs: 60_000 });
+    await until(() => b.fanout.health().peers === 1, 'B knows A', 1_000);
+    expect(a.fanout.health().peers).toBe(1);
+    // A third newcomer within the second: the introductions are postponed, not dropped.
+    const sent = a.fanout.metrics.heartbeatsSent;
+    const c = await node(hub, { heartbeatMs: 60_000 });
+    await until(() => a.fanout.health().peers === 2, 'A knows C', 1_000);
+    expect(a.fanout.metrics.heartbeatsSent).toBe(sent); // not yet: within A's second
+    await until(() => c.fanout.health().peers === 2, 'C knows both', 2_000);
+    expect(a.fanout.metrics.heartbeatsSent).toBe(sent + 1); // one, postponed
+    await b.fanout.stop();
+    await c.fanout.stop(); // stopping clears a pending introduction
+  });
+
+  it('a peer gone silent: stored edits read back at once, and edits it stores later at the next round', async () => {
+    const hub = new MemoryHub();
+    const s = silenceable(hub);
+    const db = fakeDb();
+    const a = await node(hub);
+    const b = await node(hub, { readStored: db.read });
+    s.a = a.bus;
+    s.b = b.bus;
+    await until(() => b.fanout.health().peers === 1, 'B hears A');
+    const cb = await b.open();
+    await b.open(OTHER_ROOM);
+    await until(() => db.reads.length === 2, 'marks set at load');
+    expect(db.reads.every((r) => r.mark === undefined)).toBe(true);
+    const sent = b.bus.sent.filter((m) => m.channel === channelFor(ROOM)).length;
+    db.store(ROOM, storedState('stored by A, never published'));
+    s.cut = true;
+    await until(() => b.fanout.health().state === 'catching-up', 'urgent read pending');
+    await until(() => text(cb).includes('stored by A, never published'), 'read back');
+    expect(b.fanout.metrics.readBackRepairs).toBe(1);
+    // Both open documents are read (ROOM's text can arrive before OTHER_ROOM's read is made).
+    await until(() => db.reads.length === 4, 'both open documents read');
+    expect(db.reads.slice(2).map((r) => r.mark)).toEqual(['0', '0']); // incremental
+    // Neither republished nor stored again (STORED_ORIGIN).
+    expect(b.bus.sent.filter((m) => m.channel === channelFor(ROOM)).length).toBe(sent);
+    await until(() => b.fanout.health().state === 'ok', 'done');
+    // A, already forgotten, stores more and never publishes it: the next round reads it.
+    db.store(ROOM, storedState('stored later'));
+    await sleep(5_100); // the gap after the last read
+    (b.fanout as unknown as { antiEntropy(): void }).antiEntropy();
+    await until(() => text(cb).includes('stored later'), 'read at the round');
+    expect(b.fanout.health().state).toBe('ok'); // routine rounds don't flip health
+  }, 20_000);
+
+  it('a peer saying goodbye: open documents read back at once (its last publishes may have failed)', async () => {
+    const hub = new MemoryHub();
+    const db = fakeDb();
+    const a = await node(hub);
+    const b = await node(hub, { readStored: db.read });
+    await until(() => b.fanout.health().peers === 1, 'B hears A');
+    const cb = await b.open();
+    await until(() => db.reads.length === 1, 'mark set');
+    await sleep(5_100);
+    db.store(ROOM, storedState('stored before leaving'));
+    await a.fanout.stop();
+    await until(() => text(cb).includes('stored before leaving'), 'read back on goodbye');
+  }, 15_000);
+
+  it('reads: deduplicated, spaced, at most four at once, failures retried with backoff and shown in health', async () => {
+    const hub = new MemoryHub();
+    const s = silenceable(hub);
+    let running = 0;
+    let most = 0;
+    let failNext = 0;
+    const gates: (() => void)[] = [];
+    const calls: string[] = [];
+    let gated = false;
+    const a = await node(hub);
+    const b = await node(hub, {
+      readStored: async (name) => {
+        calls.push(name);
+        running++;
+        most = Math.max(most, running);
+        if (gated) await new Promise<void>((r) => gates.push(r));
+        running--;
+        if (failNext > 0) {
+          failNext--;
+          throw new Error('db down');
+        }
+        return { update: null, mark: '0' };
+      },
+    });
+    s.a = a.bus;
+    s.b = b.bus;
+    await until(() => b.fanout.health().peers === 1, 'B hears A');
+    const rooms = Array.from({ length: 6 }, (_, i) => `${ROOM.slice(0, -2)}${String(10 + i)}`);
+    const conns = [];
+    for (const r of rooms) conns.push(await b.open(r));
+    await until(() => calls.length === 6, 'marks set');
+    await sleep(5_100);
+    gated = true;
+    s.cut = true;
+    await until(() => gates.length === 4, 'four at once');
+    expect(b.fanout.health().state).toBe('catching-up');
+    const internalsOf = b.fanout as unknown as {
+      scheduleReadBack(room: unknown, urgent: boolean): void;
+      rooms: Map<string, { readBack: { again: boolean } }>;
+    };
+    // Asked again: the running ones read once more afterwards; the two waiting don't.
+    for (const r of rooms) internalsOf.scheduleReadBack(internalsOf.rooms.get(r), true);
+    expect(rooms.map((r) => internalsOf.rooms.get(r)!.readBack.again)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+    ]);
+    await conns[5]!.disconnect(); // closed while queued: skipped
+    failNext = 1; // the first to finish fails
+    gated = false;
+    while (gates.length > 0) {
+      gates.shift()!();
+      await sleep(5);
+    }
+    await until(() => b.fanout.metrics.readBackFailures === 1, 'one failed');
+    expect(most).toBe(4);
+    expect(b.fanout.health().state).toBe('catching-up'); // until the retry succeeds
+    // Retried by itself, after a 10 s backoff (5 s × 2).
+    const before = calls.length;
+    await sleep(5_500);
+    expect(calls.length).toBe(before + 3); // three `again` reads; the failed one waits longer
+    await until(() => b.fanout.health().state === 'ok', 'retry succeeded', 8_000);
+    expect(b.fanout.metrics.readBacks).toBe(6 + 5 + 3 + 1);
+    for (const c of conns.slice(0, 5)) await c.disconnect(); // closing clears pending timers
+  }, 30_000);
+
+  it('a read whose document closes, or whose instance stops, meanwhile applies nothing', async () => {
+    const hub = new MemoryHub();
+    const gates: (() => void)[] = [];
+    const b = await node(hub, {
+      readStored: async () => {
+        await new Promise<void>((r) => gates.push(r));
+        return { update: storedState('late'), mark: '1' };
+      },
+    });
+    const c1 = await b.open();
+    const c2 = await b.open(OTHER_ROOM);
+    await until(() => gates.length === 2, 'reading');
+    await c1.disconnect();
+    gates.shift()!();
+    await sleep(20);
+    await b.fanout.stop();
+    gates.shift()!();
+    await sleep(20);
+    expect(text(c2)).not.toContain('late');
+    expect(b.fanout.metrics.readBackRepairs).toBe(0);
+  });
+
+  it('no read without a reader, nor for a room that is not open here', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub);
+    const room = { name: 'x', readBack: { queued: false } };
+    (a.fanout as unknown as { scheduleReadBack(r: unknown, u: boolean): void }).scheduleReadBack(
+      room,
+      true,
+    );
+    expect(room.readBack.queued).toBe(false);
+    const b = await node(hub, { readStored: async () => ({ update: null, mark: '0' }) });
+    (b.fanout as unknown as { scheduleReadBack(r: unknown, u: boolean): void }).scheduleReadBack(
+      room,
+      true,
+    );
+    expect(room.readBack.queued).toBe(false);
+  });
+
+  it('read-back content that breaks the content rules is applied as on a load, and logged', async () => {
+    const hub = new MemoryHub();
+    const bad = new Y.Doc();
+    bad.getXmlFragment('default').insert(0, [new Y.XmlElement('script')]);
+    let first = true;
+    const b = await node(hub, {
+      readStored: async () => {
+        if (first) {
+          first = false;
+          return { update: null, mark: '0' };
+        }
+        return { update: Y.encodeStateAsUpdate(bad), mark: '1' };
+      },
+    });
+    const cb = await b.open();
+    await until(() => !first, 'mark');
+    await sleep(5_100);
+    (b.fanout as unknown as { antiEntropy(): void }).antiEntropy();
+    await until(() => b.fanout.metrics.readBackInvalid === 1, 'flagged');
+    expect(b.fanout.metrics.readBackRepairs).toBe(1);
+    expect(b.logs.some((l) => l.includes('breaks the content rules'))).toBe(true);
+    void cb;
+  }, 12_000);
+
+  it('a read-back that brings what deferred updates wait for applies them', async () => {
+    const hub = new MemoryHub();
+    const src = new Y.Doc();
+    const p = new Y.XmlElement('paragraph');
+    src.getXmlFragment('default').insert(0, [p]);
+    const parent = Y.encodeStateAsUpdate(src);
+    const sv = Y.encodeStateVector(src);
+    p.insert(0, [new Y.XmlText('child')]);
+    const child = Y.encodeStateAsUpdate(src, sv);
+    let reads = 0;
+    const a = await node(hub, {
+      readStored: async () =>
+        ++reads === 1
+          ? { update: Y.encodeStateAsUpdate(new Y.Doc()), mark: '0' } // nothing new: no repair
+          : { update: parent, mark: '1' },
+    });
+    const ca = await a.open();
+    await until(() => reads === 1, 'mark');
+    const o = outsider(hub.connect());
+    await o.send(MessageType.UPDATE, ROOM, child);
+    await until(() => a.fanout.deferredCount(ROOM) === 1, 'deferred');
+    await sleep(5_100);
+    (a.fanout as unknown as { antiEntropy(): void }).antiEntropy();
+    await until(() => text(ca).includes('child'), 'deferred applied after the read-back');
+    expect(a.fanout.deferredCount(ROOM)).toBe(0);
+  }, 12_000);
+
+  it('the watchdog takes an event-loop stall for what it is, not for a lost subscription', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub, { heartbeatMs: 1_000, watchdogMs: 300 });
+    await until(() => a.fanout.health().state === 'ok', 'up');
+    await sleep(200);
+    const echoWaits = (a.fanout as unknown as { echoWaits: Map<string, number> }).echoWaits;
+    echoWaits.set('awaited', -1); // an echo awaited across the stall
+    const end = Date.now() + 900;
+    while (Date.now() < end) {
+      /* a synchronous stall (a large merge, GC) */
+    }
+    await sleep(30);
+    expect(echoWaits.get('awaited')).toBeGreaterThan(0); // a fresh window, not a loss
+    echoWaits.delete('awaited');
+    await sleep(400);
+    expect(a.fanout.metrics.watchdogStalls).toBeGreaterThanOrEqual(1);
+    expect(a.fanout.metrics.watchdogResets).toBe(0);
+  });
+
+  it('health says catching-up while a failed publish is unrepaired, and ok once repaired', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub);
+    const b = await node(hub);
+    const ca = await a.open();
+    const cb = await b.open();
+    const publish = b.bus.publish.bind(b.bus);
+    let failing = true;
+    b.bus.publish = async (channel, message) => {
+      if (failing && channel === channelFor(ROOM)) throw new Error('timeout');
+      return publish(channel, message);
+    };
+    await para(cb, 'unpublished');
+    await until(() => b.fanout.metrics.publishFailures >= 1, 'failed');
+    expect(b.fanout.health().state).toBe('catching-up');
+    failing = false;
+    await until(() => text(ca).includes('unpublished'), 'repaired');
+    await until(() => b.fanout.health().state === 'ok', 'ok');
+  });
+
+  it('health: catching-up while updates wait for content, and while peers hold a document that never answers', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub);
+    const ca = await a.open();
+    // A deferred update (its parent never came).
+    const src = new Y.Doc();
+    const p = new Y.XmlElement('paragraph');
+    src.getXmlFragment('default').insert(0, [p]);
+    const sv = Y.encodeStateVector(src);
+    p.insert(0, [new Y.XmlText('child')]);
+    const child = Y.encodeStateAsUpdate(src, sv);
+    const o = outsider(hub.connect());
+    await o.send(MessageType.UPDATE, ROOM, child);
+    await until(() => a.fanout.deferredCount(ROOM) === 1, 'deferred');
+    expect(a.fanout.health().state).toBe('catching-up');
+    void ca;
+    // A peer subscribed to the document that never answers: once retries run out, unsynced.
+    const mute = hub.connect();
+    await mute.subscribe(channelFor(OTHER_ROOM));
+    const internalsOf = a.fanout as unknown as {
+      rooms: Map<string, { unsynced: boolean; catchUp: unknown }>;
+      markUnsyncedIfShared(room: unknown): Promise<void>;
+      antiEntropy(): void;
+    };
+    await a.open(OTHER_ROOM);
+    const other = internalsOf.rooms.get(OTHER_ROOM)!;
+    await internalsOf.markUnsyncedIfShared(other);
+    expect(other.unsynced).toBe(true);
+    // Anti-entropy never sets it, and leaves it while peers are there.
+    internalsOf.antiEntropy();
+    await sleep(50);
+    expect(other.unsynced).toBe(true);
+    // A document still loading counts for nothing yet.
+    const fresh = await node(hub);
+    const freshRooms = (fresh.fanout as unknown as { rooms: Map<string, unknown> }).rooms;
+    freshRooms.set('loading', { state: 'loading', dirty: true });
+    expect(fresh.fanout.health().state).toBe('ok');
+    freshRooms.delete('loading');
+    // Nobody else there any more: the next anti-entropy round clears it.
+    await mute.unsubscribe(channelFor(OTHER_ROOM));
+    internalsOf.antiEntropy();
+    await until(() => !other.unsynced, 'cleared when alone');
+    // The bus failing: left as it is.
+    other.unsynced = true;
+    a.bus.down();
+    await internalsOf.markUnsyncedIfShared(other);
+    expect(other.unsynced).toBe(true);
+    // Closed meanwhile: nothing to mark.
+    const ghost = { name: 'gone', channel: channelFor('gone'), unsynced: false };
+    a.bus.restore();
+    await until(() => a.fanout.health().state !== 'bus-down', 'back');
+    await internalsOf.markUnsyncedIfShared(ghost);
+    expect(ghost.unsynced).toBe(false);
+  });
+
+  it('catch-up retries run out with peers holding the document: unsynced until a reply comes', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub);
+    const mute = hub.connect(); // subscribed, never answers
+    await mute.subscribe(channelFor(ROOM));
+    await a.open();
+    const room = (a.fanout as unknown as { rooms: Map<string, { unsynced: boolean }> }).rooms.get(
+      ROOM,
+    )!;
+    await until(() => room.unsynced, 'unsynced after the retries', 12_000);
+    expect(a.fanout.health().state).toBe('catching-up');
+    const b = await node(hub);
+    await b.open(); // a real peer: it answers the next request
+    (a.fanout as unknown as { antiEntropy(): void }).antiEntropy();
+    await until(() => !room.unsynced, 'a reply clears it', 5_000);
+  }, 20_000);
+
+  it('NUMSUB failing after the retries ran out: assumed shared (unsynced), not ok', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub);
+    await a.open();
+    const room = a.fanout as unknown as {
+      rooms: Map<string, { unsynced: boolean }>;
+      markUnsyncedIfShared(r: unknown): Promise<void>;
+    };
+    a.bus.subscribers = async () => {
+      throw new Error('timeout');
+    };
+    await room.markUnsyncedIfShared(room.rooms.get(ROOM));
+    expect(room.rooms.get(ROOM)!.unsynced).toBe(true);
+    expect(a.fanout.health().state).toBe('catching-up');
+  });
 });

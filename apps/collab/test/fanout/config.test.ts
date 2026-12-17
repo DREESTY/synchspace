@@ -56,6 +56,7 @@ describe('fan-out configuration (M2b)', () => {
       initialSyncMs: 1_000,
       remoteStoreDelayMs: 2_000,
       antiEntropyMs: 60_000,
+      watchdogMs: 3_000,
       instanceName: 'collab-1',
       limits: { maxUpdateBytes: 1_048_576, maxDocumentBytes: 5_242_880 },
     });

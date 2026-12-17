@@ -1,3 +1,5 @@
+import { processStats, Samples } from './stats.js';
+
 /**
  * Process counters for `/metrics` (JSON). Ids and counts only: never names, titles or content.
  */
@@ -36,6 +38,8 @@ export class Metrics {
   initializeFailures = 0;
   private persistMsTotal = 0;
   lastPersistMs = 0;
+  /** Persist durations, for percentiles (M5). */
+  readonly persistMs = new Samples();
 
   refused(reason: string): void {
     this.connectionsRefused[reason] = (this.connectionsRefused[reason] ?? 0) + 1;
@@ -57,6 +61,7 @@ export class Metrics {
     this.persisted++;
     this.persistMsTotal += ms;
     this.lastPersistMs = ms;
+    this.persistMs.add(ms);
   }
 
   snapshot(live: { connections: number; documents: number }): Record<string, unknown> {
@@ -80,12 +85,14 @@ export class Metrics {
         ? Math.round((this.persistMsTotal / this.persisted) * 10) / 10
         : 0,
       persistMsLast: Math.round(this.lastPersistMs * 10) / 10,
+      persistMs: this.persistMs.summary(),
       compactions: this.compactions,
       compactionFailures: this.compactionFailures,
       invalidUpdates: { ...this.invalidUpdates },
       nonConformingLoads: this.nonConformingLoads,
       initialized: this.initialized,
       initializeFailures: this.initializeFailures,
+      process: processStats(),
     };
   }
 }
