@@ -515,6 +515,17 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 - **Risks:** changing a client behaviour M6 hardened; keep every existing test.
 
 ### M7 — Browser e2e across instances
+
+> **Implemented 2026-12-18** (branch `phase-5-m6-m8`, not pushed): specification §21. A
+> fixture (`e2e/support/instances.ts`) starts fan-out instances from `apps/collab/dist` behind a
+> Redis proxy of its own, and bridges each page's socket to its instance with `routeWebSocket`
+> (as §6 proposed; failover, hold and move added). Seven specs in
+> `e2e/tests/multi-instance.spec.ts` cover the four §6 proposals plus a dropped connection moving
+> instance, page switching, and access, impersonation and forged fan-out messages. Locally green
+> (full suite and three repeats of the spec). **Not verified in CI** (nothing pushed). CI needs no
+> workflow change, since the fixture starts the second instance itself, unlike the outline's
+> "e2e job starts the second instance". The job's 30-minute timeout is a risk, recorded in §21.4.
+> The outline below is the original plan.
 - **Objective:** real browsers on different instances.
 - **E2E:** the second-instance fixture and the `routeWebSocket` bridge (§6); new specs (§6); the
   existing suite stays single-instance and green.

@@ -1172,6 +1172,38 @@ findings draft.
   e2e (editor, collab, revocation, sessions, refresh-resilience) 25/25 with fresh builds;
   typecheck, ESLint and Prettier clean.
 
+### M7 — browser e2e across instances (branch `phase-5-m6-m8`, not pushed; awaiting review)
+- **What it does:** real browsers on different collab instances, against the real web app,
+  backend, Postgres and Redis. Spec §21. No dependency, migration, application change or CI
+  workflow change.
+- **Fixture** (`e2e/support/instances.ts`):
+  - starts N collab processes from `apps/collab/dist` with fan-out on, each behind a Redis proxy
+    of the test's own (so a test can cut Redis for the collab servers only);
+  - pins each page to an instance by bridging its socket (`routeWebSocket` to Node's
+    `WebSocket`), failing over to a live instance;
+  - `hold()`/`release()` and `move()` decide when, and where, a page reconnects;
+  - checks that the instances really are different processes: fan-out peers, process ids, and
+    per-instance connection counts.
+- **Specs** (`e2e/tests/multi-instance.spec.ts`, 7):
+  - two people on two instances (presence, carets, simultaneous edits, saved, read back from
+    each);
+  - an instance killed mid-session, then restarted;
+  - a dropped connection back on the other instance;
+  - Redis down while both edit;
+  - permission narrowing and removal across instances;
+  - switching pages;
+  - no access, impersonation or forged fan-out message on any instance.
+- **Review:** a flaky reconnect window, leaked browser contexts and orphan processes were fixed;
+  the cross-instance presence takeover and a disconnect-without-crash case were added; one wrong
+  test premise was corrected (page grants vs workspace role). Two mutation controls both failed
+  as they should.
+- **Results, 2026-12-18 (Edge, fresh collab and web builds):**
+  - full Playwright suite 78/78 in 18.5 min (all specs, with the first six new ones);
+  - `multi-instance.spec.ts` 7/7, then 21/21 with `--repeat-each=3` (8.8 min);
+  - e2e typecheck, ESLint and Prettier clean.
+- **Not done:** green in CI is not verified (nothing pushed). The e2e job's 30-minute timeout
+  may be too short for the longer suite.
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)

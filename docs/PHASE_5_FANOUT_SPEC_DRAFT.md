@@ -2424,3 +2424,86 @@ machines (Phase 10/11).
 - E2E with fresh builds (Edge): `editor`, `collab`, `revocation`, `sessions` and
   `refresh-resilience`, 25/25, including the half-open handshake and server-restart tests.
 - Typecheck (collab, web, shared), ESLint and Prettier clean.
+
+## 21. M7 as implemented: browser e2e across instances (2026-12-18, DRAFT until reviewed)
+
+### 21.1 What is tested and how (plan §6)
+
+- **Real stack:** the web app (`next start`), the backend jar, Postgres, Redis, and collab
+  processes started by the test itself from the built `apps/collab/dist` (as `pnpm start` runs
+  it), with `COLLAB_FANOUT=on` and the development fan-out secret. Playwright's own instance on
+  1234 stays as before (fan-out off) for the rest of the suite.
+- **Fixture** (`e2e/support/instances.ts`): a `Cluster` of N instances on free ports. Each reaches
+  Redis through a `RedisProxy` of the test's own (the collab integration tests' proxy), so a test
+  cuts Redis for the collab servers while the backend keeps its own connection.
+- **Routing:** `page.routeWebSocket(/ws:\/\/localhost:1234/)` bridges each page's socket, byte for
+  byte, to the instance chosen for that page through Node 22's built-in `WebSocket` (no new
+  dependency, no application change, no load balancer). When that instance is down, the next live
+  one takes the socket (a load balancer's failover). `hold()`/`release()` keep new sockets
+  waiting (a slow load balancer), so a test decides when a page that lost its server gets a new
+  one, instead of the client's reconnect jitter deciding. `move()` drops a page's connection
+  while its server stays up and sends the reconnect elsewhere.
+- **Different processes, verified:** every live instance's fan-out reports the others as peers
+  (`/health`), process ids differ, each instance's `/metrics` shows exactly its own pages'
+  connections, and the bridge records which instance each socket went to. A control run with
+  both pages pinned to one instance fails on the connection count.
+- **Synchronization:** every wait polls a condition (`expect.poll`, locator assertions, the raw
+  client's `waitPresence`). There are no fixed sleeps. Negative checks follow a positive barrier:
+  "nothing crossed during the outage" is checked after both sides showed "Saved"; "the hijack was
+  refused" after Eve's own later update reached the watcher.
+- **Editor text:** compared as paragraphs with other people's caret labels removed. A remote
+  caret's name label is part of the editor's DOM, so `toHaveText` on the whole body included it.
+
+### 21.2 Specs (`e2e/tests/multi-instance.spec.ts`, 7)
+
+| Test | Covers |
+|---|---|
+| Two people on different instances | presence and labelled carets both ways; simultaneous typing converges; "Saved" on both; the same paragraphs read back from each instance; fan-out messages received |
+| An instance killed mid-session | crash (`SIGKILL`); the page shows "Reconnecting" while held; typing meanwhile; it moves to the live instance and saves; the other person sees it once; the instance restarts as a new process; a page opened on it loads everything; reload shows each edit once |
+| A dropped connection back on the other instance | network drop while the server stays up; reconnect elsewhere; one presence and one caret for that person on both instances (the same user reclaims their Yjs client id); the old instance lets go (0 connections); edits before, during and after kept once |
+| Redis down while both edit | both instances report `bus-down`; each keeps saving its own user's edits ("Saved" is honest: Postgres is up); nothing crosses; on recovery both report `ok`, both pages and both instances converge; a reload agrees |
+| Permission changes and revocation across instances | private page, EDIT then VIEW granted by the owner on another instance: read-only at once, and the server refuses a raw write; removal from the workspace closes the page and clears the presence; a fresh raw connection is denied |
+| Switching pages | moving to another page removes the presence and caret from the first on the other instance; the first page is unloaded there; they meet again on the second page |
+| No access, no impersonation, no forged messages | a member without a grant, an outsider and a token with a broken signature are refused on the other instance; presence claiming another user's id is stamped with the sender's own; taking over or removing another instance's user's presence entry is refused (`awarenessDropped` counted); a fan-out message published straight into Redis, signed with an unknown key or with the right key but altered, reaches both instances and is refused by both (`unknown-key`, `bad-mac`); the document is unchanged |
+
+### 21.3 Review (adversarial, before the full run)
+
+1. **Flaky kill test (fixed):** the client's first reconnect has full jitter over [0, 2 s]. It
+   could reconnect and save before the "not saved" assertion, so "typed while it was down" might
+   not have been typed while down. Fixed with `hold()`: the test releases the reconnect.
+2. **Leaked browser contexts (fixed):** pages of a finished test kept reconnecting against a
+   stopped cluster. The cluster now owns its pages' contexts and closes them first in `stop()`.
+3. **Orphan processes (fixed):** a runner dying before cleanup left collab processes behind. An
+   exit hook now kills every process a test started.
+4. **Presence takeover across instances not covered (added):** the hijack and removal attempt,
+   with a barrier, and the drop counter.
+5. **No disconnect-without-crash case (added):** the `move()` test.
+6. **Wrong test premise (fixed in the test):** a page grant of VIEW does not narrow a workspace
+   EDITOR on a page the whole workspace sees (workspace access applies). The test uses a private
+   page, as the existing single-instance specs do.
+7. **Mutation controls:**
+   - both pages pinned to one instance: fails on the connection count;
+   - `presenceClaimGuard`'s drop disabled in `dist`: fails (Olivia's entry is taken over);
+     `dist` rebuilt afterwards.
+
+### 21.4 Limits
+
+- **Routing:** the bridge stands in for a load balancer. Real sticky or non-sticky balancing
+  (decision register #6, optional) is not exercised.
+- **Real CI not run:** M7's acceptance asks for green in CI. CI runs on PRs and `main`, and
+  nothing is pushed, so this is not verified. CI needs no workflow change: it builds
+  `apps/collab` and runs Redis on 6379 already. The suite grows from 72 tests to 79. The full
+  local run with the first six new specs (78 tests) took 18.5 min; the seventh adds about 30 s. **Risk:** the e2e job's 30-minute timeout also covers the builds and the collab
+  integration tests. Raising it is a CI change for the owner.
+- **Crashes only:** the e2e instances are always ended hard. On Windows even SIGTERM is forced.
+  Graceful restarts (`INSTANCE_LEAVING`, final store) are tested in process by the collab
+  integration tests (M4), not in browsers.
+
+### 21.5 Results (2026-12-18, Edge, fresh builds of collab and web)
+
+- Full Playwright suite: 78/78 in 18.5 min (every spec, including the first six multi-instance
+  tests; the new tests took 17–37 s each).
+- `multi-instance.spec.ts` after the review: 7/7, then 21/21 with `--repeat-each=3` (8.8 min).
+- Controls: both of §21.3 item 7 failed as they should.
+- e2e typecheck, ESLint and Prettier clean. No collab process or port was left behind after any
+  run.
