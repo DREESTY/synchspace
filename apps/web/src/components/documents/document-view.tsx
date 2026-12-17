@@ -54,6 +54,13 @@ export function DocumentView({ documentId }: { documentId: string }) {
   // explanation with a generic "not available" (it did, within one round trip). Remembered per
   // page: another page starts afresh.
   const [lostId, setLostId] = useState<string>();
+  // Any change of page (in this same view, a client-side route change) forgets it, coming back
+  // included: that page is then judged afresh (its load, its new collaboration session).
+  const [shownId, setShownId] = useState(documentId);
+  if (shownId !== documentId) {
+    setShownId(documentId);
+    setLostId(undefined);
+  }
   const lost = lostId === documentId;
   const onLostAccess = useCallback(() => {
     setLostId(documentId);

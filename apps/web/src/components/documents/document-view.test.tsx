@@ -13,20 +13,30 @@ import { DocumentView } from './document-view';
  * The editor is a stand-in with state of its own: if the page remounted it, the stand-in would
  * forget that it was closed.
  */
+function FakeSession({ onLostAccess }: { onLostAccess?: () => void }) {
+  const [closed, setClosed] = useState(false);
+  if (closed) return <p>You don&apos;t have access to this page anymore. 2 changes not saved.</p>;
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        setClosed(true);
+        onLostAccess?.();
+      }}
+    >
+      Server closes the page
+    </button>
+  );
+}
+
+// Like the real editor: one session per page (a new page starts a new one).
 vi.mock('@/components/editor/document-editor', () => ({
-  default: function FakeEditor({ onLostAccess }: { onLostAccess?: () => void }) {
-    const [closed, setClosed] = useState(false);
-    if (closed) return <p>You don&apos;t have access to this page anymore. 2 changes not saved.</p>;
+  default: function FakeEditor(p: { documentId: string; onLostAccess?: () => void }) {
     return (
-      <button
-        type="button"
-        onClick={() => {
-          setClosed(true);
-          onLostAccess?.();
-        }}
-      >
-        Server closes the page
-      </button>
+      <FakeSession
+        key={p.documentId}
+        {...(p.onLostAccess ? { onLostAccess: p.onLostAccess } : {})}
+      />
     );
   },
 }));
@@ -45,7 +55,9 @@ function api(state: { revoked: boolean }) {
         return state.revoked
           ? problem(404, 'DOCUMENT_NOT_FOUND')
           : json(200, detail({ id: 'd-1', title: 'Rights', access: 'EDIT', hasChildren: false }));
-      if (url.pathname === `${DOCS}/d-1/visits` && method({ url: '', init }) === 'POST')
+      if (url.pathname === `${DOCS}/d-2`)
+        return json(200, detail({ id: 'd-2', title: 'Other', access: 'EDIT', hasChildren: false }));
+      if (/^.*\/d-[12]\/visits$/.test(url.pathname) && method({ url: '', init }) === 'POST')
         return new Response(null, { status: 204 });
       return undefined;
     }),
@@ -77,6 +89,29 @@ describe('A page whose access is withdrawn while it is open', () => {
     expect(screen.queryByRole('textbox', { name: 'Page title' })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Sub-pages' })).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Rights' })).toBeInTheDocument();
+  });
+
+  it('starts afresh on another page, and on the lost page once access is given back', async () => {
+    const state = { revoked: false };
+    api(state);
+    const view = renderApp(<DocumentView documentId="d-1" />, { slug: 'acme' });
+    const close = await screen.findByRole('button', { name: 'Server closes the page' });
+    state.revoked = true;
+    await userEvent.click(close);
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Share/ })).toBeNull());
+
+    // Another page, same view (a client-side route change): nothing of the lost state carries.
+    view.rerender(<DocumentView documentId="d-2" />);
+    expect(await screen.findByRole('heading', { name: 'Other' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Share/ })).toBeInTheDocument();
+    expect(screen.queryByText(/You don.t have access/)).toBeNull();
+
+    // Access given back, then the first page again: an ordinary page, not the old lost state.
+    state.revoked = false;
+    view.rerender(<DocumentView documentId="d-1" />);
+    expect(await screen.findByRole('button', { name: /Share/ })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Rights' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Server closes the page' })).toBeInTheDocument();
   });
 
   it('a page that was never open still says "Page not available"', async () => {
