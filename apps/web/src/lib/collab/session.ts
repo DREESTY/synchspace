@@ -1,5 +1,5 @@
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
-import { isCaretCursor } from '@syncspace/shared';
+import { isCaretCursor, reconnectDelayMs } from '@syncspace/shared';
 import { DOCUMENT_FRAGMENT } from '@syncspace/shared/editor';
 import * as Y from 'yjs';
 import { refreshSession, subscribe as onAuthBroadcast } from '../auth/session';
@@ -34,10 +34,17 @@ export const STALL_MS = 15_000;
 /** Refresh the access token when it expires within this (the server asks 60 s ahead). */
 const TOKEN_LEAD_MS = 90_000;
 /**
- * A connection that hasn't finished its handshake (authenticated and synced) by then is dropped and
- * retried. A socket can open and then never answer (a half-open connection, a stuck proxy, a
- * server that died mid-handshake); the provider then reports it connected but waits for the first
- * message forever, as its own liveness check only covers sockets that have spoken.
+ * A connection that makes no progress through its handshake for this long is dropped and retried.
+ * A socket can open and then never answer (a half-open connection, a stuck proxy, a server that
+ * died mid-handshake); the provider then reports it connected but waits for the first message
+ * forever, as its own liveness check only covers sockets that have spoken.
+ *
+ * The handshake has two steps, and each gets this long (Phase 5 M6): until the server
+ * authenticates the page (its authorize call to the backend is bounded at 5 s by
+ * `COLLAB_AUTHORIZE_TIMEOUT_MS`, after which it answers `unavailable`), then until the content is
+ * synced (the document load, and catching up with other instances). A server that is slow but
+ * answering therefore isn't cut off in the middle of loading. A deliberate wait before retrying
+ * (below) doesn't count either.
  */
 export const CONNECT_TIMEOUT_MS = 15_000;
 /** Consecutive authentication refusals before giving up as signed out. */
@@ -67,6 +74,8 @@ export interface CollabSessionOptions {
   url?: string;
   /** Tests: a WebSocket implementation. */
   WebSocketPolyfill?: unknown;
+  /** Tests: the random source of the retry delays. */
+  random?: () => number;
 }
 
 const live = new Set<CollabSession>();
@@ -123,11 +132,20 @@ export class CollabSession {
   private refusalCounted = false;
   private reauthTimer: ReturnType<typeof setTimeout> | undefined;
   private connectingSince: number | undefined;
+  /**
+   * Handshakes that failed in a row (timed out, or refused as `unavailable`), since the content
+   * last synced: how long the next try waits ({@link reconnectDelayMs}, Phase 5 M6).
+   */
+  private handshakeFailures = 0;
+  /** A handshake refused as `unavailable`, tried again on the same socket when this fires. */
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly random: () => number;
   private released = false;
   private destroyed = false;
   private online = typeof navigator === 'undefined' ? true : navigator.onLine;
 
   constructor(opts: CollabSessionOptions) {
+    this.random = opts.random ?? Math.random;
     this.socket = new HocuspocusProviderWebsocket({
       url: opts.url ?? collabUrl(),
       // Exponential backoff with jitter, 1 s to 30 s (ARCHITECTURE §5).
@@ -146,15 +164,20 @@ export class CollabSession {
       token: () => this.token(),
       onOpen: () => {
         this.refusalCounted = false;
+        // A new socket handshakes by itself: a retry meant for the old one must not follow it.
+        this.cancelHandshakeRetry();
       },
       onAuthenticated: ({ scope }) => {
         this.authFailures = 0;
         this.readOnly = scope === 'readonly';
+        // Progress: the sync step gets a full handshake deadline of its own (CONNECT_TIMEOUT_MS).
+        this.connectingSince = undefined;
         this.update();
       },
       onAuthenticationFailed: ({ reason }) => this.onRefused(reason),
       onSynced: ({ state }) => {
         if (!state) return;
+        this.handshakeFailures = 0;
         this.connected = true;
         this.everConnected = true;
         this.loaded = true;
@@ -169,6 +192,18 @@ export class CollabSession {
       onClose: ({ event }) => {
         this.connected = false;
         if (event.reason) this.onRefused(event.reason);
+        // The socket itself dropped (the provider marks it disconnected before telling us; a page
+        // the server closes on a socket that stays open leaves it connected): its reconnect
+        // handshakes anew, so a pending retry would only repeat it, and blind the deadline.
+        if (this.socket.status !== 'connected') this.cancelHandshakeRetry();
+        // The provider reconnects one second after a drop. Every client of an instance that dies
+        // drops at the same moment: each waits a random extra delay, longer after failed
+        // handshakes, so they don't all arrive at once (and again together) (Phase 5 M6). (A
+        // socket that never got a message is retried by the provider's own connect loop instead,
+        // with its jittered exponential backoff: initialDelay applies to the next connect().)
+        this.socket.setConfiguration({
+          initialDelay: reconnectDelayMs(this.handshakeFailures, this.random),
+        });
         this.update();
       },
       onStateless: ({ payload }) => this.onStateless(payload),
@@ -205,8 +240,12 @@ export class CollabSession {
       const goOnline = () => {
         this.online = true;
         this.update();
-        // Don't wait for the backoff timer when the network is back.
-        if (!this.stopped && this.socket.status === 'disconnected') void this.socket.connect();
+        // Don't wait for the backoff when the network is back; only for a random part of the
+        // spread, as every page of the office may come back at the same moment (M6).
+        if (!this.stopped && this.socket.status === 'disconnected') {
+          this.socket.setConfiguration({ initialDelay: reconnectDelayMs(0, this.random) });
+          void this.socket.connect();
+        }
       };
       const goOffline = () => {
         this.online = false;
@@ -277,6 +316,7 @@ export class CollabSession {
     this.destroyed = true;
     live.delete(this);
     clearTimeout(this.reauthTimer);
+    clearTimeout(this.retryTimer);
     for (const c of this.cleanups) c();
     this.tracker.destroy();
     this.provider.destroy();
@@ -290,13 +330,21 @@ export class CollabSession {
   /** Drops a connection whose handshake has hung (see CONNECT_TIMEOUT_MS); runs every second. */
   watchConnecting(now = Date.now()): void {
     // Read the socket itself: its first attempt starts before the provider relays statuses.
-    if (this.stopped || this.connected || this.socket.status === 'disconnected') {
+    if (
+      this.stopped ||
+      this.connected ||
+      this.socket.status === 'disconnected' ||
+      this.retryTimer !== undefined // waiting on purpose before trying again
+    ) {
       this.connectingSince = undefined;
       return;
     }
     this.connectingSince ??= now;
     if (now - this.connectingSince < CONNECT_TIMEOUT_MS) return;
     this.connectingSince = undefined;
+    // The next connect() waits longer (onClose sets its initial delay); the provider's own connect
+    // loop, if this socket never opened, keeps its own backoff.
+    this.handshakeFailures++;
     // The provider's own way to give up on a dead socket (its checkConnection): a forced close
     // event, which every close listener sees (the provider's included) and after which it retries
     // with backoff as for any other drop. `emit` is protected in its typings only.
@@ -333,8 +381,14 @@ export class CollabSession {
       this.stop({ tooLarge: true });
     } else if (reason === 'invalid-content') {
       this.stop({ invalidContent: true });
+    } else if (reason === 'unavailable') {
+      if (!this.refusalCounted) {
+        this.refusalCounted = true;
+        this.handshakeFailures++;
+        this.scheduleHandshakeRetry();
+      }
     }
-    // 'unavailable' and socket-level closes: the provider reconnects with backoff.
+    // Socket-level closes: the provider reconnects (see onClose for the delay).
     this.update();
   }
 
@@ -356,7 +410,8 @@ export class CollabSession {
   /**
    * The server ends one page's connection with a message on the shared socket (or refuses its
    * handshake), and the socket itself stays open: nothing would reconnect, so the page would wait
-   * forever. Re-send a fresh token on the same socket instead; `token()` refreshes first, and a
+   * forever. Authenticate again on the same socket instead (a fresh token, then the sync step);
+   * `token()` refreshes first, and a
    * session that can no longer be refreshed (signed out elsewhere, password changed) stops as
    * signed out. A dropped socket needs nothing here: its reconnect sends the token anyway.
    */
@@ -366,8 +421,37 @@ export class CollabSession {
       this.reauthTimer = undefined;
       if (this.stopped || this.destroyed || this.socket.status !== 'connected') return;
       this.refusalCounted = false; // a new attempt: its refusal counts again
-      void this.provider.sendToken();
+      // Token and sync (M6 review): the server's close dropped the document and what we had sent
+      // for it, and only a sync step makes it send the document again. A no-op once authenticated.
+      void this.provider.authenticate();
     }, REAUTH_DELAY_MS * this.authFailures);
+  }
+
+  /**
+   * The server couldn't decide (the backend is down or slow, or the server is overloaded) and said
+   * `unavailable`. It refuses one page with a message and keeps the shared socket open, so nothing
+   * would reconnect: before M6 the page waited for the handshake deadline, then reconnected one
+   * second later, every ~16 s in step with every other page refused at the same time. Now the
+   * handshake (token and sync) is tried again on the same socket after a random delay that doubles
+   * with each refusal in a row ({@link reconnectDelayMs}); a dropped socket needs nothing here (its
+   * reconnect handshakes anyway, after its own delay), and its pending retry is cancelled.
+   */
+  private scheduleHandshakeRetry(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(
+      () => {
+        this.retryTimer = undefined;
+        if (this.stopped || this.destroyed || this.socket.status !== 'connected') return;
+        this.refusalCounted = false; // a new attempt: its refusal counts again
+        void this.provider.authenticate(); // token and sync, as in scheduleReauthentication
+      },
+      reconnectDelayMs(this.handshakeFailures, this.random),
+    );
+  }
+
+  private cancelHandshakeRetry(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
   }
 
   private stop(why: {
@@ -382,6 +466,8 @@ export class CollabSession {
     if (why.invalidContent) this.invalidContent = true;
     this.stopped = true;
     clearTimeout(this.reauthTimer);
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     this.connected = false;
     this.socket.disconnect();
     this.update();

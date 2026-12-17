@@ -28,7 +28,7 @@
 
 ## 1. System architecture
 
-Target design for the whole product. **Built so far (end of Phase 4):** browser UI, TipTap editor and Y.Doc (in memory, per open tab), Next.js rewrite proxy, the Spring Boot API with its outbox and cleanup schedulers, the Hocuspocus server with Postgres persistence, Postgres, Redis (revocation channel only) and S3-compatible storage (MinIO locally). **Not built yet:** IndexedDB (y-indexeddb, Dexie) and the service worker (Phase 6), Redis fan-out between several collaboration servers (Phase 5), SSE (later phases). Dashed boxes in later revisions of this diagram will mark what is still to come.
+Target design for the whole product. **Built so far (end of Phase 4, plus Phase 5's fan-out between collaboration servers, §4d):** browser UI, TipTap editor and Y.Doc (in memory, per open tab), Next.js rewrite proxy, the Spring Boot API with its outbox and cleanup schedulers, the Hocuspocus server with Postgres persistence, Postgres, Redis (signed revocation channel and signed fan-out between collab instances) and S3-compatible storage (MinIO locally). **Not built yet:** IndexedDB (y-indexeddb, Dexie) and the service worker (Phase 6), SSE (later phases). Dashed boxes in later revisions of this diagram will mark what is still to come.
 
 ```mermaid
 flowchart LR
@@ -54,7 +54,7 @@ flowchart LR
   subgraph Collab["Collaboration server (Node + Hocuspocus)"]
     HP[Hocuspocus]
     PERS[Persistence ext.<br/>snapshot + update log]
-    RX[Redis ext.<br/>multi-instance fan-out]
+    RX[Fan-out ext.<br/>signed, between instances]
   end
 
   PG[(PostgreSQL)]
@@ -331,18 +331,18 @@ sequenceDiagram
 ```
 
 **Persistence design (custom Hocuspocus extension):**
-- `document_updates(doc_id, seq bigserial, update bytea, created_at)` — append-only incremental log. Only the instance that *received* an update from a client persists it (Redis-origin updates are skipped), so multi-instance doesn't multiply writes. Duplicate persistence is harmless anyway: Yjs updates are idempotent.
+- `document_updates(doc_id, seq bigserial, update bytea, created_at)` — append-only incremental log. *(Phase 0 design; as built, §4d: the receiving instance stores at once, and an instance that got the update from a peer stores it after a delay as a backstop.)* Duplicate persistence is harmless anyway: Yjs updates are idempotent.
 - `document_snapshots(doc_id PK, state bytea, state_vector bytea, last_seq, updated_at)` — compacted state.
 - **Load:** snapshot + all updates with `seq > last_seq`, applied in order.
 - **Compaction:** in one transaction under `pg_advisory_xact_lock(doc)`: merge → upsert snapshot → delete merged updates. Bounded log growth. Crash mid-compaction rolls back cleanly.
 - **Durability signal:** Hocuspocus's built-in "synced" means *the server's memory* has the update, not the database. We add a stateless `persisted` message carrying the state vector after each DB commit, so the client never shows "Saved" prematurely.
-- **Presence:** Yjs awareness (ephemeral, never persisted), fanned out across instances by `@hocuspocus/extension-redis`. Awareness has a built-in 30s timeout; plus heartbeat and stale cleanup on disconnect.
+- **Presence:** Yjs awareness (ephemeral, never persisted), fanned out across instances by a first-party signed fan-out (§4d; `@hocuspocus/extension-redis` was evaluated and not used). Awareness has a built-in 30s timeout; plus heartbeat and stale cleanup on disconnect.
 - **Room security:** `onAuthenticate` rejects without a valid JWT + `authorize` result ≠ NONE. VIEW/COMMENT ⇒ `connection.readOnly = true` (server drops their document updates). Permission changes publish `perm-changed` on Redis → affected connections are re-checked/closed.
 - **Document deletion:** soft delete closes rooms; hard purge job after 30 days deletes snapshots/updates/revision blobs.
 
 ### 4a. Collaboration server as built (Phase 4 M4)
 
-`apps/collab`: Hocuspocus 4 on Node, one instance (the Redis fan-out between collab instances is Phase 5; how many instances run in production is decided with deployment in Phase 11; see §11). Extensions, in order: **AccessControl** (priority 1000), then **Persistence** (500).
+`apps/collab`: Hocuspocus 4 on Node. Phase 4 built it as one instance; Phase 5 adds the fan-out between instances (§4d). How many instances run in production is decided with deployment in Phase 11 (§11). Extensions, in order: **AccessControl** (priority 1000), then **Persistence** (500).
 
 **Rooms.** One room per page, named `ws:{workspaceId}:doc:{documentId}` with canonical lowercase UUIDs. Any other name is refused as `not-found` before anything else is asked.
 
@@ -455,7 +455,7 @@ What it guarantees, and what it costs:
 
 **Presence (M6).** Awareness is rewritten by the server (`extensions/presence.ts`) before it is relayed: `user.id` is stamped with the connection's verified user, the colour must be `#rrggbb`, the cursor must be exactly `{anchor, head}` of well-formed Yjs relative positions (`isCaretCursor`, shared with the web client, which also nulls any cursor that fails it before the editor sees it), and anything else is dropped. A connection can neither overwrite nor remove another open connection's awareness entries, and may introduce at most 4 client ids per page. Clients show names from the member list, never from awareness, so one member cannot appear as another.
 
-**Not yet (later milestones).** There is one instance with no cross-instance fan-out (Phase 5; see §11). Revisions, including the collab server's capture of revision states (§6), come in Phase 7.
+**Not yet (later milestones).** Revisions, including the collab server's capture of revision states (§6), come in Phase 7.
 
 ### 4b. First content of a page: templates and copies (Phase 4 M8)
 
@@ -488,6 +488,56 @@ Until M8 the server checked size and access but not content: a modified client c
 - **Refusal.** Nothing of the update is applied, stored or relayed, and no `persisted` acknowledgement can cover it. The connection is closed with `invalid-content` (4422); the web app shows "Not saved" and asks for a reload, never "retrying". Counted by rule (`invalidUpdates`) and logged with the rule and page, never content.
 - **Pages stored before M8.** Their content is **not** rewritten or revalidated on load: changing it silently would lose data. When a stored page doesn't fit the rules, the server keeps its first non-conforming state once in `document_content_backups` (readable only by the collab role; the problems as counts by category, no content in logs), counts it (`nonConformingLoads`) and serves the page as it is. Editors can delete anything, so the junk can be removed; adding to it is refused like any new invalid content. The editor (y-tiptap) drops what it can't show further down the page by itself, but throws on anything other than an element at the top level, which would make such a page impossible to open for everyone; the web session therefore removes top-level non-elements before the editor binds (`lib/collab/root-guard.ts`, a type observer that runs before the binding's deep observer). An editor's removal is an ordinary deletion, sent and saved; a viewer's stays local. Strict validation of new updates is never relaxed for old pages. Restoring from the backup is an operator task (none was needed: the web editor only ever wrote conforming content).
 - **Tests.** Raw protocol clients that bypass the browser: every hostile case in `test/content.test.ts` (unit) and `test/integration/content.test.ts` (against Postgres and Redis: not applied, not stored, not relayed, no acknowledgement, metric), honest y-tiptap edits (concurrent, offline and merged, attribute changes with inferred keys; eight editors at once editing text, lists and tasks, online and offline, with resends, in random orders), raw structs crafted against Yjs's integration rules (re-sent clocks, overlaps, duplicate entries, held clocks), a write racing a slow hook, legacy pages opened in the real editor binding (`legacy-content.test.ts` in the web app), and the e2e suite (`templates.spec.ts`).
+
+### 4d. Several collaboration instances as built (Phase 5)
+
+Several collab instances serve one document. Full design: `docs/PHASE_5_FANOUT_SPEC_DRAFT.md`
+(DRAFT); plan: `docs/PHASE_5_PLAN_DRAFT.md`. Off by default (`COLLAB_FANOUT=off`): one instance
+behaves exactly as in Phase 4.
+
+- **Fan-out** (`apps/collab/src/fanout/`, first party; no new runtime dependency). Each instance
+  publishes its clients' updates and presence on a Redis channel per document, and applies its
+  peers'.
+  - **Envelopes:** HMAC-SHA256 with a shared key, bound to the channel; a sender id plus `seq`
+    refuse replays; `sentAt` is checked against a skew window. Refusals are counted by reason.
+  - **Re-validation:** remote content goes through the same content rules as a client's, and
+    breaking them quarantines the sender.
+  - **Keys:** the active key plus up to two accepted keys, for rolling rotation. A mismatch
+    shows as `key-mismatch`: degraded, not fatal, and nothing is lost.
+- **Persistence:** the receiving instance stores and acknowledges as in §4a. Peers store
+  changes they received only by fan-out after `COLLAB_FANOUT_REMOTE_STORE_DELAY_MS` (2 s,
+  provisional) as a backstop. Rows per change stay at most the number of instances, and
+  compaction folds them. "Saved" still comes only from the client's own instance, after its own
+  COMMIT.
+- **Recovery:**
+  - catch-up from peers before the first sync;
+  - anti-entropy every 60 s;
+  - a watchdog that detects a silently lost subscription (echo waits, probes);
+  - jittered reconnect and resubscribe;
+  - read-back of a silent or departed peer's stored state;
+  - catch-up replies over their budget are held over to the next second, not dropped.
+- **Health:** `/health` adds `fanout: {state, peers}`, with `state` one of `ok`, `catching-up`,
+  `bus-down`, `key-mismatch` or `stopped`. Degraded states keep the instance serving, and load
+  balancers must not kill it for them. `/metrics` adds the fan-out counters and key ids, never
+  key material.
+- **Authorization across instances:**
+  - revocation is a separate channel signed by the backend (Ed25519), with heartbeats; an
+    untrusted channel falls back to per-lease backend checks;
+  - presence is stamped per instance;
+  - a client id another instance's user holds can be reclaimed only by that same user.
+- **Clients:** reconnects are jittered (shared `reconnectDelayMs`); the handshake deadline
+  restarts on authentication; `unavailable` is retried on the same socket.
+- **Production requirements** (not provisioned or tested in this repository):
+  - **Redis ACLs:** only the backend may publish on `collab:revocations`, and only collab
+    instances on `syncspace:collab:fanout:v1:*`;
+  - **NTP on every host:** the skew windows are 30 s for fan-out, and 1.5 s back / 1 s forward
+    for revocation heartbeats;
+  - **production keys:** `COLLAB_FANOUT_SECRET` and the revocation key pair; startup refuses
+    the development values;
+  - **Redis TLS** where the network is not private.
+- **Tested:** unit, integration against real Redis and Postgres with processes killed, a 100 %
+  coverage gate on the fan-out modules, a load harness (`apps/collab/load/`), and browser e2e
+  across instances (`e2e/tests/multi-instance.spec.ts`).
 
 ---
 

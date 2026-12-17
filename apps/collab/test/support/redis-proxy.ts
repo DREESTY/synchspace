@@ -28,6 +28,16 @@ export class RedisProxy {
     return `redis://127.0.0.1:${this.port}`;
   }
 
+  /** Connections open through the proxy now (M6: an instance must never hold duplicates). */
+  get connections(): number {
+    return this.pairs.size;
+  }
+
+  /** Whether traffic is cut (`cut()`), for tests sampling health against the outage. */
+  get isCut(): boolean {
+    return this.mode === 'cut';
+  }
+
   async start(): Promise<void> {
     this.server = net.createServer((client) => this.accept(client));
     await new Promise<void>((resolve) => this.server!.listen(0, '127.0.0.1', resolve));

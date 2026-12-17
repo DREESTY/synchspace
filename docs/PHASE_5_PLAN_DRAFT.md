@@ -491,6 +491,16 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 - **Risks:** laptop variance; record machine details and repeat runs.
 
 ### M6 — Reconnect storms and the handshake watchdog
+
+> **Implemented 2026-12-17** (branch `phase-5-m6-m8`, not pushed): specification §20. Web:
+> jittered reconnects and same-socket retries of `unavailable`, the deadline restarting on
+> authentication; collab: jittered Redis reconnect and resubscribe, `ready` once both connections
+> are up, held-over catch-up replies, catch-up after a clock recovery. The PROGRESS medium item is
+> closed. Measured on one laptop: the 10 s / 95 % reconnect target met with the client policy on a
+> quiet machine, missed when the machine was busy (survivors CPU-bound); 35 s / 100 % and zero
+> loss met in every run; Redis-recovery convergence within 5 s not demonstrated on this machine
+> (main neither). No cold-load limit added (not indicated by the measurements). The outline below
+> is the original plan.
 - **Objective:** an instance dying doesn't cause a retry storm; resolves the M6 medium item.
 - **Web:** the handshake deadline extends while the server is making progress, or the server
   sends progress; jittered first retry. Tests extend `session.test.ts`.
@@ -505,6 +515,17 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 - **Risks:** changing a client behaviour M6 hardened; keep every existing test.
 
 ### M7 — Browser e2e across instances
+
+> **Implemented 2026-12-18** (branch `phase-5-m6-m8`, not pushed): specification §21. A
+> fixture (`e2e/support/instances.ts`) starts fan-out instances from `apps/collab/dist` behind a
+> Redis proxy of its own, and bridges each page's socket to its instance with `routeWebSocket`
+> (as §6 proposed; failover, hold and move added). Seven specs in
+> `e2e/tests/multi-instance.spec.ts` cover the four §6 proposals plus a dropped connection moving
+> instance, page switching, and access, impersonation and forged fan-out messages. Locally green
+> (full suite and three repeats of the spec). **Not verified in CI** (nothing pushed). CI needs no
+> workflow change, since the fixture starts the second instance itself, unlike the outline's
+> "e2e job starts the second instance". The job's 30-minute timeout is a risk, recorded in §21.4.
+> The outline below is the original plan.
 - **Objective:** real browsers on different instances.
 - **E2E:** the second-instance fixture and the `routeWebSocket` bridge (§6); new specs (§6); the
   existing suite stays single-instance and green.
@@ -514,6 +535,13 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
   bounded timeouts.
 
 ### M8 — Phase QA and gate
+
+> **Run 2026-12-18** (branch `phase-5-m6-m8`, not pushed): specification §22. Full regression
+> green: backend 477/477; collab unit 408/408, integration 141/141, coverage 100 %; web
+> 282/282; shared 124/124; e2e 79/79; load smoke clean. One test-timing fault was found and fixed
+> (§22.2). ARCHITECTURE §4d, README, DATABASE and PROGRESS updated. **The gate does not close:**
+> Scenarios B, F and G stay blocked. The production fan-out default and decisions D-M5-1 to
+> D-M5-4 are the owner's. No production readiness is claimed (§22.5).
 - **Objective:** close Phase 5.
 - **Work:**
   - full regression (as M9 of Phase 4);

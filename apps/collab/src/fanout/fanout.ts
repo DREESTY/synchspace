@@ -25,7 +25,7 @@ import {
   encodeAwareness,
   isStampedState,
 } from './awareness.js';
-import type { FanoutBus } from './bus.js';
+import { type FanoutBus, jitteredBackoffMs } from './bus.js';
 import {
   CHANNEL_PREFIX,
   CONTROL_CHANNEL,
@@ -93,6 +93,12 @@ export interface FanoutMetrics {
   syncDiffTooLarge: number;
   /** Replies not sent: the document's per-second reply budget was spent. */
   syncRepliesThrottled: number;
+  /**
+   * Of those, replies postponed to the end of the budget window rather than dropped (M6): a
+   * requester clears its catch-up at the first reply from any peer, so a dropped reply was never
+   * asked for again, and that peer missed the requester's edits until anti-entropy.
+   */
+  syncRepliesPostponed: number;
   loadBufferOverflows: number;
   subscribeFailures: number;
   initialSyncTimeouts: number;
@@ -135,6 +141,11 @@ export interface FanoutMetrics {
   watchdogResets: number;
   /** Catch-up requests sent again because nothing answered the last one. */
   syncRetries: number;
+  /**
+   * A sender whose authenticated messages had been refused as stale (its clock, or ours, jumped) was
+   * accepted again: every open document caught up (M6).
+   */
+  clockRecoveries: number;
 }
 
 function newMetrics(): FanoutMetrics {
@@ -156,6 +167,7 @@ function newMetrics(): FanoutMetrics {
     syncRepliesReceived: 0,
     syncDiffTooLarge: 0,
     syncRepliesThrottled: 0,
+    syncRepliesPostponed: 0,
     loadBufferOverflows: 0,
     subscribeFailures: 0,
     initialSyncTimeouts: 0,
@@ -186,6 +198,7 @@ function newMetrics(): FanoutMetrics {
     keyMismatchEvents: 0,
     watchdogResets: 0,
     syncRetries: 0,
+    clockRecoveries: 0,
   };
 }
 
@@ -270,6 +283,11 @@ const SYNC_REPLY_INTERVAL_MS = 1_000;
  * limit alone let a key holder with many sender ids multiply traffic).
  */
 const SYNC_REPLIES_PER_ROOM_PER_SECOND = 8;
+/**
+ * Replies one document keeps for the next budget window (M6). More come only from many senders
+ * at once (a key holder inventing ids, finding D-M5-2): those are dropped, as all were before M6.
+ */
+const MAX_POSTPONED_REPLIES = 32;
 /**
  * A diff for one pair of state vectors is reused for this long (the requester also gets live
  * updates). The per-document reply budget bounds the cache: at most 8 entries a second.
@@ -381,6 +399,15 @@ interface Room {
   version: number;
   /** Replies sent in the current one-second window (any requester). */
   replyWindow: { start: number; count: number; bytes: number; bySender: Map<string, number> };
+  /**
+   * Replies over the window's budget, sent when it ends (M6): per peer and kind, its latest state
+   * vector. At most {@link MAX_POSTPONED_REPLIES}.
+   */
+  postponedReplies: Map<
+    string,
+    { kind: 'answer' | 'delta'; peer: Buffer; stateVector: Uint8Array }
+  >;
+  replyTimer: NodeJS.Timeout | undefined;
   /** (their state vector, ours) → diff, for {@link DIFF_CACHE_MS}. */
   diffCache: Map<string, { diff: Uint8Array; at: number }>;
   /** Waiters for the first SYNC_REPLY addressed to us (initial load). */
@@ -474,6 +501,8 @@ export class Fanout implements Extension {
   private losses = 0;
   private resubscribing: Promise<void> | undefined;
   private resubscribeAgain = false;
+  /** Senders whose authenticated messages were refused as stale since last accepted (M6). */
+  private readonly staleSenders = new Set<string>();
 
   constructor(private readonly opts: FanoutOptions) {
     this.wall = opts.wall ?? Date.now;
@@ -616,6 +645,8 @@ export class Fanout implements Extension {
       deltaSentAt: new Map(),
       version: 0,
       replyWindow: { start: Number.NEGATIVE_INFINITY, count: 0, bytes: 0, bySender: new Map() },
+      postponedReplies: new Map(),
+      replyTimer: undefined,
       diffCache: new Map(),
       syncWaiters: [],
       remoteClients: new Map(),
@@ -842,7 +873,11 @@ export class Fanout implements Extension {
       const e = opened.envelope;
       const verdict = this.replay.accept(e.senderId, e.seq, e.sentAt, this.wall());
       if (verdict === 'own') return this.noteEcho(channel);
-      if (verdict !== 'ok') return this.reject(verdict, e.senderId, channel);
+      if (verdict !== 'ok') {
+        if (verdict === 'stale') this.noteStale(e.senderId, e.seq);
+        return this.reject(verdict, e.senderId, channel);
+      }
+      if (this.staleSenders.size > 0) this.noteFresh(e.senderId);
       if (this.remote.isQuarantined(e.senderId.toString('hex'))) {
         return this.reject('quarantined', e.senderId, channel);
       }
@@ -862,11 +897,54 @@ export class Fanout implements Extension {
     });
   }
 
+  /**
+   * An authenticated message refused for its age: the sender's clock or ours is off by more than
+   * the skew window (COLLAB_FANOUT_MAX_SKEW_MS), so each side drops everything from the other while
+   * it lasts (M6). Remembered, so that the edits dropped meanwhile are caught up once its messages
+   * are accepted again; otherwise nothing would ask for them until the side that missed them
+   * receives a later edit depending on them, or until anti-entropy.
+   *
+   * Only a message newer than any accepted from that (known) sender counts: a replayed recording
+   * is also refused as stale, but cannot carry a newer seq without the key, so replaying old
+   * messages can't make every instance catch up every document (M6 review). A sender idle longer
+   * than the replay guard remembers (10 min) is left to anti-entropy.
+   */
+  private noteStale(sender: Buffer, seq: number): void {
+    if (!this.replay.advances(sender, seq)) return;
+    // Bounded by the replay guard: only senders it knows (≤ maxSenders), pruned with it each tick.
+    this.staleSenders.add(sender.toString('hex'));
+  }
+
+  /** Forgets stale senders the replay guard forgot (idle 10 min, or quarantined). */
+  private pruneStaleSenders(): void {
+    if (this.staleSenders.size === 0) return;
+    this.replay.expire(this.wall());
+    for (const hex of this.staleSenders) if (!this.replay.knows(hex)) this.staleSenders.delete(hex);
+  }
+
+  /**
+   * A sender refused as stale is accepted again (the clocks agree again): every open document
+   * catches up at the next tick, both ways, as after a reconnect. At most once per spell of
+   * staleness of a sender that holds the key.
+   */
+  private noteFresh(sender: Buffer): void {
+    if (!this.staleSenders.delete(sender.toString('hex'))) return;
+    this.metrics.clockRecoveries++;
+    for (const room of this.rooms.values()) room.dirty = true;
+    this.opts.logger.info(
+      { sender: sender.toString('hex') },
+      'fan-out: a peer refused for its clock is accepted again; catching up',
+    );
+  }
+
   private onLeaving(sender: Buffer): void {
     const hex = sender.toString('hex');
     this.peers.delete(hex);
+    this.staleSenders.delete(hex);
     for (const room of this.rooms.values()) {
       this.removeRemoteClients(room, hex);
+      room.postponedReplies.delete(`answer:${hex}`);
+      room.postponedReplies.delete(`delta:${hex}`);
       // Its last changes may have failed to publish (or the unload of a document whose publishes
       // failed dropped them): what it stored, it stored (M4).
       this.scheduleReadBack(room, true);
@@ -970,7 +1048,9 @@ export class Fanout implements Extension {
     if (now - (room.repliedAt.get(key) ?? Number.NEGATIVE_INFINITY) < SYNC_REPLY_INTERVAL_MS) {
       return;
     }
-    if (!this.takeReplySlot(room, requester.toString('hex'))) return;
+    if (!this.takeReplySlot(room, requester.toString('hex'))) {
+      return this.postponeReply(room, 'answer', requester, stateVector);
+    }
     remember(room.repliedAt, key, now); // after the budget: the table grows ≤ 8 a second
     const diff = this.diffFor(room, stateVector);
     if (diff.byteLength > this.opts.limits.maxDocumentBytes) {
@@ -983,7 +1063,10 @@ export class Fanout implements Extension {
       );
       return;
     }
-    if (!this.takeReplyBytes(room, diff.byteLength)) return;
+    if (!this.takeReplyBytes(room, diff.byteLength)) {
+      room.repliedAt.delete(key); // not sent: the postponed answer must not be suppressed
+      return this.postponeReply(room, 'answer', requester, stateVector);
+    }
     const payload = encodeSyncReply(requester, diff, Y.encodeStateVector(room.document));
     this.metrics.syncRepliesSent++;
     void this.publish(room.channel, MessageType.SYNC_REPLY, room.name, payload);
@@ -1005,25 +1088,94 @@ export class Fanout implements Extension {
     room.replies++;
     // Second half of the delta: what the responder lacks, addressed to it alone, no further reply.
     if (reply.stateVector.length === 0) return;
-    const key = replyKey(sender, reply.stateVector, room.version);
+    this.sendDelta(room, sender, reply.stateVector, reply.diff);
+  }
+
+  /**
+   * Sends a peer what it lacks, given its state vector (from its reply to our catch-up request).
+   * `theirDiff`: what it sent us, so that deletions it already knows aren't sent back.
+   */
+  private sendDelta(
+    room: Room,
+    peer: Buffer,
+    stateVector: Uint8Array,
+    theirDiff: Uint8Array = EMPTY_UPDATE,
+  ): void {
+    const key = replyKey(peer, stateVector, room.version);
     const now = this.mono();
     if (now - (room.deltaSentAt.get(key) ?? Number.NEGATIVE_INFINITY) < SYNC_REPLY_INTERVAL_MS) {
       return;
     }
-    if (!this.takeReplySlot(room, sender.toString('hex'))) return;
-    const diff = this.diffFor(room, reply.stateVector);
-    if (lacksNothing(diff, reply.diff) || diff.byteLength > this.opts.limits.maxDocumentBytes) {
+    if (!this.takeReplySlot(room, peer.toString('hex'))) {
+      return this.postponeReply(room, 'delta', peer, stateVector);
+    }
+    const diff = this.diffFor(room, stateVector);
+    if (lacksNothing(diff, theirDiff) || diff.byteLength > this.opts.limits.maxDocumentBytes) {
       return;
     }
-    if (!this.takeReplyBytes(room, diff.byteLength)) return;
+    if (!this.takeReplyBytes(room, diff.byteLength)) {
+      return this.postponeReply(room, 'delta', peer, stateVector);
+    }
     remember(room.deltaSentAt, key, now);
     this.metrics.syncRepliesSent++;
     void this.publish(
       room.channel,
       MessageType.SYNC_REPLY,
       room.name,
-      encodeSyncReply(sender, diff, new Uint8Array(0)),
+      encodeSyncReply(peer, diff, new Uint8Array(0)),
     );
+  }
+
+  /**
+   * A reply over the budget waits for the window's end instead of being dropped (M6). The
+   * requester clears its catch-up at the first reply from any peer, so a dropped reply was never
+   * asked for again: that peer then missed the requester's edits (or the requester ours) until
+   * anti-entropy, while both said `ok`. One timer per document; per peer and kind, the latest state
+   * vector wins; at most {@link MAX_POSTPONED_REPLIES} (more are dropped, as before).
+   */
+  private postponeReply(
+    room: Room,
+    kind: 'answer' | 'delta',
+    peer: Buffer,
+    stateVector: Uint8Array,
+  ): void {
+    const key = `${kind}:${peer.toString('hex')}`;
+    const known = room.postponedReplies.has(key);
+    if (!known && room.postponedReplies.size >= MAX_POSTPONED_REPLIES) return;
+    // Copies: the originals are views of the whole received message (M6 review).
+    room.postponedReplies.set(key, {
+      kind,
+      peer: ownCopy(peer),
+      stateVector: Uint8Array.from(stateVector),
+    });
+    if (!known) this.metrics.syncRepliesPostponed++;
+    this.scheduleReplies(room);
+  }
+
+  /** Sends the held-over replies once the budget window has ended (one timer per document). */
+  private scheduleReplies(room: Room): void {
+    if (room.replyTimer) return;
+    const wait = Math.max(1, Math.ceil(room.replyWindow.start + 1_000 - this.mono()));
+    room.replyTimer = setTimeout(
+      () =>
+        this.guard(() => {
+          // Still open: closeRoom (the only way out, stop included) clears this timer.
+          room.replyTimer = undefined;
+          // (A timer firing a little early finds the budget still spent: the replies are held
+          // again, uncounted, and a timer waits out the rest of the window.)
+          for (const [key, r] of [...room.postponedReplies]) {
+            // Refused meanwhile: no reply (a departed peer's entries were dropped on leaving).
+            if (!this.remote.isQuarantined(r.peer.toString('hex'))) {
+              if (r.kind === 'answer') this.answerSync(room, r.peer, r.stateVector);
+              else this.sendDelta(room, r.peer, r.stateVector);
+            }
+            // Over this window's budget too, it was held over again (a new entry, not counted
+            // again); otherwise it is done.
+            if (room.postponedReplies.get(key) === r) room.postponedReplies.delete(key);
+          }
+        }),
+      wait,
+    ).unref();
   }
 
   /** `Y.encodeStateAsUpdate(doc, sv)`, reused for identical requests within one turn (§4.3.2). */
@@ -1342,9 +1494,10 @@ export class Fanout implements Extension {
     // Redis sends our own messages back to us: the watchdog waits for that (§16.2 E1). Armed
     // before publishing (the echo may arrive before the publish resolves). Waits armed while
     // degraded are cleared when the resubscribe completes (the watchdog doesn't run before). A
-    // failed publish leaves it armed: another publish on the channel follows within a tick (the
-    // heartbeat; the document's catch-up), and its echo clears it.
-    this.armEcho(channel, room);
+    // publish failing while the bus is up leaves it armed: another publish on the channel follows
+    // within a tick (the heartbeat; the document's catch-up), and its echo clears it.
+    const armed = this.armEcho(channel, room);
+    const upBefore = this.opts.bus.up;
     try {
       const message = sealEnvelope(
         {
@@ -1366,6 +1519,10 @@ export class Fanout implements Extension {
     } catch (e) {
       this.metrics.publishFailures++;
       if (this.opts.bus.up) this.failingSince ??= this.mono();
+      // The publisher was or went down (it reconnects on its own, jittered apart from the
+      // subscriber: M6): Redis never had this message, so no echo will come; a wait it armed would
+      // read as a silent loss once the publisher is back, and reset a bus that just recovered.
+      if (armed && !(upBefore && this.opts.bus.up)) this.echoWaits.delete(channel);
       const open = this.rooms.get(room);
       if (open) open.dirty = true;
       this.logOnce('publish-failed', () =>
@@ -1416,7 +1573,8 @@ export class Fanout implements Extension {
 
   /**
    * Subscribes the control channel and every open document again (a barrier: all acknowledged),
-   * retrying with backoff (100 ms × 2ⁿ, at most 5 s) until the bus is lost again; then every
+   * retrying with jittered backoff (upper half of 100 ms × 2ⁿ, at most 5 s; M6) until the bus is
+   * lost again; then every
    * document catches up both ways and re-shares presence (§6.5).
    */
   private resubscribe(): Promise<void> {
@@ -1437,7 +1595,7 @@ export class Fanout implements Extension {
           );
         } catch {
           this.metrics.resubscribeFailures++;
-          await sleep(Math.min(100 * 2 ** attempt, RESUBSCRIBE_MAX_BACKOFF_MS));
+          await sleep(jitteredBackoffMs(attempt + 1, 100, RESUBSCRIBE_MAX_BACKOFF_MS));
           continue;
         }
         if (this.stopped || this.losses !== losses) return;
@@ -1505,6 +1663,7 @@ export class Fanout implements Extension {
     // (Never after stop(): it clears the timer.)
     this.heartbeat();
     this.updateKeyState();
+    this.pruneStaleSenders();
     if (!this.opts.bus.up) return;
     if (this.degraded) {
       void this.resubscribe();
@@ -1602,10 +1761,12 @@ export class Fanout implements Extension {
     this.watchdog();
   }
 
-  /** Starts waiting for an echo on the channel, unless already waiting. */
-  private armEcho(channel: string, room: string): void {
-    if (channel !== CONTROL_CHANNEL && !this.rooms.get(room)?.subscribed) return;
-    if (!this.echoWaits.has(channel)) this.echoWaits.set(channel, this.mono());
+  /** Starts waiting for an echo on the channel, unless already waiting: whether it did. */
+  private armEcho(channel: string, room: string): boolean {
+    if (channel !== CONTROL_CHANNEL && !this.rooms.get(room)?.subscribed) return false;
+    if (this.echoWaits.has(channel)) return false;
+    this.echoWaits.set(channel, this.mono());
+    return true;
   }
 
   /** One of our own messages came back: that subscription works. */
@@ -1995,6 +2156,9 @@ export class Fanout implements Extension {
     room.storeTimer = undefined;
     clearTimeout(room.awarenessAnswerTimer);
     room.awarenessAnswerTimer = undefined;
+    clearTimeout(room.replyTimer);
+    room.replyTimer = undefined;
+    room.postponedReplies.clear();
     clearTimeout(room.readBack.timer);
     room.readBack.timer = undefined;
     for (const resolve of room.syncWaiters.splice(0)) resolve();
@@ -2090,6 +2254,16 @@ function sizeOf(payload: Extract<DocPayload, { type: 1 | 3 | 4 }>): number {
  * diff from its state vector) has no struct, and every deletion in it is already in `theirs`
  * (the responder's reply, which carries its whole delete set).
  */
+/** A copy in its own memory (Buffer.from and concat may use a shared pool slab). */
+function ownCopy(b: Buffer): Buffer {
+  const copy = Buffer.alloc(b.length);
+  b.copy(copy);
+  return copy;
+}
+
+/** An update with nothing in it: "they told us of no deletions" for {@link lacksNothing}. */
+const EMPTY_UPDATE = Y.encodeStateAsUpdate(new Y.Doc());
+
 function lacksNothing(ours: Uint8Array, theirs: Uint8Array): boolean {
   const mine = Y.decodeUpdate(ours);
   if (mine.structs.length > 0) return false;

@@ -35,6 +35,8 @@ export interface AuthorizeCall {
   documentId: string;
   userId: string | undefined;
   purpose: string;
+  /** When the call arrived (`performance.now()`), for rates (load harness, Phase 5 M6). */
+  at: number;
 }
 
 /**
@@ -201,6 +203,7 @@ export class FakeBackend {
         documentId: body.documentId,
         userId: claims?.sub,
         purpose: body.purpose,
+        at: performance.now(),
       };
       const index = this.calls.push(call) - 1;
       if (this.gate) await this.gate;

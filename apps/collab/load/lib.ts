@@ -176,8 +176,15 @@ export async function reconnect(c: TestClient, instance: Instance, doc: Doc): Pr
     c.doc,
     c.unacked,
   );
-  await next.connect();
-  await waitFor(() => next.synced, 30_000, 'synced after reconnecting');
+  try {
+    await next.connect();
+    // A refused handshake fails at once, with the server's reason (M6), not after the timeout.
+    if (next.state === 'denied') throw new Error(`denied: ${next.deniedReason}`);
+    await waitFor(() => next.synced, 30_000, 'synced after reconnecting');
+  } catch (e) {
+    await next.disconnect().catch(() => {});
+    throw e;
+  }
   return next;
 }
 
