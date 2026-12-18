@@ -183,7 +183,13 @@ test('a page from creation to purge: copies, shared editing, trash and restore, 
     .getByRole('dialog', { name: 'Delete “Onboarding” for good?' })
     .getByRole('button', { name: 'Delete for good' })
     .click();
-  await expect(page.getByText('Deleted for good')).toBeVisible();
+  // The confirmation is the toast's own title. A bare getByText also matched the page's header
+  // ("…then they are deleted for good…"): it passed on that before the toast showed, and failed
+  // strict mode once both were there (CI run 24).
+  await expect(
+    page.getByRole('status').getByText('Deleted for good', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Delete Onboarding for good' })).toHaveCount(0);
 
   // Gone everywhere: rows, collaborative state, objects; quota back; copies intact.
   expect(sql(`select count(*) from documents where id = '${source.id}'`)).toBe('0');

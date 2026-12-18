@@ -6,7 +6,15 @@ import { DEV_FANOUT_SECRET, FanoutKey } from '../../apps/collab/src/fanout/keys'
 import { Sender } from '../../apps/collab/src/fanout/replay';
 import { TestClient } from '../../apps/collab/test/support/client';
 import { addMember, browserSignIn, createWorkspace, ok } from '../support/api';
-import { body, createDocument, grantAccess, rawClients, room, status } from '../support/documents';
+import {
+  body,
+  createDocument,
+  grantAccess,
+  pageReloadRefused,
+  rawClients,
+  room,
+  status,
+} from '../support/documents';
 import { expect, test as base } from '../support/fixtures';
 import { Cluster, type CollabInstance } from '../support/instances';
 
@@ -330,12 +338,16 @@ test('permission changes and revocation reach a page open on another instance at
   expect(stored.paragraphs()).toEqual(['Member text. Owner after.']);
 
   // Removed from the workspace: the page on the other instance closes; the owner carries on.
+  // The page then reloads itself and is refused (404); the explanation must outlast that (in
+  // CI it was replaced by "Page not available" within one round trip, the test then failing).
+  const refused = pageReloadRefused(theirs, doc.id);
   await ok(
     await owner.api.request.delete(`/api/v1/workspaces/${ws.id}/members/${member.api.userId}`, {
       headers: { Authorization: `Bearer ${owner.api.token}` },
     }),
     204,
   );
+  await refused;
   await expect(theirs.getByText("You don't have access to this page anymore")).toBeVisible({
     timeout: 10_000,
   });

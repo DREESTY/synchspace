@@ -35,6 +35,22 @@ export const files = (page: Page) => page.getByRole('list', { name: 'Files' });
 export const pageMenu = (page: Page, title: string) =>
   page.locator('article > header').getByRole('button', { name: `Actions for ${title}` });
 
+/**
+ * Resolves when the open page's own reload is refused (404): what follows a withdrawn access.
+ * Start it before the change; a check made after it sees what stays on screen, not what shows
+ * for the one round trip before that reload lands (post-Phase 5: the lost-access explanation
+ * used to be replaced right then by "Page not available").
+ */
+export function pageReloadRefused(page: Page, doc: string) {
+  return page.waitForResponse(
+    (r) =>
+      r.request().method() === 'GET' &&
+      new URL(r.url()).pathname.endsWith(`/documents/${doc}`) &&
+      r.status() === 404,
+    { timeout: 15_000 },
+  );
+}
+
 /** Creates a page (blank, or from `templateKey` / `templateId` / `duplicateOf`). */
 export async function createDocument(
   api: Api,

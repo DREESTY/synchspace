@@ -9,6 +9,7 @@ import {
   docs,
   grantAccess,
   openPage,
+  pageReloadRefused,
   rawClients,
   status,
   uploadFile,
@@ -86,12 +87,14 @@ test('making a page private closes it for everyone but its owner, and its files 
   await ok(await member.api.get(`${atts(ws.id, doc.id)}/${file.id}/url`));
 
   const current = await ok<Doc>(await owner.api.get(`${docs(ws.id)}/${doc.id}`));
+  const refused = pageReloadRefused(page, doc.id);
   await ok(
     await owner.api.patch(`${docs(ws.id)}/${doc.id}/visibility`, {
       visibility: 'PRIVATE',
       version: current.version,
     }),
   );
+  await refused; // the explanation must outlast the page's own failed reload
   await expect(gone(page)).toBeVisible({ timeout: 10_000 });
   await expect(body(page)).toHaveCount(0);
   await expectProblem(
@@ -234,12 +237,14 @@ test('removing someone from the workspace closes their open page and their file 
   });
   await ok(await member.api.get(`${atts(ws.id, doc.id)}/${file.id}/url`));
 
+  const refused = pageReloadRefused(page, doc.id);
   await ok(
     await owner.api.request.delete(`/api/v1/workspaces/${ws.id}/members/${member.api.userId}`, {
       headers: { Authorization: `Bearer ${owner.api.token}` },
     }),
     204,
   );
+  await refused; // the explanation must outlast the page's own failed reload
   await expect(gone(page)).toBeVisible({ timeout: 10_000 });
   await expect(body(page)).toHaveCount(0);
   await expectProblem(await member.api.get(`${atts(ws.id, doc.id)}/${file.id}/url`), 404);
