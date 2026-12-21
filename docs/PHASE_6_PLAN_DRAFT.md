@@ -492,7 +492,8 @@ in an ordered list that is never edited):
    - a sign-out happens here or in another tab (broadcast, then `versionchange` when the
      database is deleted).
 
-   After closing, every operation fails `closed`.
+   After closing, every operation fails `closed`. Since the pre-review audit, the store layer
+   also refuses to open any user but the signed-in one (see "Pre-review audit").
 3. **Creation is guarded.** A store is created only for the authenticated user while `ss_csrf`
    exists, re-checked inside the creating upgrade, and only if this tab's generation has not
    changed. A late or stale open after a sign-out cannot recreate a store. An aborted creation
@@ -678,7 +679,92 @@ Mutation check: breaking any one of these 9 rules makes tests fail:
 | Web (Vitest) | 388/388, 50 files; typecheck clean; production build ok |
 | ESLint, Prettier, e2e typecheck | clean |
 | Backend `mvnw verify` | 480/480, 0 skipped |
-| Collab unit | 408/408; typecheck clean; coverage gate passed |
+| Collab unit | 408/408; typecheck clean; coverage gate passed (100 % statements 1680/1680, branches 929/929, functions, lines) |
 | Collab integration | 140/141 in the full run. The failure was "2,000 small updates keep the stored log bounded by compaction": 65.2 s against its 60 s budget, while browser tests ran on the same machine. Rerun alone: 3/3 for that file (37.1 s). No collab code changed in Phase 6 |
-| Collab load smoke | passed (every scenario converged, nothing missing or unacknowledged) |
+| Collab load smoke | passed: all 19 scenarios ran; the 12 that check convergence converged; none reported missing or unacknowledged edits |
 | E2E (Playwright, Edge, full suite, production builds) | 86/86 (79 existing + 7 new), none skipped, retried or flaky, 20.5 min |
+
+### Pre-review audit (before the PR)
+
+The four commits (`6736337` plan, `506fb46` M0, `3b88ca5` M1, `80940ec` M2) were reviewed against
+this plan for correctness, security and data loss before the branch was pushed. The plan commit
+is identical to the approved planning branch (`93c165f`). The branch is based on `origin/main`
+`44058b3`. It changes nothing in `backend`, `apps/collab` or `packages`.
+
+**Gaps found and fixed (one commit after M2):**
+
+1. **Identity was not enforced in the store layer** (plan §4 M1, test "opening user B's store
+   while A is signed in is refused"). `localData.storeFor(B)` closed A's store and opened B's,
+   provided some session cookie existed. Only the signed-in user's own page called it, so no
+   path exposed data, but isolation depended on the UI calling correctly.
+   - Now the auth layer sets the signed-in user synchronously where the session changes
+     (`setSignedIn`): on sign-in, restore, token loss, broadcast sign-out and sign-out.
+   - `storeFor` rejects (`closed`) for anyone else.
+   - The creation check also requires the requested user to be the signed-in one.
+   - Another user signing in closes the open store at once.
+
+   Two new tests.
+2. **Unreadable stored rows** (plan §4 M2 failure scenario: "store corrupt for one page → that
+   page loads from the server, local copy quarantined"). Restore applied the readable rows and
+   skipped the rest, which could show a page missing changes; compaction then stalled on it. Now
+   nothing is applied, the whole copy is set aside (nothing deleted), and the page loads from the
+   server. One new test.
+3. **No property test** (plan §4 M2 acceptance: "Saved never shown without a server
+   acknowledgement covering every local change (property test over random sequences)").
+   - Added in `session-local.test.ts`: 25 seeded sequences of 30 steps over a real
+     `CollabSession` and a model server, mixing edits, deletions, deliveries, latest and stale
+     acknowledgements, disconnects and reloads.
+   - After every step: "Saved" implies the server holds exactly the page's text and nothing is
+     pending.
+   - Counters show the property is exercised: "Saved", reloads, stale acknowledgements and
+     restored pending changes all occur.
+   - A tracker that clears changes without checking the acknowledgement fails it on seed 1.
+
+**Deviations from the plan's M1–M2 text, left as they are (for the owner):**
+
+- **Status names.** The owner's M2 brief listed seven states, and they are implemented under
+  those names (§10 M2). The plan's `sync-pending` is "Connecting/Syncing · stored on this device";
+  its `local-unavailable` is "Storage failed".
+- **No "Restored N unsynced changes" notice.** The indicator says the changes are stored on this
+  device and still waiting.
+- **No `quota.ts`.** `storage.estimate()` and `navigator.storage.persist()` are not called.
+  `persist()` can prompt in Firefox, so whether and when to ask is a product decision. Without it,
+  browsers may evict the store under storage pressure, and Safari after 7 days unused. Nothing
+  claims otherwise.
+- **`lastVerifiedAt` not stored.** It belongs to revalidation in M3.
+- **File names differ** (`idb.ts`, `user-store.ts`, `local-data.ts`, `doc-persistence.ts` instead
+  of `db.ts`, `doc-store.ts`, `meta.ts`, `identity.ts`). The responsibilities are the same.
+- **Compaction without a Web Lock.** M0 decided this (§10 M0, item 3).
+
+**The collab integration failure in the M2 run, investigated.**
+
+- **What happened.** In the full run (19:53:23–20:06:18), "2,000 small updates keep the stored
+  log bounded by compaction" took 65.2 s and failed its 60 s budget. Its other assertions
+  (content, log bound, compactions, snapshot) passed. The other 140 tests passed.
+- **The test.** It types 2,000 one-character updates and waits for the server's
+  `persisted` acknowledgement after every second one, with a 5 ms persistence debounce: about
+  1,000 sequential write round trips to Postgres. Its time is dominated by database latency, so
+  it tracks machine load.
+- **Load at the time.** Phase 4 recorded 31 s for it (PROGRESS, Phase 4 M8). During that run,
+  this session started a 5-minute Playwright run (production servers, Edge) after 19:52:53. The
+  overlap with the run is certain; with this test specifically it is likely but not provable,
+  because Vitest does not timestamp files.
+- **Not caused by Phase 6.** Phase 6 changes no code that the collab server or its tests run.
+- **Reruns.**
+  - Right after the M2 suites, alone: 3/3, 37.1 s.
+  - Full integration suite on a quiet machine (20:46:42, 491 s): **141/141**; this test took
+    31.4 s.
+  - Three more runs of the file alone: 31.3 s, 31.2 s and 31.3 s, each 3/3.
+
+  Times on a quiet machine match the Phase 4 baseline (31 s), with about 29 s of margin.
+- **Status.** The initial failure stands as recorded in §10 M2. This test's budget has little
+  margin on a shared machine. Widening it is not proposed here (it would weaken a test).
+
+**Suites after the audit fixes (2026-12-21, Edge 160):**
+
+| Suite | Result |
+|---|---|
+| Web (Vitest) | 392/392, 50 files (4 new: identity 2, unreadable rows 1, property 1); typecheck, ESLint, Prettier clean; production build ok |
+| E2E (full suite, fresh web build) | 86/86, 16.2 min, none skipped, retried or flaky |
+| Collab integration (full, quiet machine) | 141/141 |
+| Backend, collab unit, coverage, load smoke | not rerun: no backend, collab or shared code changed since the M2 run (480/480; 408/408; 100 %; passed) |

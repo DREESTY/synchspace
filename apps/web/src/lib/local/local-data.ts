@@ -12,8 +12,10 @@ import { LocalUserStore, USER_DB_PREFIX, userDbName } from './user-store';
  * This tab's access to the local stores (Phase 6 M1): which user's store may be open, and what
  * happens to it at sign-out, account switch and session end.
  *
- * - At most one store is open per tab, the signed-in user's. Another user signing in, the
- *   session ending or a sign-out anywhere closes it first; nothing reads it after that.
+ * - At most one store is open per tab, the signed-in user's. The auth layer says who that is
+ *   (`setSignedIn`) the moment it changes; a store is opened or created only for that user, and
+ *   another user's is closed at once. Another user signing in, the session ending or a sign-out
+ *   anywhere closes it first; nothing reads it after that.
  * - A store is created only while the session cookie exists (`ss_csrf`, removed at sign-out
  *   in every tab), re-checked inside the creating step: a late open after a sign-out, in this
  *   tab or another, cannot recreate a deleted store. Every open/close bumps a generation, so an
@@ -61,12 +63,24 @@ type Current = {
 export class LocalData {
   private generation = 0;
   private current: Current | null = null;
+  /** Who is signed in in this tab, as the auth layer last said; null: no one. */
+  private signedIn: string | null = null;
 
   constructor(private readonly deps: LocalDataDeps) {}
 
   /** False where the browser offers no IndexedDB: the app keeps today's in-tab behaviour. */
   get available(): boolean {
     return this.deps.factory() !== null;
+  }
+
+  /**
+   * Who is signed in in this tab (null: no one). Set by the auth layer synchronously when it
+   * changes, before anything of the new user renders. Another user's store is closed at once.
+   */
+  setSignedIn(userId: string | null): void {
+    if (userId === this.signedIn) return;
+    this.signedIn = userId;
+    if (this.current && this.current.userId !== userId) this.close();
   }
 
   /** The user whose store this tab has open or is opening, if any. */
@@ -84,11 +98,17 @@ export class LocalData {
    * The signed-in user's store, opened once per tab. `create`: whether to create it when it
    * doesn't exist (only for the authenticated user, and only while the session cookie exists).
    * Resolves null when there is none and it may not be created, or IndexedDB is unavailable.
-   * Calling it for another user first closes the current user's store.
+   * Rejects (`closed`) for anyone but the signed-in user: one user's store is never opened while
+   * another is signed in (plan §4 M1).
    */
   storeFor(userId: string, opts: { create: boolean }): Promise<LocalUserStore | null> {
     const factory = this.deps.factory();
     if (!factory) return Promise.resolve(null);
+    if (userId !== this.signedIn) {
+      const refused = new LocalStoreError('closed', 'not the signed-in user');
+      this.report(refused, 'open');
+      return Promise.reject(refused);
+    }
     const cur = this.current;
     if (cur && cur.userId === userId) {
       return cur.promise.then((s) => {
@@ -126,7 +146,11 @@ export class LocalData {
         factory,
         userId,
         now: this.deps.now,
-        create: () => create && gen === this.generation && this.deps.sessionPresent(),
+        create: () =>
+          create &&
+          gen === this.generation &&
+          this.signedIn === userId &&
+          this.deps.sessionPresent(),
         onClosed: () => {
           if (this.current?.gen === gen) this.current = null;
         },

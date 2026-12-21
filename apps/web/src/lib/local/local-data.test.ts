@@ -22,6 +22,12 @@ beforeEach(() => {
   errors = [];
 });
 
+/** As the auth layer does when `userId` signs in in tab `t`. */
+function signedIn(t: LocalData, userId: string): LocalData {
+  t.setSignedIn(userId);
+  return t;
+}
+
 /** One tab's LocalData; several share `factory` like tabs share the browser's IndexedDB. */
 function tab(extra: Partial<LocalDataDeps> = {}) {
   return new LocalData({
@@ -54,25 +60,51 @@ async function seed(userId: string, opts: { unsynced: boolean; openedAt?: number
 }
 
 describe('identity and creation', () => {
+  it('opens no store but the signed-in user’s (plan §4 M1)', async () => {
+    await seed('user-a', { unsynced: true });
+    const t = tab();
+    await expect(t.storeFor('user-a', { create: true })).rejects.toMatchObject({ kind: 'closed' });
+    t.setSignedIn('user-b');
+    await expect(t.storeFor('user-a', { create: false })).rejects.toMatchObject({
+      kind: 'closed',
+    });
+    await expect(t.storeFor('user-c', { create: true })).rejects.toMatchObject({ kind: 'closed' });
+    expect(await stored('user-c')).toBe(false);
+    expect(errors).toContain('open:closed');
+    expect((await t.storeFor('user-b', { create: true }))?.userId).toBe('user-b');
+  });
+
+  it('another user signing in closes the open store at once, and an open in flight', async () => {
+    const t = signedIn(tab(), 'user-a');
+    const a = (await t.storeFor('user-a', { create: true }))!;
+    t.setSignedIn('user-b');
+    expect(a.closed).toBe(true);
+    const late = signedIn(tab(), 'user-c');
+    const pending = late.storeFor('user-c', { create: true });
+    late.setSignedIn(null);
+    expect(await pending).toBeNull();
+    expect(await stored('user-c')).toBe(false); // the creation check saw no one signed in
+  });
+
   it('creates the signed-in user’s store only while the session cookie exists', async () => {
     session = false;
-    expect(await tab().storeFor('user-a', { create: true })).toBeNull();
+    expect(await signedIn(tab(), 'user-a').storeFor('user-a', { create: true })).toBeNull();
     expect(await stored('user-a')).toBe(false);
     session = true;
-    const s = await tab().storeFor('user-a', { create: true });
+    const s = await signedIn(tab(), 'user-a').storeFor('user-a', { create: true });
     expect(s?.userId).toBe('user-a');
   });
 
   it('without create, a missing store stays missing', async () => {
-    expect(await tab().storeFor('user-a', { create: false })).toBeNull();
+    expect(await signedIn(tab(), 'user-a').storeFor('user-a', { create: false })).toBeNull();
     expect(await stored('user-a')).toBe(false);
   });
 
   it('one store per tab, the same one for repeated calls', async () => {
     const t = tab();
     const [a, b] = await Promise.all([
-      t.storeFor('user-a', { create: true }),
-      t.storeFor('user-a', { create: true }),
+      signedIn(t, 'user-a').storeFor('user-a', { create: true }),
+      signedIn(t, 'user-a').storeFor('user-a', { create: true }),
     ]);
     expect(a).toBe(b);
     expect(t.currentUserId).toBe('user-a');
@@ -80,9 +112,9 @@ describe('identity and creation', () => {
 
   it('switching user closes the previous user’s store before opening the next', async () => {
     const t = tab();
-    const a = (await t.storeFor('user-a', { create: true }))!;
+    const a = (await signedIn(t, 'user-a').storeFor('user-a', { create: true }))!;
     await a.appendUpdate('d1', 'w1', update('a secret'), true);
-    const b = (await t.storeFor('user-b', { create: true }))!;
+    const b = (await signedIn(t, 'user-b').storeFor('user-b', { create: true }))!;
     expect(a.closed).toBe(true);
     await expect(a.loadDoc('d1')).rejects.toMatchObject({ kind: 'closed' });
     expect(b.userId).toBe('user-b');
@@ -92,7 +124,7 @@ describe('identity and creation', () => {
 
   it('an open still in flight when the user changes is closed and never handed out', async () => {
     const t = tab();
-    const pending = t.storeFor('user-a', { create: true });
+    const pending = signedIn(t, 'user-a').storeFor('user-a', { create: true });
     t.close(); // e.g. sign-out or the session ending while the store is opening
     expect(await pending).toBeNull();
     // The creation check runs inside the creating step, after the close: nothing was created.
@@ -101,9 +133,9 @@ describe('identity and creation', () => {
 
   it('a closed store is reopened on the next call (another tab upgraded or deleted it)', async () => {
     const t = tab();
-    const first = (await t.storeFor('user-a', { create: true }))!;
+    const first = (await signedIn(t, 'user-a').storeFor('user-a', { create: true }))!;
     first.close();
-    const second = await t.storeFor('user-a', { create: true });
+    const second = await signedIn(t, 'user-a').storeFor('user-a', { create: true });
     expect(second).not.toBe(first);
     expect(second?.closed).toBe(false);
   });
@@ -111,7 +143,7 @@ describe('identity and creation', () => {
   it('IndexedDB unavailable: nothing is stored, nothing fails', async () => {
     const t = tab({ factory: () => null });
     expect(t.available).toBe(false);
-    expect(await t.storeFor('user-a', { create: true })).toBeNull();
+    expect(await signedIn(t, 'user-a').storeFor('user-a', { create: true })).toBeNull();
     expect(await t.signOut('user-a', { discardUnsynced: true })).toBe('none');
     expect(await t.unsyncedPages('user-a')).toBe(0);
     expect(await t.sweep('user-a')).toEqual([]);
@@ -128,7 +160,9 @@ describe('identity and creation', () => {
       },
     });
     forged.close();
-    await expect(tab().storeFor('user-b', { create: true })).rejects.toMatchObject({
+    await expect(
+      signedIn(tab(), 'user-b').storeFor('user-b', { create: true }),
+    ).rejects.toMatchObject({
       kind: 'corrupt',
     });
     expect(errors).toContain('open:corrupt');
@@ -159,8 +193,8 @@ describe('sign-out', () => {
   it('closes the store in this tab at once and in other tabs before deleting it', async () => {
     const tab1 = tab();
     const tab2 = tab();
-    const s1 = (await tab1.storeFor('user-a', { create: true }))!;
-    const s2 = (await tab2.storeFor('user-a', { create: true }))!;
+    const s1 = (await signedIn(tab1, 'user-a').storeFor('user-a', { create: true }))!;
+    const s2 = (await signedIn(tab2, 'user-a').storeFor('user-a', { create: true }))!;
     await s2.appendUpdate('d1', 'w1', update('x'), false);
     const outcome = tab1.signOut('user-a', { discardUnsynced: false });
     expect(s1.closed).toBe(true);
@@ -176,10 +210,10 @@ describe('sign-out', () => {
   it('after a sign-out anywhere, no tab can recreate the store (the session cookie is gone)', async () => {
     const tab1 = tab();
     const tab2 = tab();
-    await tab2.storeFor('user-a', { create: true });
+    await signedIn(tab2, 'user-a').storeFor('user-a', { create: true });
     await tab1.signOut('user-a', { discardUnsynced: true });
     session = false; // the server cleared ss_csrf
-    expect(await tab2.storeFor('user-a', { create: true })).toBeNull();
+    expect(await signedIn(tab2, 'user-a').storeFor('user-a', { create: true })).toBeNull();
     expect(await stored('user-a')).toBe(false);
   });
 
@@ -199,7 +233,7 @@ describe('sign-out', () => {
     await s.appendUpdate('d1', 'w1', update('should be gone'), false);
     await s.markDeleting();
     s.close();
-    const fresh = (await tab().storeFor('user-a', { create: true }))!;
+    const fresh = (await signedIn(tab(), 'user-a').storeFor('user-a', { create: true }))!;
     expect(await fresh.listDocs()).toEqual([]);
     expect((await fresh.readState()).deleting).toBe(false);
   });

@@ -156,6 +156,14 @@ export class DocPersistence {
       // Too late (the provider is attached): applying now would send it all as one change. It
       // stays stored and comes back next time.
       if (!loaded || this.destroyed || !canApply()) return none;
+      if (loaded.corruptRows > 0) {
+        // Part of the copy can't be read: applying the rest could show a page missing changes,
+        // and compaction would stall on it. The page loads from the server; the copy is set
+        // aside whole, nothing deleted (plan §4 M2).
+        this.report(new LocalStoreError('corrupt', 'unreadable stored rows'), 'restore');
+        await store.setAside(this.opts.docId);
+        return { ...none, corruptRows: loaded.corruptRows };
+      }
       if (loaded.updates.length > 0) {
         Y.transact(
           this.doc,
@@ -174,9 +182,6 @@ export class DocPersistence {
           return true; // can't tell: not saved
         }
       });
-      if (loaded.corruptRows > 0) {
-        this.report(new LocalStoreError('corrupt', 'unreadable stored rows skipped'), 'restore');
-      }
       void store.touchDoc(this.opts.docId).catch((e: unknown) => this.report(e, 'touch'));
       return {
         restored: loaded.updates.length > 0,

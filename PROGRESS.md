@@ -1337,7 +1337,8 @@ too: its text is not in the repository.
   `complete`. Every failure is a typed `LocalStoreError`. A closed connection never recreates a
   database.
 - Tested two ways:
-  - 20 deterministic tests on `fake-indexeddb` 6.2.9 (pinned dev-only dependency, decision 6.7);
+  - 19 deterministic tests on `fake-indexeddb` 6.2.9 (pinned dev-only dependency, decision 6.7;
+    M1 added a 20th);
   - a real-browser spike, `e2e/spike/idb-spike.spec.ts` (Edge 160): browser and tab crashes,
     a real quota, site data cleared, two tabs, sign-out deletion, timings. 12/12 passed.
 - Findings and decisions: plan §10 M0. Our own store is confirmed (6.1). Edits are written with
@@ -1390,13 +1391,21 @@ too: its text is not in the repository.
 
   "Saved" still means the server acknowledged every change. The leave-page prompt appears only
   for changes not stored on this device.
+- Pre-review audit (after the M2 commit): three gaps against the plan were fixed and the full suites
+  rerun. Details: plan §10 "Pre-review audit".
+  - After the fixes: web 392/392; e2e 86/86 in Edge (16.2 min, none skipped, retried or
+    flaky); collab integration 141/141 on a quiet machine.
+  - The M2 run's one collab failure was a timing budget exceeded while browser tests shared the
+    machine. Quiet runs took 31.2–31.4 s, against 31 s in Phase 4.
+  - Backend and collab code are unchanged in Phase 6.
 - Not built (later milestones): offline start, service worker, multi-tab sync, chunked catch-up,
   the panel for set-aside changes (M4).
 - Tests: 34 new web tests (web 388/388) and 7 new browser tests. Breaking each of 9 safety rules
   in turn makes tests fail.
 - Full suites at the end of M2 (details: plan §10 M2):
   - backend 480/480;
-  - collab unit 408/408 (coverage gate passed); load smoke passed;
+  - collab unit 408/408 (coverage gate passed: 100 % of statements, branches, functions and
+    lines); load smoke passed (all 19 scenarios ran; the 12 that check convergence converged);
   - collab integration 140/141: one performance budget was exceeded while browser tests shared
     the machine; it passed when rerun alone;
   - e2e 86/86 in Edge, none skipped;

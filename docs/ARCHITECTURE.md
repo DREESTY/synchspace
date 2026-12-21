@@ -595,7 +595,7 @@ Decisions:
   - `meta`: the owner record (checked on every open) and the store's state (last opened, deletion in progress);
   - `docs`: per page, the workspace, the last `persisted` acknowledgement and whether some change made on this device is not in it (`unsynced`);
   - `updates`: Yjs updates, keyed per page;
-- created only for the signed-in user while the session cookie exists (checked inside the creating step);
+- opened only for the signed-in user, whom the auth layer sets synchronously when the session changes (any other user is refused), and created only while the session cookie exists (checked inside the creating step);
 - writes resolve only after a strict transaction commits;
 - sign-out deletes the store (unsynced changes only after the user confirms);
 - a session that ends otherwise closes the store and keeps it for its owner;
@@ -611,6 +611,7 @@ No server change: content still reaches the server only through the collaboratio
   - Stored changes not covered by the stored acknowledgement are pending again.
   - The sync exchange then sends the server only what it lacks.
   - A copy that takes over 5 s to read is skipped for this load and kept.
+  - A copy with an unreadable row is not applied: it is set aside whole, and the page loads from the server.
   - Restored content shows read-only until the server's copy arrives.
 - **Acknowledgements.** `persisted` acknowledgements are recorded with the page.
 - **Terminal closes and refusals:**

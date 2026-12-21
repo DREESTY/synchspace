@@ -212,6 +212,40 @@ describe('restoring', () => {
     expect(late.getText('t').toString()).toBe('');
   });
 
+  it('unreadable stored rows: nothing applied, the copy set aside whole, the page loads from the server', async () => {
+    const first = new Y.Doc();
+    const a = attach(first);
+    type(first, 'readable ');
+    await settled(a.p);
+    type(first, 'and more');
+    await settled(a.p);
+    a.p.destroy();
+    // Damage one stored row, as a broken disk or a bad write might.
+    const db = (store as unknown as { db: IDBDatabase }).db;
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('updates', 'readwrite');
+      const cur = tx.objectStore('updates').openCursor();
+      cur.onsuccess = () => {
+        const c = cur.result!;
+        void c.update({ ...(c.value as object), update: 'not bytes' });
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+
+    const doc = new Y.Doc();
+    const { p, onError } = attach(doc);
+    const r = await p.restore();
+    expect(r).toMatchObject({ restored: false, unacknowledged: [], corruptRows: 1 });
+    expect(doc.getText('t').toString()).toBe(''); // nothing half-applied
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ kind: 'corrupt' }), 'restore');
+    expect(await store.loadDoc('d1')).toBeNull();
+    const aside = (await store.listDocs()).find((d) => d.docId.startsWith('d1#set-aside:'))!;
+    expect(aside).toMatchObject({ state: 'quarantined', unsynced: true });
+    expect((await store.loadDoc(aside.docId))!).toMatchObject({ corruptRows: 1 });
+    expect((await store.loadDoc(aside.docId))!.updates).toHaveLength(1); // kept, not deleted
+  });
+
   it('a read failure is reported and the page loads from the server instead', async () => {
     const { p, onError } = attach(new Y.Doc());
     vi.spyOn(store, 'loadDoc').mockRejectedValueOnce(new LocalStoreError('unknown', 'Internal'));

@@ -295,3 +295,83 @@ describe('leaving the page', () => {
     expect(unload()).toBe(true);
   });
 });
+
+describe('property: "Saved" only when the server holds every change (plan §4 M2 acceptance)', () => {
+  /** Deterministic PRNG (mulberry32), so a failing sequence can be replayed from its seed. */
+  const rng = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  it('random edits, deliveries, stale acknowledgements, disconnects and reloads', async () => {
+    const seen = { saved: 0, reload: 0, staleAck: 0, restoredPending: 0 };
+    for (let seed = 1; seed <= 25; seed++) {
+      const random = rng(seed);
+      const server = new Y.Doc({ gc: false });
+      const acks: string[] = []; // every acknowledgement the server could still send (stale ones too)
+      let s = open();
+      synced(s);
+      const trace: string[] = [];
+      for (let step = 0; step < 30; step++) {
+        const r = random();
+        const text = s.doc.getText('t');
+        if (r < 0.35) {
+          text.insert(
+            Math.floor(random() * (text.length + 1)),
+            String.fromCharCode(97 + (step % 26)),
+          );
+          trace.push('type');
+        } else if (r < 0.45 && text.length > 0) {
+          text.delete(Math.floor(random() * text.length), 1);
+          trace.push('delete');
+        } else if (r < 0.6) {
+          // The server receives what the page has (as the sync exchange would) and persists it.
+          Y.applyUpdate(server, Y.encodeStateAsUpdate(s.doc, Y.encodeStateVector(server)));
+          acks.push(ackOf(server));
+          trace.push('deliver');
+        } else if (r < 0.75 && acks.length > 0) {
+          // An acknowledgement arrives: the latest, or an older one delivered late.
+          const ack = acks[Math.floor(random() * acks.length)]!;
+          if (ack !== acks.at(-1)) seen.staleAck++;
+          inner(s).onStateless(JSON.stringify({ type: 'persisted', snapshot: ack }));
+          trace.push('ack');
+        } else if (r < 0.85) {
+          if (inner(s).connected) disconnected(s);
+          else synced(s);
+          trace.push('toggle');
+        } else if (r < 0.92) {
+          // Reload: what was stored comes back; the server's copy is what it persisted.
+          await vi.waitFor(() => expect(s.getSnapshot().local).not.toBe('saving'));
+          s.destroy();
+          s = open();
+          await vi.waitFor(() => expect(s.provider.isAttached).toBe(true));
+          if (s.getSnapshot().pending > 0) seen.restoredPending++;
+          seen.reload++;
+          Y.applyUpdate(s.doc, Y.encodeStateAsUpdate(server), s.provider); // the server's sync
+          synced(s);
+          trace.push('reload');
+        }
+        const snap = s.getSnapshot();
+        if (snap.status === 'saved') {
+          seen.saved++;
+          const ok = server.getText('t').toString() === s.doc.getText('t').toString();
+          expect(ok, `seed ${seed}: ${trace.join(' ')}`).toBe(true);
+          expect(snap.pending).toBe(0);
+        }
+        expect(snap.local === 'stored' && snap.pending === 0, `seed ${seed}`).toBe(false);
+      }
+      s.destroy();
+      sessions = [];
+      store.close();
+      factory = new IDBFactory();
+      store = (await LocalUserStore.open({ factory, userId: 'u1', create: () => true }))!;
+    }
+    // The property was exercised, not vacuously true.
+    expect(seen.saved).toBeGreaterThan(20);
+    expect(seen.reload).toBeGreaterThan(5);
+    expect(seen.staleAck).toBeGreaterThan(5);
+    expect(seen.restoredPending).toBeGreaterThan(0);
+  }, 120_000);
+});
