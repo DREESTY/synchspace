@@ -376,3 +376,85 @@ with the first milestone that writes content (M1).
 
 Nothing here needs a migration or backend change; if one becomes necessary, work stops and is
 reported first (Phase 4 and 5 practice).
+
+## 10. Implementation record (branch `phase-6-m0-m2`)
+
+The owner approved this plan and decisions 6.1–6.12 as provisional constraints on 2026-12-21
+for M0–M2 only. They do not authorize weakening any existing security or data-integrity
+guarantee. M3 and later are not started.
+
+### M0 — IndexedDB spike: findings (passed)
+
+**What was built:** `apps/web/src/lib/local/idb.ts`, the transaction layer M1 builds on.
+
+- `runTransaction` resolves only on the transaction's `complete` event. A request's `success`
+  is never treated as stored.
+- Every request error, `error` event or `abort` becomes a rejected `LocalStoreError` with a kind:
+  `quota`, `unavailable`, `closed`, `aborted`, `version`, `corrupt` or `unknown`.
+- `openDatabase` closes the connection on `versionchange` and reports an unexpected close.
+  Nothing reopens a database by itself.
+- `deleteDatabase` resolves only once the database is gone.
+
+It is tested two ways:
+
+- `idb.test.ts`: 19 tests on `fake-indexeddb` 6.2.9, the approved, pinned dev-only dependency.
+- `e2e/spike/idb-spike.spec.ts`: a real browser (Edge 160.0.4443.27, Chromium-based), with the same
+  source compiled into the page. Run with
+  `PW_CHANNEL=msedge npx playwright test -c playwright.spike.config.ts`. It needs no server and
+  is not part of the CI e2e job.
+
+**Results.** The final full run passed 12/12. Two earlier full runs of the first 11 tests also passed, after the fixes described below.
+
+| Question | Finding |
+|---|---|
+| Completion semantics | A request succeeding does not mean stored: a later failing request in the same transaction undoes it (unit test). Only `complete` counts |
+| Atomicity (update + its metadata) | One transaction writes both. After a crash, after a quota failure, and after an abort, the two stores always matched: both parts or neither (unit and browser) |
+| Browser crash (CDP `Browser.crash`, 400 writes in flight) | Every write confirmed before the crash survived, with `relaxed` and `strict` durability. Some unconfirmed writes also survived; that is harmless, because the app counts them as not stored and Yjs ignores duplicates. Tab (renderer) crash: all confirmed writes kept |
+| Crash during compaction (19 MB merged in one transaction; crashes at 0, 40, 150 ms and right after confirmation) | Either all the old rows or only the merged row survived, never both and never neither. A compaction confirmed before the crash is what survived. In these runs the timed crashes all landed before the compaction committed: the old rows survived |
+| Quota (CDP quota override, 3 MB) | Reported as `quota` (`QuotaExceededError`) on the failing transaction. Everything confirmed earlier was intact, and nothing of the failed write remained. Freeing space made writes work again. Chromium compresses stored values, so tests and estimates must use incompressible data |
+| Two tabs appending while both compact | No write lost (600 of 600), no duplicates. Overlapping readwrite transactions run one at a time, so a compaction that reads, merges and deletes **exactly the keys it read, in one transaction** is safe without a lock. y-indexeddb's two-transaction compaction is the unsafe pattern this avoids |
+| Deletion and sign-out | Deleting the database makes other tabs' connections close first (`blocked` never fired with our connections). A raw connection that ignores `versionchange` blocks deletion until it closes; this is reported. A late write from a closed connection fails `closed` and **recreates nothing** |
+| Browser clears site data while the page is open (CDP `Storage.clearDataForOrigin`) | Our connection got an unexpected close. Later writes fail `closed`; the database is gone and is not recreated |
+| Partial or failed upgrade | An upgrade that throws leaves the old version and its data untouched. Older code meeting a newer database gets `version` |
+| Durability cost (Edge, 300-byte writes, sequential, median of 3 after warm-up) | `relaxed` 0.8–2.5 ms per transaction, `strict` 1.4–4.2 ms (four runs; a first run without warm-up, 18 and 3.6 ms, is discarded) |
+| Load cost (1 000 rows) | 1 MB in 38–85 ms, 5 MB in 87–238 ms, 20 MB in 389–734 ms (five runs) |
+| Yjs 13.6.33 | Stored updates restore an identical document. Re-applying stored, merged or server state emits nothing. `Y.mergeUpdates` is valid compaction. `Y.snapshotContainsUpdate` against the last server acknowledgement tells confirmed from pending, including on merged state |
+| Hocuspocus provider 4.10.0 and server | A restored document syncs through the state-vector exchange (sync step 1/2) the provider runs on connect. Pending offline edits reach the server as the client's **sync step 2**, which the collab server handles exactly like an update (`wire.ts` `isDocumentWrite`: lease re-check, 1 MiB limit, `validateUpdate`; dropped for read-only connections). Local data cannot bypass server checks |
+
+**Spike fixes and additions:**
+
+- The first quota test used zero-filled data, which Chromium compressed, so quota was never
+  reached; it now writes random bytes.
+- The first renderer-crash test waited on a CDP call that never returns; it now waits for the
+  page's `crash` event.
+- The confirmed-compaction crash case was added afterwards.
+
+**Not reproduced, recorded:** once, in a full run right after two browser crashes, a page
+operation failed with IndexedDB `UnknownError` ("Internal error"). It did not recur in 3 more
+full runs and 4 runs of the compaction tests alone. Consequences for M1:
+
+- `UnknownError` maps to `unavailable`, which is retryable and reported.
+- No error, on open or otherwise, ever triggers automatic deletion of local data.
+
+**Decisions taken from M0 (within 6.1):**
+
+1. Own store confirmed (6.1). Every critical requirement is met by `idb.ts` and the
+   transaction pattern:
+   - nothing is reported stored before `complete`;
+   - compaction deletes only rows it read and merged in the same transaction;
+   - failures are surfaced;
+   - cleanup cannot race writes (transaction serialization);
+   - closed connections never recreate data.
+2. Writes that make an edit count as "stored on this device" use `durability: 'strict'`. It
+   costs a few milliseconds and is the browser's strongest promise. Neither mode protects
+   against disk failure or browser eviction, and no such claim is made.
+3. Compaction is one transaction that rewrites exactly the keys it read. A Web Lock is not
+   needed for correctness; M5 may add one only to avoid redundant work.
+4. Stored bytes are copied into a fresh `Uint8Array` on read. Under jsdom, `fake-indexeddb`
+   returns typed arrays from another realm. Yjs reads them, but equality checks and
+   `instanceof` do not.
+
+**Limits, stated plainly:** IndexedDB data is lost if the disk fails, if the user clears site
+data, or if the browser evicts it. In Safari, script-written storage can be evicted after 7
+days without use. The app can only detect and report the loss, and it does not claim otherwise.
+The spike ran on Chromium-based Edge only: Firefox and Safari were not tested here (§8).
