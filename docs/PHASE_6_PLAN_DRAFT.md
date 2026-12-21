@@ -1,0 +1,378 @@
+# Phase 6 — Offline-first editing and local persistence: plan
+
+> **DRAFT for owner review. Not approved. No Phase 6 milestone starts until the owner approves
+> this plan and its decision register (§9).** Approved documents stay authoritative until a
+> decision here changes them: ARCHITECTURE.md §5 (offline target), §8 decision 6, §10, §11
+> (Phase 6 row); PHASE_4_PLAN.md Decision F ("offline-first hooks").
+>
+> Prepared 2026-12-21 from `main` at `44058b3`. Investigation only: no application code,
+> dependency, migration, CI or test was changed. Phase 5 is merged, and its gate stays open:
+> Scenarios B, F and G are blocked. This plan neither changes nor reopens Phase 5.
+
+Labels: **[Approved]** in an approved document · **[Proposed]** recommended here, awaiting the
+owner · **[Blocked]** needs information the repository does not have.
+
+---
+
+## 1. Current state, verified in the code
+
+| Area | What the code does today | Where |
+|---|---|---|
+| Document state in the browser | One `Y.Doc` per open page, in memory only, created by `CollabSession`; destroyed when the page goes away (after pending changes are confirmed, `release()`) | `apps/web/src/lib/collab/session.ts` |
+| "Saved" | `AckTracker` keeps this tab's own Yjs updates until a server `persisted` snapshot contains them (`Y.snapshotContainsUpdate`); `deriveStatus` shows `saved` only then. Updates applied by the provider are not counted | `ack-tracker.ts`, `save-status.ts` |
+| Unsaved-change protection | `beforeunload` prompt and a sign-out confirmation (`hasUnsavedChanges`) while changes are pending; nothing survives a refresh, crash or tab close | `session.ts`, `components/app/user-menu.tsx` |
+| Statuses | connecting · saving · saved · offline · reconnecting · error ("Not saved") · cannot-save · lost-access · signed-out | `save-status.ts` |
+| Reconnect | jittered backoff 1–30 s, at once (with jitter) on `online`; handshake deadline 15 s per step; same-socket retry of `unavailable` | `session.ts` (Phase 4 M6, Phase 5 M6) |
+| Auth | access token in module memory only; HttpOnly `ss_rt` refresh cookie (path `/api/v1/auth`) and readable `ss_csrf`, **both session cookies unless "remember me"** (`AuthCookies.java`); refreshes serialised across tabs with Web Locks; sign-in and sign-out broadcast to other tabs (`BroadcastChannel 'syncspace-auth'`) | `lib/auth/*`, backend `AuthCookies` |
+| Page load while offline | `AuthProvider` must reach `/auth/refresh`; on a network error the status is `error` and `RequireAuth` shows "We couldn't reach SyncSpace". **No route renders offline**; Next serves every route (no service worker) | `auth-context.tsx`, `require-auth.tsx` |
+| REST cache | TanStack Query, memory only, cleared when the user changes or signs out (`QueryProvider`) | `lib/query.tsx` |
+| Browser storage | theme, pending e-mail, invite token. **No IndexedDB, no document content, no service worker, no manifest** | `lib/theme.ts`, `lib/pending-email.ts`, `lib/workspaces/invite-token.ts` |
+| Routes | `/w/[slug]/d/[docId]` is a dynamic server route whose HTML holds no page data (title and content load client-side with access checks) | `app/w/[slug]/d/[docId]/page.tsx` |
+| Server checks on every write | authenticated session (backend `authorize`), write lease re-check, 1 MiB message limit (`COLLAB_MAX_UPDATE_BYTES`, `too-large` is terminal for the page), stored-size limit, content validation (`validateUpdate`), read-only connections' writes dropped | `apps/collab/src/extensions/access-control.ts`, `persistence/extension.ts` |
+| Duplicates | Re-sent updates the server already has change nothing: no store, no broadcast; a new connection is sent the committed snapshot at once (`connected` → `durable`), so a lost acknowledgement is recovered | `persistence/extension.ts`; tested in M9 `consistency` |
+| Access answers | `GET /workspaces/{id}/documents/{docId}`: one identical 404 for missing, other-workspace, unreadable and (for non-restorers) trashed pages; workspace loss → 404 `WORKSPACE_NOT_FOUND` | API_DOCUMENTATION "Documents" |
+| Attachments | presigned GET URLs valid 60 s, `Cache-Control: no-store` | API_DOCUMENTATION "Attachments" |
+| Installed versions | `yjs` 13.6.33 (lib0 0.2.120), `@hocuspocus/provider` 4.10.0 (**no cross-tab BroadcastChannel**), TipTap 3.35.2, Next 15.5.29 (`next build`, webpack) | `apps/web/package.json`, provider `dist` |
+
+Documentation drift found: ARCHITECTURE §5 lists the target statuses and the y-indexeddb +
+Dexie + Serwist choice as decisions; nothing of it exists yet (as §5 itself says). No other
+drift affecting Phase 6.
+
+## 2. Scope
+
+### 2.1 Essential (the Phase 6 gate depends on these)
+1. Durable local persistence of every Yjs update made or received in an open page.
+2. Recovery after refresh, tab close, crash and browser restart: unsynced edits come back and
+   are sent when the server can take them.
+3. Offline editing of pages opened before on this device, and reconnection that merges by CRDT
+   (unchanged protocol).
+4. Truthful statuses: "Saved" only after the server's `persisted` acknowledgement, as today;
+   "Stored on this device" as a distinct state; recovery and failure states.
+5. Per-user isolation of local data; sign-out, account switching and session expiry rules.
+6. Revoked, deleted and inaccessible pages: local copies removed; offline edits the server
+   refuses are never silently re-sent later.
+7. Multiple tabs on one page: no lost or corrupted local state.
+8. Storage errors, quota exhaustion and eviction handled without false states.
+9. Opening the app and a previously opened page while offline (refresh and restart), which
+   needs a service worker and an offline mode of the auth gate.
+
+### 2.2 Optional enhancements (not needed for the gate) [Proposed: defer]
+- Offline page creation through a REST outbox (ARCHITECTURE §5 "stretch").
+- Offline rename, move or other REST mutations (all stay disabled offline).
+- Attachments and images available offline.
+- Splitting very large offline diffs into several messages (see M6).
+- Encryption of local data at rest (see §6.9).
+- A storage settings page ("pages kept on this device", per-page removal).
+- Cross-device "unsynced elsewhere" indicator.
+
+## 3. Proposed architecture
+
+```
+Editor (TipTap) ─ Y.Doc ─┬─ CollabSession ─ HocuspocusProvider ─ collab server (unchanged)
+                          │        │ persisted ack → LocalMeta.lastAck
+                          ├─ LocalDocStore (IndexedDB, per user): append every update, confirmed
+                          └─ TabRelay (BroadcastChannel per page): live updates between tabs
+LocalIdentity: which user's store may open (online: the authenticated user; offline: the last
+  signed-in user, only while this browser still has a session cookie)
+LocalRevalidator: on start and on reconnect, asks the backend about every cached page
+Service worker: app shell and visited routes only; never API, auth, socket or content
+```
+
+1. **One IndexedDB database per user**, `syncspace-local-v1:<userId>`, opened only for that user
+   (§3.4). Stores:
+   - `updates`: key `[docId, seq]`, value a Yjs update (append-only, one confirmed transaction
+     per write);
+   - `docs`: per page `{docId, workspaceId, lastAck (snapshot of the last persisted
+     acknowledgement), lastVerifiedAt, state: active | quarantined, bytes, openedAt}`;
+   - `meta`: user summary for the offline shell, workspace and page-tree cache, schema version.
+2. **Local-first load.** `CollabSession` opens the page's local state before the provider
+   connects; the editor renders it at once; the provider then runs the normal Yjs sync, so the
+   server receives exactly what it lacks through the **unchanged** authorized, validated path.
+3. **"Saved" stays server-defined.** Pending = local state not contained in the last
+   acknowledgement snapshot (`docs.lastAck`). After a reload this is computed from the stored
+   state against the stored snapshot, so restored changes show as "Sync pending" until the
+   server's `persisted` message covers them. Updates restored from the store are not counted as
+   new edits; the server's own content arriving by the provider is never pending.
+4. **Identity.** Online, the store opened is always the authenticated user's (`user.id` from the
+   refresh response). Offline, the app may open the last signed-in user's store only if the
+   `ss_csrf` cookie is present (same lifetime as the refresh cookie: gone when a non-remembered
+   session's browser closes, or on sign-out). It shows "Offline: not verified" and allows no
+   REST call; syncing always waits for a real token.
+5. **Revalidation.** Every cached page is checked with `GET …/documents/{docId}` on start (when
+   online) and after reconnect; 404 (page or workspace) means the local copy is deleted (or
+   quarantined if it holds unsynced edits, §3.6). The collab server's terminal closes
+   (`access-revoked`, `not-found`, `document-deleted`) do the same at once.
+6. **Quarantine instead of resurrection.** Unsynced local edits that the server refuses
+   (`lost-access`, `cannot-save` because read-only, `too-large`, `invalid-content`) are moved out
+   of the syncing state: the page's local copy is reset to what the server gave, and the refused
+   text is kept only for the user to copy, then deleted on dismissal or after a retention period.
+   They are never re-sent later, even if access returns.
+7. **Multi-tab.** All tabs append to the same store (appends never conflict); compaction runs
+   under a per-page Web Lock in one transaction; a BroadcastChannel per page relays live Yjs
+   updates so offline tabs don't diverge. Yjs updates are idempotent and commutative, so
+   duplicates from the relay, the store and the server are harmless.
+8. **Service worker** (last essential milestone): precaches the hashed static assets, caches
+   visited app routes (network first, HTML holds no page data), and is never used for `/api/*`,
+   the collab socket or auth.
+
+**Server-side invariant this design relies on (to be written into ARCHITECTURE §4a):** a
+document's Yjs state is only ever advanced, never replaced wholesale. If an operator rebuilt a
+page's state from scratch, devices holding old local copies would merge the old content back
+in. Nothing in the code does this today (compaction merges; Phase 7 restore is designed as a
+forward transaction).
+
+## 4. Milestones
+
+Each milestone is one reviewable commit on a Phase 6 branch, all suites green, as in Phases 4
+and 5. No milestone may leave content readable across users: isolation and sign-out clearing ship
+with the first milestone that writes content (M1).
+
+### M0 — Spike and decisions (no product code)
+- **Objective:** settle §9's decisions with evidence.
+- **Scope, on a throwaway branch (not merged):**
+  - an own IndexedDB store vs y-indexeddb (decision 6.1): write confirmation, `QuotaExceededError`
+    surfacing, two-tab compaction race, load time for 1, 5 and 20 MB documents;
+  - the service-worker approach with `next build` (hand-written vs Serwist), the App Router's
+    navigation and RSC requests offline;
+  - Playwright: `launchPersistentContext` restarts, service workers allowed, `setOffline`;
+  - IndexedDB testing in Vitest (`fake-indexeddb`, decision 6.7).
+- **Files:** none on `main`; findings appended to this plan.
+- **Acceptance:** findings recorded; owner decisions 6.1–6.10 taken.
+- **Risks:** a spike that proves y-indexeddb safe enough changes M1's module, not the plan.
+
+### M1 — Local store foundation and per-user isolation
+- **Objective:** a local store with confirmed writes, typed errors and strict per-user scoping;
+  sign-out clearing. Not yet used by the editor.
+- **Files (new):** `apps/web/src/lib/local/db.ts` (open, schema v1, upgrade, close on version
+  change, error mapping), `local/doc-store.ts` (append, load, compact, delete, quarantine),
+  `local/meta.ts`, `local/identity.ts` (which store may open), `local/quota.ts`
+  (`storage.estimate`, `persist()`), tests `local/*.test.ts`.
+  **Changed:** `components/app/user-menu.tsx` and `lib/auth/session.ts` (sign-out deletes the
+  user's store after the unsynced-changes confirmation), `lib/auth/auth-context.tsx` (other
+  tabs' sign-out closes the store).
+- **Sequence:** db and schema → doc store → identity → sign-out deletion → tests.
+- **Tests:** append and load round trip; a write resolves only after its transaction commits;
+  quota error surfaces as a typed error; opening user B's store while A is signed in is refused;
+  sign-out deletes A's database and waits for completion (`deleteDatabase` success); a blocked
+  deletion (another tab holding it) closes the other tab's store first; schema upgrade from an
+  older version; a corrupt record is skipped and reported, not thrown.
+- **Failure scenarios:** IndexedDB unavailable (private mode, disabled, broken): every API
+  reports `unavailable` and the app keeps today's in-tab behaviour with a warning.
+- **Acceptance:** store passes its tests; with it disabled, all existing suites are unchanged.
+- **Depends on:** M0 decisions 6.1, 6.7.
+- **Risks:** IndexedDB behaviour differs between browsers (§8).
+
+### M2 — Durable editing and recovery
+- **Objective:** every update in an open page is stored locally; refresh, tab close and crash
+  recover unsynced edits; truthful statuses.
+- **Files:** `lib/collab/session.ts` (open local state before `provider.attach()`, append every
+  update, close and delete on terminal closes), `lib/collab/ack-tracker.ts` (seed from the
+  stored state and `docs.lastAck`; ignore updates replayed from the store; persist each
+  acknowledgement snapshot), `lib/collab/save-status.ts` (new states), `components/editor/
+  save-indicator.tsx`, `components/editor/document-editor.tsx` (render local state first; a
+  "Restored N unsynced changes" notice), `components/documents/document-view.tsx`.
+- **Statuses added:** `stored-locally` ("Offline · stored on this device, not synced"),
+  `sync-pending` (restored changes waiting for the server), `syncing`, `local-unavailable`
+  ("Not stored on this device: keep this tab open"). `saved` unchanged: server acknowledgement
+  only. The `beforeunload` prompt is kept only while some change is not yet confirmed locally.
+- **Sequence:** store wiring → acknowledgement persistence → pending after reload → statuses →
+  terminal-close deletion → UI copy.
+- **Tests:** unit (status table, acknowledgement seeding, store replay not counted, a failed local
+  write never shows `stored-locally`); e2e: edit, reload while online → content and "Sync pending"
+  until acknowledged, then "Saved"; edit, close the tab, reopen → recovered and synced; offline
+  edit, reload while the collab server is down but the app server is up → recovered.
+- **Security regressions:** local updates reach the server only through the provider's normal
+  sync (no side channel); a refused update is not re-sent (quarantine stub, completed in M4).
+- **Failure scenarios:** write fails mid-session (quota) → `local-unavailable`, in-tab protection
+  as today; store corrupt for one page → that page loads from the server, local copy quarantined;
+  acknowledgement snapshot unreadable → treated as "nothing acknowledged" (pending, never saved).
+- **Acceptance:** no change to the collab protocol or server; "Saved" never shown without a
+  server acknowledgement covering every local change (property test over random sequences).
+- **Depends on:** M1.
+
+### M3 — Offline start, identity, account switching and session expiry
+- **Objective:** open the app and previously opened pages without a network (with the service
+  worker of M7 for a cold start; until then, after an outage begins in an open app), with strict
+  identity rules.
+- **Files:** `components/app/require-auth.tsx` (offline mode: last user's store only while
+  `ss_csrf` exists; banner "Offline: not verified"), `lib/auth/auth-context.tsx` (offline status
+  distinct from `error`), `lib/local/identity.ts`, `components/workspace/workspace-gate.tsx` and
+  `lib/documents/hooks.ts` (read the cached workspace, tree and page metadata offline; nothing
+  written through REST offline), components that offer server-only actions (disabled offline
+  with an explanation: share, members, invitations, uploads, trash, templates, settings).
+- **Rules:**
+  - online, the store opened is the authenticated user's; a different user signing in never
+    opens, lists or counts another user's store;
+  - session expiry (not sign-out) keeps the user's store closed until that same user signs in;
+    unsynced edits then sync; a different user sees nothing of it;
+  - stores of other users left on the device are deleted after N days unopened (decision 6.5);
+  - offline mode never calls the API and never shows other users' cached data.
+- **Tests:** unit (identity table, cookie absent → no offline mode); e2e: A signs out, B signs in
+  → B's UI and `indexedDB.databases()` show nothing of A; A's session expires offline with unsynced
+  edits, B signs in → nothing of A visible, A signs in → edits synced; offline start of a cached
+  page after M7.
+- **Failure scenarios:** cookie present but the session revoked server-side → offline mode until
+  online, then signed out, store kept closed (expiry rules); clock changes don't matter (no
+  time-based tokens offline).
+- **Acceptance:** account-switch and expiry e2e green; no REST request issued in offline mode
+  (asserted through Playwright request logging).
+- **Depends on:** M1, M2.
+- **Risks:** offline identity is a UX boundary, not a security boundary against someone with the
+  device and the OS account (§6.1).
+
+### M4 — Revocation, deletion, workspace isolation and refused edits
+- **Objective:** local copies never outlive access; refused edits are never silently re-sent.
+- **Files:** `lib/local/revalidate.ts` (new: on start and reconnect, `GET` each cached page; 404
+  or `WORKSPACE_NOT_FOUND` → delete or quarantine), `lib/local/quarantine.ts` (new), `lib/collab/
+  session.ts` (terminal closes and `cannot-save` → quarantine), `components/editor/` (refused
+  edits panel: show the text, copy, dismiss), `lib/query.tsx` (cached tree entries removed on
+  404).
+- **Tests:**
+  - revoked while online: local copy deleted at the `access-revoked` close;
+  - revoked while offline, offline edits made: on reconnect the server refuses (unchanged), the
+    page shows the refused-edits panel, the local copy is reset, nothing is re-sent after access
+    is given back (e2e with the grant restored afterwards);
+  - page trashed or deleted for good while offline: local copy deleted;
+  - removed from the workspace: every page of that workspace deleted locally;
+  - private page of another user: never cached (the server never sends it); a workspace admin
+    with delete rights only caches nothing;
+  - downgraded to view while offline with edits: `cannot-save`, quarantined, not re-sent when edit
+    access returns.
+- **Failure scenarios:** revalidation fails (network, 5xx) → nothing deleted, retried; a 404 for
+  a page with unsynced edits → quarantine, never silent deletion.
+- **Acceptance:** all above green, plus collab integration: a stale client replaying old updates
+  after revocation is refused and nothing is stored.
+- **Depends on:** M2, M3.
+- **Risks:** an offline device keeps showing a revoked page until it reconnects (inherent; §6.3,
+  decision 6.4).
+
+### M5 — Multiple tabs
+- **Objective:** several tabs on one page, online or offline, never lose or corrupt state and
+  converge.
+- **Files:** `lib/local/tab-relay.ts` (new: BroadcastChannel per user and page, relays Yjs updates
+  with a tab-origin tag), `lib/local/doc-store.ts` (compaction under `navigator.locks` per page, in
+  one transaction: write merged state, delete exactly the keys read), `lib/collab/session.ts`.
+- **Tests:** two tabs offline editing the same paragraph → converge live and after reconnect;
+  one tab compacting while the other appends 1 000 updates → nothing lost (load in a third tab
+  equals the union); a tab closing mid-write; sign-out in one tab closes the store in all.
+- **Acceptance:** randomized two- and three-tab test (seeded) converges and loses nothing.
+- **Depends on:** M2.
+
+### M6 — Reconnection, long offline periods and large diffs
+- **Objective:** reconnecting after long offline sessions is correct and bounded.
+- **Files:** `lib/collab/session.ts`; collab tests only (`apps/collab/test/integration/
+  offline-sync.test.ts`, new); no server change expected.
+- **Work:** measure the sync message size after long offline edits; a diff over 1 MiB is refused
+  as `too-large` today (terminal): show it as "too large to sync" with the quarantine flow, or
+  split it client-side (decision 6.6); expired token on reconnect (refresh, else "sign in to
+  sync" with the store kept); reconnect against several collab instances (Phase 5 fixture).
+- **Tests:** integration: an offline replay is validated and stored once; duplicates of a replay
+  store nothing; multi-instance e2e variant of offline edit → reconnect.
+- **Acceptance:** documented size limits; no silent loss at the limit.
+- **Depends on:** M2, M4.
+
+### M7 — Service worker (offline start and reload)
+- **Objective:** reload and cold start while offline for pages opened before.
+- **Files:** service worker source (`apps/web/src/sw.ts` or `public/sw.js`, per decision 6.2), its
+  registration in `app/layout.tsx` (production builds only), `next.config.ts` (headers:
+  `Service-Worker-Allowed` not needed at root; no-cache for the worker script), e2e fixture for
+  persistent contexts.
+- **Rules:** precache hashed `/_next/static/*`; network-first for visited navigations and their RSC
+  requests (cached per URL after a successful online visit); never cache `/api/*`, `/auth`, the
+  collab socket, attachment URLs or any response with `Cache-Control: no-store`; a new worker
+  activates on the next load, never mid-edit; sign-out clears the route cache.
+- **Tests:** e2e: offline reload of an opened page; browser restart (persistent context) offline;
+  a never-visited page offline shows an offline notice; an assertion that no `/api/*` response is
+  in any Cache Storage cache; update flow.
+- **Acceptance:** green in CI with the time budget decided (6.8).
+- **Depends on:** M2, M3.
+- **Risks:** App Router offline navigation details (M0 spike); stale code after deploy.
+
+### M8 — QA, security review and gate
+- Full regression (backend, collab, web, shared, e2e, load smoke), the §7 end-to-end plan, an
+  independent adversarial review of §6, docs: ARCHITECTURE §5 as built, README (browser support,
+  local data), PROGRESS, DATABASE (no change).
+- **Gate (ARCHITECTURE §11):** Playwright offline/refresh/reconnect green locally and in CI;
+  **Scenario C [Blocked]** unless its text is recovered or the owner amends the gate.
+
+## 5. Dependencies and migrations
+
+| Item | Finding | Recommendation |
+|---|---|---|
+| `y-indexeddb` 9.0.12 | peer `yjs ^13.0.0`: compatible with 13.6.33; last published Nov 2023. Its source (master) stores each update in a transaction whose promise is not awaited or caught, so **write failures (quota) are invisible and no write is ever confirmed**; compaction reads and finds the last key in two separate transactions and deletes by key range, so **two tabs can plausibly lose updates** (analysis to confirm in M0); `clearData()` resolves before the database is deleted; no cross-tab sync | Don't use for Phase 6's guarantees; an own store (~300 lines on IndexedDB) gives confirmed writes, error handling and safe multi-tab compaction [Proposed, decision 6.1]. Departs from ARCHITECTURE §8 decision 6 |
+| `dexie` 4.4.7 | maintained, no runtime dependencies | Not necessary: three object stores with simple keys don't need it. Reconsider if the outbox (optional) is built [Proposed] |
+| Serwist (`@serwist/next` 9.6.0) | peer `next >=14`; pulls build-time packages (`@serwist/build`, webpack plugin, glob, zod, browserslist, `@serwist/cli` peer) | A hand-written worker (no dependency) is enough for M7's rules; Serwist if the owner prefers a maintained toolkit [Proposed, decision 6.2] |
+| `fake-indexeddb` (devDependency) | needed to unit-test IndexedDB code in Vitest/jsdom | Approve as a dev-only dependency [Proposed, decision 6.7] |
+| Backend API | `GET …/documents/{docId}` already answers revalidation; create is already idempotent | **No backend change needed** for the essential scope |
+| Database | nothing server-side stores per-device state | **No migration** |
+| Collab server | protocol, limits and checks unchanged | **No change** expected; tests added only |
+
+## 6. Security and data-integrity threats
+
+| # | Threat | Mitigation | Tests |
+|---|---|---|---|
+| 6.1 | Another user of the same browser profile reads cached pages | One database per user; opened only for the authenticated user online, or offline for the last user while `ss_csrf` exists; sign-out deletes it (awaited); other users' stores never listed or opened; aged stores deleted (6.5). **Limit:** IndexedDB is per origin, not per user: anyone with the OS account and devtools can read it, as with any web app's local data | M1, M3 unit and e2e (`indexedDB.databases()` after switching) |
+| 6.2 | Sign-out or account switch exposes previous content | Deletion before the sign-out completes; React Query cache cleared (existing); service-worker route cache cleared; other tabs close the store on the broadcast | M1, M3, M7 e2e |
+| 6.3 | Revoked or deleted pages regain access through local data | Local copies deleted on terminal closes and on revalidation 404s; refused edits quarantined and never re-sent; the server authorizes every connection and write anyway. **Inherent limit:** a device offline since the revocation still shows its copy until it reconnects (decision 6.4: optional maximum offline age) | M4 e2e and integration |
+| 6.4 | Local updates bypass authorization or validation | They reach the server only through the Hocuspocus sync on an authenticated connection: write lease, size limits and `validateUpdate` apply as to any client (verified in `access-control.ts`); nothing is applied server-side from any other path | M6 integration (tampered local store: invalid content refused, nothing stored) |
+| 6.5 | Replayed updates cause duplicate effects | Yjs updates are idempotent; the server stores nothing for known updates and re-acknowledges on connect (verified); relay, store and server duplicates are harmless | M5, M6 (replay twice → one stored state, identical snapshots) |
+| 6.6 | False "Saved" offline | "Saved" requires a server acknowledgement snapshot covering the whole local state; locally stored is a separate status; a failed local write is never "stored" | M2 property test |
+| 6.7 | Attribution confusion (one user's offline edits synced under another account) | Stores keyed by user id; a session refuses a store whose owner isn't the authenticated user | M1 unit, M3 e2e |
+| 6.8 | Storage corruption, quota exhaustion, partial writes, eviction | One transaction per write (atomic); compaction in one transaction under a Web Lock; per-record decode errors quarantine one page; quota error → `local-unavailable` with in-tab protection; `persist()` requested; detection of a store evicted by the browser ("local copies were cleared") | M1, M2, M5 |
+| 6.9 | Local data at rest (stolen disk, shared machine) | **Encryption assessed, not proposed:** the key must be usable offline by the same origin, so it would sit on the same device (a non-extractable WebCrypto key in IndexedDB): no protection against XSS or anyone running the browser profile; partial protection against raw-disk forensics, which OS disk encryption already gives. A server-held key would defeat offline start. Recommend documented reliance on OS disk encryption plus sign-out deletion (decision 6.9) | — |
+| 6.10 | Tabs overwrite each other | Append-only writes; CRDT merge; compaction deletes only the keys it read | M5 |
+| 6.11 | Service worker serves private data or stale auth | Never caches `/api/*`, auth, socket, attachments, `no-store`; HTML holds no page data | M7 |
+| 6.12 | XSS reads local content | Same exposure as the open editor today; a CSP is proposed separately (decision 6.10) | — |
+| 6.13 | Admin reads private content | Unchanged: content reaches a device only through the user's own authorized sync; nothing is shared across users | M4 |
+
+## 7. End-to-end test plan (Playwright, Edge and Chromium; production builds)
+
+1. **Offline editing:** open a page online, go offline (`setOffline`), edit; status "stored on
+   this device"; online → "Saved" only after the acknowledgement; content in the database.
+2. **Reconnect:** offline edits by two people on two instances → both converge, stored once.
+3. **Refresh:** edit offline, reload (M7: offline; before M7: collab down, app up) → edits
+   restored, "Sync pending", then synced.
+4. **Tab closure:** edit, close the tab before acknowledgement, reopen → synced.
+5. **Browser restart:** persistent context, edit offline, close the browser, relaunch offline →
+   page opens with edits; online → synced.
+6. **Multiple tabs:** two tabs offline on one page converge live; one tab signs out → the other
+   closes its store.
+7. **Logout:** sign out with unsynced edits → confirmation; after sign-out no database, no route
+   cache entry, no query cache for the user.
+8. **Account switching:** A then B in one browser profile → B sees and stores nothing of A; A's
+   expired session with unsynced edits survives B's use and syncs when A returns.
+9. **Revocation:** revoked online → copy deleted; revoked offline with edits → refused-edits panel,
+   nothing re-sent after access returns; page deleted offline → copy deleted.
+10. **Recovery:** quota exhaustion simulated → `local-unavailable`, no false state; corrupt record
+    → page loads from the server, quarantine shown; database deleted by the browser → notice.
+11. **Regression:** the full existing suite, multi-instance specs included, stays green.
+
+## 8. Browser support and storage limits (to confirm in M0)
+- IndexedDB, BroadcastChannel, Web Locks and service workers are available in current Chrome,
+  Edge, Firefox and Safari; Safari support for Web Locks and BroadcastChannel is recent (15.4+).
+- Quotas are per origin and browser-specific (large on Chromium; smaller groups on Firefox;
+  Safari may evict script-written storage of sites not used for 7 days unless installed or
+  persisted). Private windows may keep nothing after closing. Eviction is detected and reported;
+  nothing promises durability beyond the browser's.
+- Proposed support statement: current versions of the four browsers; others fall back to the
+  in-tab behaviour of today.
+
+## 9. Decisions for the owner
+
+| # | Decision | Recommendation |
+|---|---|---|
+| 6.1 | Local Yjs store: own IndexedDB module, or y-indexeddb (ARCHITECTURE §8 decision 6) | **Own module**, after the M0 spike confirms the y-indexeddb findings; amends decision 6 |
+| 6.2 | Service worker: hand-written, Serwist, or deferred | **Hand-written, in M7**; essential for offline reload and restart |
+| 6.3 | Dexie | **Not now**; reconsider with the outbox |
+| 6.4 | Maximum offline age for an unverified local copy (hidden until revalidated) | **30 days** |
+| 6.5 | Other users' stores on a device: deleted after N days unopened | **30 days**; never one with unsynced edits before its owner signs in, unless 90 days |
+| 6.6 | Offline diffs over 1 MiB | **Quarantine flow** ("too large to sync"); client-side splitting optional later; no server limit change |
+| 6.7 | `fake-indexeddb` as a devDependency | **Approve** |
+| 6.8 | E2E time budget (job at ~19.5 of 30 min) | **Split the e2e job** (single- and multi-instance) or raise the timeout before M7 |
+| 6.9 | Local encryption at rest | **No**; document reliance on OS disk encryption and sign-out deletion |
+| 6.10 | Content Security Policy | Separate change (Phase 10) unless wanted now |
+| 6.11 | Scenario C | **[Blocked]**: recover the brief or amend the gate |
+| 6.12 | Optional enhancements (§2.2) | **Defer** all; offline page creation first if any |
+
+Nothing here needs a migration or backend change; if one becomes necessary, work stops and is
+reported first (Phase 4 and 5 practice).
