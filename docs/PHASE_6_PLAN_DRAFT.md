@@ -539,3 +539,146 @@ synchronous close, the owner check, the acknowledgement recompute, the unsynced 
 deletion, the read-keys-only compaction or the `deleting` marker makes tests fail.
 
 Full web suite: 354/354. Typecheck, ESLint and Prettier pass.
+
+### M2 — The editor stores and recovers through the local store (done)
+
+**Files.**
+
+- New:
+  - `apps/web/src/lib/local/doc-persistence.ts`: one page's link between its Yjs document and the
+    user's store;
+  - tests: `doc-persistence.test.ts`, `lib/collab/session-local.test.ts`,
+    `e2e/tests/local-persistence.spec.ts`.
+- Changed:
+  - `lib/local/user-store.ts`: `loadDoc` also returns the changes made on this device;
+    `setAside(docId)` moves a page's rows and record to `<docId>#set-aside:<time>` (state
+    `quarantined`, unsynced), in one strict transaction;
+  - `lib/collab/session.ts`, `ack-tracker.ts`, `save-status.ts`;
+  - `components/editor/save-indicator.tsx`, `document-editor.tsx`.
+
+**How it works.**
+
+1. **Storing.** Every Yjs update is queued and written in order, merged per batch, in one strict
+   transaction with the page record. That includes the server's updates, so a reload can show
+   the page. A change made here counts as stored only once its transaction has completed.
+   - A failed write keeps the updates in memory and says so (`failed`, with the error kind). It
+     is retried after 5 s, except on a closed store, which happens after sign-out.
+   - Compaction runs after 200 rows.
+2. **Recovering.** Before the provider attaches, the stored copy is read and applied with its own
+   origin:
+   - the acknowledgement tracker does not count it as new;
+   - stored changes that the stored acknowledgement does not cover go back into the tracker as
+     pending, so "Saved" waits for the server again;
+   - only then does the provider attach. The sync exchange (client sync step 2, validated by the
+     server like any update) sends the server only what it lacks, so nothing is sent twice. A
+     large page is not re-sent whole either, which would trip the 1 MiB limit.
+
+   If reading takes over 5 s, the page connects without the copy and does not apply it in this
+   session: applying it after attaching would send it all as one change. It stays stored for the
+   next load. The restored content shows read-only until the server's copy arrives. The page
+   itself is reached only after the backend's document API has authorized it in this load: M2
+   has no offline start.
+3. **Acknowledgements.** Each `persisted` acknowledgement is recorded with the page; the latest
+   one wins. `unsynced` is recomputed (M1).
+4. **When the server ends the page:**
+   - **lost access** (`access-revoked`, `not-found`, `document-deleted`): the copy is deleted.
+     If it holds unacknowledged changes, it is set aside instead (plan §3.5: never deleted
+     silently). Either way the next load starts from the server, and nothing set aside is ever
+     sent again;
+   - **`too-large`, `invalid-content`:** set aside (decision 6.6). Queued updates are written
+     first;
+   - **signed out:** kept for its owner.
+
+   Pages set aside count as unsynced, so the sign-out warning sees them. They are kept up to 90
+   days (6.5). Reading them is M4.
+5. **Leaving the page.** The "leave page?" prompt appears only while some waiting change is not
+   stored on this device. Without IndexedDB, or after a failed write, it behaves as before.
+
+**Statuses.** Two independent dimensions:
+
+- `data-status` (server, unchanged values, so existing tests and behaviour hold);
+- `data-local`: `off` (no IndexedDB), `none` (nothing waiting), `saving`, `stored`, `failed`.
+
+| Requirement | Shown |
+|---|---|
+| Saving locally | "Offline · saving on this device…" / "Reconnecting · saving on this device…" (`data-local="saving"`) |
+| Stored on this device | "Offline · stored on this device", "Reconnecting · stored on this device", "Connecting · stored on this device" (`data-local="stored"`) |
+| Syncing with server | "Syncing…" (was "Saving…") |
+| Saved to server | "Saved": only when every change is covered by a `persisted` acknowledgement, whatever the device says |
+| Offline | "Offline …" |
+| Storage failed | "Storage failed" (danger tone); detail says why (for example "storage on this device is full") and to keep the tab open |
+| Sync failed | "Sync failed" (was "Not saved"); detail says whether the changes are stored on this device |
+
+**Security and data-integrity review (M2):**
+
+- **Server pipeline unchanged.** Restored changes reach the server only through the
+  collaboration protocol: lease re-check, 1 MiB limit, content validation, read-only drop. No
+  backend, API or migration change.
+- **No false states.**
+  - "Stored on this device" requires every local change's transaction to have completed.
+  - "Saved" still requires the server's acknowledgement.
+  - A failed or impossible write shows "Storage failed".
+- **Nothing is lost silently.**
+  - A failed write keeps the change in memory and retries.
+  - Unacknowledged changes are never deleted on lost access, only set aside.
+  - A copy that arrives too late is kept for the next load.
+- **No resurrection.** A page set aside is never restored or sent again. Lost access removes the
+  copy from where the page loads.
+- **Isolation (M1) unchanged.** The page writes only to the signed-in user's store. After sign-out
+  its writes fail as `closed` and recreate nothing.
+- **Logging.** Only the operation and error kind are logged, never content or ids.
+- **Accepted limits:**
+  - A page set aside after lost access keeps all its stored rows, the content the user could
+    already read included, not only the refused text. It is kept on the device that showed it,
+    for its owner, until M4 reduces it to the refused text with a panel to read and dismiss it.
+    Until then nothing in the UI shows it. Retention (90 days) removes it, and so does a
+    sign-out the user confirmed after the unsynced-changes warning.
+  - Downgraded to read-only with unsynced changes: the server drops them (unchanged) and the page
+    shows "Sync failed" after 15 s. The copy is not set aside in M2, because an acknowledgement
+    sent on connect could still cover it (M4).
+  - A copy that always takes over 5 s to read is never applied (it is kept). Load timings from
+    M0 put 20 MB at under 1 s.
+  - Restored content merges with the server's state as Yjs does. A server-side restore of an
+    older version does not remove it (version history is not in M0–M2).
+  - Several tabs on one page each store what they see; rows are duplicated and compaction merges
+    them. Sync between tabs is not built (out of scope).
+- **Not claimed:** protection against disk failure or browser eviction. A store cleared by the
+  browser is just absent; the page loads from the server.
+
+**Tests (M2):** 34 new web tests, all on fake-indexeddb, and 7 new browser tests.
+
+| File | Tests | Covers |
+|---|---|---|
+| `doc-persistence.test.ts` | 16 | storing (local vs server updates, updates before the store opens, no store, store failing to open, compaction), write failure kept and retried, closed store not retried, restore (own origin, unacknowledged changes, all saved, nothing stored, too late, read failure), lost access (saved copy deleted; unsynced set aside, queued changes included), refusal set aside, acknowledgements |
+| `session-local.test.ts` | 13 | the real `CollabSession`: stored is never saved, saved only after acknowledgement, storage failure shown, no IndexedDB as before, restore before attaching with changes pending, saved page restores clean, slow copy skipped and kept, lost access (deleted / set aside), too large set aside, signed out kept, leave-page prompt |
+| `save-status.test.ts` | +4 | `deriveLocal`; "Saved" never derived from the device |
+| `editor.test.tsx` | +1 (1 changed) | indicator labels and `data-local`; "Saving…" became "Syncing…" |
+| `e2e/tests/local-persistence.spec.ts` | 7 | reload with the collaboration server cut (edits restored, read-only until the server answers, then saved once); tab closed and reopened; browser restart (persistent profile, remember-me); sign-out deletes the store and the next account sees none of it; sign-out with unsynced edits asks first; storage failure shown and the server still saves; lost access deletes the copy |
+
+The storage-failure browser test injects `QuotaExceededError` into the object store's writes:
+Chromium did not refuse small writes under an overridden quota. The real quota was reached in the
+M0 spike.
+
+Mutation check: breaking any one of these 9 rules makes tests fail:
+
+- restore before attach;
+- restored updates not counted as new;
+- a late copy not applied;
+- "stored" only after the write completes;
+- the leave-page prompt;
+- unsynced changes kept on lost access;
+- set aside on refusal;
+- acknowledgements recorded;
+- queued updates written once the store opens.
+
+**Full suites at the end of M2 (2026-12-21, this machine, Edge 160):**
+
+| Suite | Result |
+|---|---|
+| Web (Vitest) | 388/388, 50 files; typecheck clean; production build ok |
+| ESLint, Prettier, e2e typecheck | clean |
+| Backend `mvnw verify` | 480/480, 0 skipped |
+| Collab unit | 408/408; typecheck clean; coverage gate passed |
+| Collab integration | 140/141 in the full run. The failure was "2,000 small updates keep the stored log bounded by compaction": 65.2 s against its 60 s budget, while browser tests ran on the same machine. Rerun alone: 3/3 for that file (37.1 s). No collab code changed in Phase 6 |
+| Collab load smoke | passed (every scenario converged, nothing missing or unacknowledged) |
+| E2E (Playwright, Edge, full suite, production builds) | 86/86 (79 existing + 7 new), none skipped, retried or flaky, 20.5 min |

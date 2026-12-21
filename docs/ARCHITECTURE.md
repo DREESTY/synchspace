@@ -587,7 +587,7 @@ Decisions:
 | Lost access / deleted | the server closed the room (`access-revoked`, `not-found`, `document-deleted`); no reconnect, content hidden |
 | Signed out | the session could not be refreshed; changes stay in the tab until sign-in |
 
-**As built in Phase 6 M1 (local store, not yet used by the editor).**
+**As built in Phase 6 M1 (local store).**
 
 `apps/web/src/lib/local`:
 
@@ -602,6 +602,35 @@ Decisions:
 - other users' stores are deleted after 30 days unopened, or 90 with unsynced changes.
 
 No server change: content still reaches the server only through the collaboration protocol's checks. A client's sync step 2 is validated like an update (`apps/collab/src/extensions/wire.ts`).
+
+**As built in Phase 6 M2 (the editor stores and recovers; no offline start yet).** `lib/local/doc-persistence.ts`, used by `CollabSession`:
+
+- **Storing.** Every update of the page is queued and appended in order, in one strict transaction with the page record. A change counts as stored only after that transaction completes. A failed write keeps the change in memory, shows "Storage failed" and retries.
+- **Recovering.**
+  - Before the provider attaches, the stored copy is applied with its own origin, so it is not counted or sent as new.
+  - Stored changes not covered by the stored acknowledgement are pending again.
+  - The sync exchange then sends the server only what it lacks.
+  - A copy that takes over 5 s to read is skipped for this load and kept.
+  - Restored content shows read-only until the server's copy arrives.
+- **Acknowledgements.** `persisted` acknowledgements are recorded with the page.
+- **Terminal closes and refusals:**
+  - lost access deletes the copy, or sets it aside if it holds unacknowledged changes;
+  - `too-large` and `invalid-content` set it aside.
+
+  A page set aside is never restored or re-sent. It counts as unsynced for the sign-out warning; reading it comes in M4.
+- **Leaving the page.** The leave-page prompt appears only while a waiting change is not stored on this device.
+
+The indicator now has two dimensions: `data-status` (the server, values above) and `data-local` (`off`, `none`, `saving`, `stored`, `failed`). The labels changed as follows:
+
+| Label | Shown when |
+|---|---|
+| Syncing… | was "Saving…" |
+| Sync failed | was "Not saved" |
+| Offline / Reconnecting / Connecting · saving on this device… | |
+| Offline / Reconnecting / Connecting · stored on this device | |
+| Storage failed | a waiting change could not be written to this device |
+
+"Saved" still means only the server's acknowledgement.
 
 Tokens are refreshed through `refreshSession()` before the provider sends one that expires within 90 s, and after an `unauthenticated` / `token-expired` refusal (counted once per socket; three in a row mean signed out). A connection whose handshake (authenticated and synced) hasn't finished within 15 s is dropped and retried: the provider would otherwise wait forever on a socket that opened but never answers.
 

@@ -4,12 +4,17 @@ import { DOCUMENT_FRAGMENT } from '@syncspace/shared/editor';
 import * as Y from 'yjs';
 import { refreshSession, subscribe as onAuthBroadcast } from '../auth/session';
 import { getAccessToken, isExpiring } from '../auth/token-store';
+import { DocPersistence, LOCAL_RESTORE_ORIGIN } from '../local/doc-persistence';
+import { localData } from '../local/local-data';
+import type { LocalUserStore } from '../local/user-store';
 import { AckTracker } from './ack-tracker';
 import { guardRootContent, ROOT_CLEANUP } from './root-guard';
 import {
   canStillSave,
   type CannotSaveReason,
+  deriveLocal,
   deriveStatus,
+  type LocalStatus,
   type SaveStatus,
   TERMINAL_CLOSE_REASONS,
   type TerminalCloseReason,
@@ -47,6 +52,12 @@ const TOKEN_LEAD_MS = 90_000;
  * (below) doesn't count either.
  */
 export const CONNECT_TIMEOUT_MS = 15_000;
+/**
+ * How long the page's local copy may take to read before connecting anyway (Phase 6 M2). Past
+ * it, the copy is not applied in this session (it stays stored, and is sent the next time): once
+ * attached, applying it would send it all as one new change.
+ */
+export const LOCAL_RESTORE_TIMEOUT_MS = 5_000;
 /** Consecutive authentication refusals before giving up as signed out. */
 const MAX_AUTH_FAILURES = 3;
 /** Wait before re-sending a token after a refusal, per failure so far (ms). */
@@ -63,6 +74,12 @@ export interface CollabSnapshot {
   closed: TerminalCloseReason | undefined;
   /** Why changes can't be saved, when the status is `cannot-save`. */
   why: CannotSaveReason | undefined;
+  /** Where changes waiting for the server stand on this device (Phase 6 M2). */
+  local: LocalStatus;
+  /** Why storing on this device failed, when `local` is `failed` (an error kind). */
+  localError: string | null;
+  /** This device's copy of the page was shown before the server's (refresh, tab reopened). */
+  restored: boolean;
 }
 
 export interface CollabSessionOptions {
@@ -76,6 +93,11 @@ export interface CollabSessionOptions {
   WebSocketPolyfill?: unknown;
   /** Tests: the random source of the retry delays. */
   random?: () => number;
+  /**
+   * This user's local store (Phase 6 M2); null: nothing is stored on this device. Defaults to
+   * the signed-in user's store where the browser has IndexedDB.
+   */
+  localStore?: Promise<LocalUserStore | null> | null;
 }
 
 const live = new Set<CollabSession>();
@@ -113,6 +135,9 @@ export class CollabSession {
   readonly provider: HocuspocusProvider;
   private readonly socket: HocuspocusProviderWebsocket;
   private readonly tracker: AckTracker;
+  /** This page's copy on this device; null where nothing is stored (no IndexedDB). */
+  private readonly persistence: DocPersistence | null;
+  private restored = false;
   private readonly listeners = new Set<() => void>();
   private readonly cleanups: Array<() => void> = [];
   private snapshot: CollabSnapshot;
@@ -208,8 +233,6 @@ export class CollabSession {
       },
       onStateless: ({ payload }) => this.onStateless(payload),
     });
-    // A provider given its own socket doesn't attach by itself.
-    this.provider.attach();
     this.provider.setAwarenessField('user', { id: opts.userId, color: opts.color });
     // Defence in depth behind the server's filter: a peer cursor the editor can't decode would
     // break its cursor plugin and, with it, remote changes (see @syncspace/shared presence.ts).
@@ -232,9 +255,34 @@ export class CollabSession {
         this.readOnly ? this.provider : ROOT_CLEANUP,
       ),
     );
-    this.tracker = new AckTracker(this.doc, this.provider, () => this.update());
+    this.tracker = new AckTracker(this.doc, this.provider, () => this.update(), Date.now, [
+      LOCAL_RESTORE_ORIGIN,
+    ]);
+    const localStore =
+      opts.localStore !== undefined
+        ? opts.localStore
+        : localData.available
+          ? localData.storeFor(opts.userId, { create: true })
+          : null;
+    this.persistence = localStore
+      ? new DocPersistence(this.doc, {
+          docId: opts.documentId,
+          workspaceId: opts.workspaceId,
+          store: localStore,
+          remoteOrigin: this.provider,
+          onChange: () => this.update(),
+          onError: (e, operation) => {
+            // Kind and operation only: never content or ids.
+            console.warn(`local copy: ${operation} failed (${e.kind})`);
+          },
+        })
+      : null;
     this.snapshot = this.compute();
     live.add(this);
+    // A provider given its own socket doesn't attach by itself. With a local copy, attach once it
+    // is applied: the sync exchange then sends the server only what it lacks.
+    if (this.persistence) void this.restoreThenAttach(this.persistence);
+    else this.provider.attach();
 
     if (typeof window !== 'undefined') {
       const goOnline = () => {
@@ -259,8 +307,9 @@ export class CollabSession {
         this.update();
       }, 1000);
       // Closing the tab with unconfirmed changes loses them: let the browser ask first.
+      // With every waiting change stored on this device, they come back with the page (M2).
       const beforeUnload = (e: BeforeUnloadEvent) => {
-        if (this.holdsSaveableChanges()) {
+        if (this.holdsSaveableChanges() && this.snapshot.local !== 'stored') {
           e.preventDefault();
           e.returnValue = '';
         }
@@ -278,6 +327,28 @@ export class CollabSession {
         if (m.type === 'logout') this.stop({ signedOut: true });
       }),
     );
+  }
+
+  private async restoreThenAttach(persistence: DocPersistence): Promise<void> {
+    let attached = false;
+    const attach = () => {
+      if (attached || this.destroyed) return;
+      attached = true;
+      // If the socket opened meanwhile, attaching hands the provider its open event itself.
+      this.provider.attach();
+    };
+    const timer = setTimeout(attach, LOCAL_RESTORE_TIMEOUT_MS);
+    try {
+      const r = await persistence.restore(() => !attached && !this.destroyed);
+      if (r.restored && !this.destroyed) {
+        this.restored = true;
+        this.tracker.addPending(r.unacknowledged);
+      }
+    } finally {
+      clearTimeout(timer);
+      attach();
+      this.update();
+    }
   }
 
   // ---- for React ---------------------------------------------------------------------------------
@@ -318,6 +389,7 @@ export class CollabSession {
     clearTimeout(this.reauthTimer);
     clearTimeout(this.retryTimer);
     for (const c of this.cleanups) c();
+    this.persistence?.destroy();
     this.tracker.destroy();
     this.provider.destroy();
     this.socket.destroy();
@@ -401,6 +473,7 @@ export class CollabSession {
     }
     if (message.type === 'persisted' && typeof message.snapshot === 'string') {
       this.tracker.acknowledge(message.snapshot);
+      this.persistence?.acknowledge(message.snapshot);
     } else if (message.type === 'access' && typeof message.readOnly === 'boolean') {
       this.readOnly = message.readOnly;
       this.update();
@@ -465,6 +538,10 @@ export class CollabSession {
     if (why.tooLarge) this.tooLarge = true;
     if (why.invalidContent) this.invalidContent = true;
     this.stopped = true;
+    // This device's copy: gone with the access; set aside when the server will never take its
+    // changes (6.6), so a reload doesn't send them again; kept when only the session ended.
+    if (why.closed) void this.persistence?.forget();
+    else if (why.tooLarge || why.invalidContent) void this.persistence?.setAside();
     clearTimeout(this.reauthTimer);
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
@@ -487,9 +564,15 @@ export class CollabSession {
       invalidContent: this.invalidContent,
       readOnly: this.loaded && this.readOnly,
     });
+    const local = this.persistence
+      ? deriveLocal({ mode: this.persistence.mode, unstored: this.persistence.unstored }, pending)
+      : 'off';
     return {
       status,
       pending,
+      local,
+      localError: local === 'failed' ? (this.persistence?.errorKind ?? null) : null,
+      restored: this.restored,
       // Nothing to write to until the content is here, nor after the server let us go.
       readOnly: this.readOnly || !this.loaded || this.stopped,
       loaded: this.loaded,
@@ -514,7 +597,10 @@ export class CollabSession {
       prev.pending === next.pending &&
       prev.readOnly === next.readOnly &&
       prev.loaded === next.loaded &&
-      prev.closed === next.closed
+      prev.closed === next.closed &&
+      prev.local === next.local &&
+      prev.localError === next.localError &&
+      prev.restored === next.restored
     )
       return;
     this.snapshot = next;

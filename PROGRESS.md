@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-21 (Phase 6 M0–M1 built on branch `phase-6-m0-m2`, not pushed; Phase 5 status unchanged)_
+_Last updated: 2026-12-21 (Phase 6 M0–M2 built on branch `phase-6-m0-m2`, not pushed; Phase 5 status unchanged)_
 
 ## Milestones
 | Phase | Status |
@@ -11,7 +11,7 @@ _Last updated: 2026-12-21 (Phase 6 M0–M1 built on branch `phase-6-m0-m2`, not 
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
 | 4 Documents | ✅ Merged (PR #5, merge commit `b3d0979`, 2026-12-13), CI green; plan: `docs/PHASE_4_PLAN.md` (approved 2026-12-11) |
 | 5 Real-time collaboration | 🔄 Built, gate open: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2–M5 merged (PRs #7, #9); M6–M8 merged (PR #10); post-merge e2e fixes merged (PR #11); `main` CI #26 green. The gate stays open: Scenarios B, F, G blocked; Phase 5 decisions open. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
-| 6 Offline-first | 🔄 In progress on branch `phase-6-m0-m2` (local, not pushed): M0 spike and M1 local store done; M2 next. Plan: `docs/PHASE_6_PLAN_DRAFT.md` (DRAFT; decisions 6.1–6.12 approved as provisional constraints for M0–M2). Scenario C blocked |
+| 6 Offline-first | 🔄 In progress on branch `phase-6-m0-m2` (local, not pushed): M0 spike, M1 local store and M2 editor persistence done; stopped for the owner's review before M3. Plan: `docs/PHASE_6_PLAN_DRAFT.md` (DRAFT; decisions 6.1–6.12 approved as provisional constraints for M0–M2). Scenario C blocked |
 | 7 History & comments | ⏳ Pending |
 | 8 Project management | ⏳ Pending |
 | 9 Notifications & search | ⏳ Pending |
@@ -1374,9 +1374,38 @@ too: its text is not in the repository.
   Breaking each of 8 safety rules in turn makes tests fail (checked). Web 354/354, typecheck,
   lint and format pass.
 
+### M2 — the editor stores and recovers through the local store (done)
+- `lib/local/doc-persistence.ts` links each open page to the user's store.
+  - Updates are stored in order, in strict transactions. A change counts as stored only when its
+    transaction completes.
+  - A failed write is kept in memory, shown as "Storage failed", and retried.
+  - Before connecting, the stored copy is applied. Unacknowledged changes go back to pending, so
+    "Saved" waits for the server. The sync exchange sends only what the server lacks.
+  - Acknowledgements are recorded.
+  - On lost access the copy is deleted, or set aside if it holds unacknowledged changes; on
+    `too-large` or `invalid-content` it is set aside. Nothing set aside is restored or re-sent.
+- The indicator has two dimensions:
+  - `data-status`, the server: values unchanged; labels "Syncing…" and "Sync failed";
+  - `data-local`: saving / stored on this device / storage failed.
+
+  "Saved" still means the server acknowledged every change. The leave-page prompt appears only
+  for changes not stored on this device.
+- Not built (later milestones): offline start, service worker, multi-tab sync, chunked catch-up,
+  the panel for set-aside changes (M4).
+- Tests: 34 new web tests (web 388/388) and 7 new browser tests. Breaking each of 9 safety rules
+  in turn makes tests fail.
+- Full suites at the end of M2 (details: plan §10 M2):
+  - backend 480/480;
+  - collab unit 408/408 (coverage gate passed); load smoke passed;
+  - collab integration 140/141: one performance budget was exceeded while browser tests shared
+    the machine; it passed when rerun alone;
+  - e2e 86/86 in Edge, none skipped;
+  - typecheck, lint, format and builds pass.
+
 ## Architecture decisions
 See `docs/ARCHITECTURE.md` §9. Deviations from the original brief:
-- y-indexeddb (not Dexie) for Yjs document state; Dexie for metadata/outbox.
+- y-indexeddb (not Dexie) for Yjs document state; Dexie for metadata/outbox. Amended in Phase 6
+  (decisions 6.1 and 6.3, provisional): our own IndexedDB module, no y-indexeddb, no Dexie.
 - SSE (not Spring WebSocket/STOMP) for notification push.
 - Next.js `/api` rewrite proxy so refresh cookies are first-party.
 - Revisions stored as full state + ProseMirror JSON; diffs computed on JSON, not Yjs snapshots.

@@ -47,7 +47,10 @@ export type StoreState = { lastOpenedAt: number; deleting: boolean };
 
 export type LoadedDoc = {
   record: DocRecord;
+  /** Every stored update of the page, in order. */
   updates: Uint8Array[];
+  /** The ones made on this device (a subset of `updates`): what may still need the server. */
+  localUpdates: Uint8Array[];
   /** Rows that could not be read back as updates (skipped, reported). */
   corruptRows: number;
 };
@@ -260,13 +263,18 @@ export class LocalUserStore {
         const record = rec.result as DocRecord | undefined;
         if (!record) return null;
         const updates: Uint8Array[] = [];
+        const localUpdates: Uint8Array[] = [];
         let corruptRows = 0;
         for (const r of rows.result as UpdateRow[]) {
           const u = bytesOf(r?.update);
-          if (u) updates.push(u);
-          else corruptRows++;
+          if (!u) {
+            corruptRows++;
+            continue;
+          }
+          updates.push(u);
+          if (r.local) localUpdates.push(u);
         }
-        return { record, updates, corruptRows };
+        return { record, updates, localUpdates, corruptRows };
       };
     });
   }
@@ -435,6 +443,49 @@ export class LocalUserStore {
       });
       return () => outcome;
     });
+  }
+
+  /**
+   * Sets a page's stored copy aside (decision 6.6): the server refused its changes for good (too
+   * large, content rules, view only). Its rows move under a separate id in one transaction, so
+   * the page loads from the server next time and they are never sent again; they stay on this
+   * device, counted as unsynced, until the user's sign-out (M4 shows them for copying).
+   * Resolves with the id they were kept under, or null when nothing was stored.
+   */
+  async setAside(docId: string): Promise<string | null> {
+    this.guard();
+    const at = this.now();
+    const asideId = `${docId}#set-aside:${at}`;
+    return runTransaction(
+      this.db,
+      ['docs', 'updates'],
+      'readwrite',
+      (tx, guard) => {
+        const docs = tx.objectStore('docs');
+        const updates = tx.objectStore('updates');
+        const rec = docs.get(docId);
+        const keys = updates.index('doc').getAllKeys(docId);
+        const rows = updates.index('doc').getAll(docId);
+        let kept: string | null = null;
+        rows.onsuccess = guard(() => {
+          const record = rec.result as DocRecord | undefined;
+          if (!record) return;
+          const list = rows.result as UpdateRow[];
+          keys.result.forEach((k, i) => updates.put({ ...list[i]!, docId: asideId }, k));
+          docs.put({
+            ...record,
+            docId: asideId,
+            state: 'quarantined',
+            unsynced: true,
+            updatedAt: at,
+          });
+          docs.delete(docId);
+          kept = asideId;
+        });
+        return () => kept;
+      },
+      STRICT,
+    );
   }
 
   async listDocs(): Promise<DocRecord[]> {

@@ -238,13 +238,47 @@ describe('save indicator', () => {
     const { rerender } = render(<SaveIndicator status="saving" pending={2} />);
     const s = screen.getByRole('status');
     expect(s).toHaveAttribute('aria-live', 'polite');
-    expect(s).toHaveTextContent('Saving…');
+    expect(s).toHaveTextContent('Syncing…'); // Phase 6 M2: "Syncing with server"
     expect(s).toHaveTextContent('2 changes on the way');
     rerender(<SaveIndicator status="saved" pending={0} />);
     expect(s).toHaveTextContent('Saved');
     rerender(<SaveIndicator status="offline" pending={1} />);
     expect(s).toHaveTextContent('Offline');
     expect(s).toHaveAttribute('data-status', 'offline');
+  });
+
+  it('shows where waiting changes stand on this device, never as saved (Phase 6 M2)', () => {
+    const { rerender } = render(<SaveIndicator status="offline" pending={3} local="saving" />);
+    const s = screen.getByRole('status');
+    expect(s).toHaveTextContent('Offline · saving on this device…');
+    expect(s).toHaveAttribute('data-local', 'saving');
+    rerender(<SaveIndicator status="offline" pending={3} local="stored" />);
+    expect(s).toHaveTextContent('Offline · stored on this device');
+    expect(s).toHaveTextContent('3 changes stored on this device, not saved to the server yet');
+    expect(s).not.toHaveTextContent('Saved');
+    expect(s).toHaveAttribute('data-status', 'offline');
+    expect(s).toHaveAttribute('data-local', 'stored');
+    rerender(<SaveIndicator status="reconnecting" pending={1} local="stored" />);
+    expect(s).toHaveTextContent('Reconnecting · stored on this device');
+    rerender(<SaveIndicator status="saving" pending={1} local="stored" />);
+    expect(s).toHaveTextContent('Syncing…');
+    rerender(<SaveIndicator status="error" pending={2} local="stored" />);
+    expect(s).toHaveTextContent('Sync failed');
+    expect(s).toHaveTextContent('they are stored on this device');
+    rerender(<SaveIndicator status="offline" pending={2} local="failed" localError="quota" />);
+    expect(s).toHaveTextContent('Storage failed');
+    expect(s).toHaveTextContent('storage on this device is full');
+    expect(s).toHaveTextContent('keep this tab open');
+    expect(s).toHaveAttribute('data-local', 'failed');
+    rerender(<SaveIndicator status="saving" pending={2} local="failed" localError="unavailable" />);
+    expect(s).toHaveTextContent('Storage failed');
+    expect(s).toHaveTextContent('being sent to the server now');
+    // Saved means the server: whatever the device says.
+    rerender(<SaveIndicator status="saved" pending={0} local="none" />);
+    expect(s).toHaveTextContent('Saved');
+    // Without IndexedDB, the old advice stands.
+    rerender(<SaveIndicator status="offline" pending={1} local="off" />);
+    expect(s).toHaveTextContent('Keep this tab open');
   });
 });
 
