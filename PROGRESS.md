@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-12 (Phase 4 M7 security and reliability review)_
+_Last updated: 2026-12-21 (Phase 5 status reconciliation: M6–M8 merged in PR #10, post-merge fixes in PR #11)_
 
 ## Milestones
 | Phase | Status |
@@ -10,7 +10,7 @@ _Last updated: 2026-12-12 (Phase 4 M7 security and reliability review)_
 | 2 Authentication | ✅ Merged (PR #2), CI green |
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
 | 4 Documents | ✅ Merged (PR #5, merge commit `b3d0979`, 2026-12-13), CI green; plan: `docs/PHASE_4_PLAN.md` (approved 2026-12-11) |
-| 5 Real-time collaboration | 🔄 In progress: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2–M5 merged (PR #9); M6–M8 done on `phase-5-m6-m8` (not pushed), awaiting review. The gate stays open: Scenarios B, F, G blocked. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
+| 5 Real-time collaboration | 🔄 Built, gate open: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2–M5 merged (PRs #7, #9); M6–M8 merged (PR #10); post-merge e2e fixes merged (PR #11); `main` CI #26 green. The gate stays open: Scenarios B, F, G blocked; Phase 5 decisions open. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
 | 6 Offline-first | ⏳ Pending |
 | 7 History & comments | ⏳ Pending |
 | 8 Project management | ⏳ Pending |
@@ -855,7 +855,15 @@ Owner decisions: **C1** correct the docs, no `Idempotency-Key` header; **C5** `D
 - the D12 CI action bumps and a Firefox project (D8), which need a CI run to verify;
 - the workspace avatar presigned-PUT follow-up (Phase 3).
 
-## Phase 5 — Distributed collaboration (in progress)
+## Phase 5 — Distributed collaboration (M0–M8 merged; gate open)
+
+**Status, 2026-12-21:** M0–M8 are merged to `main`: M0 in PR #6, M2a–M5 in PR #7 and PR #9, M6–M8
+in PR #10 (merge `339abb6`, 2026-12-18). The first `main` CI run after PR #10 (#24) failed two
+e2e specs (the lifecycle "Deleted for good" locator and the revocation UI across instances);
+PR #11 fixed both and is merged (`c9585f3`, 2026-12-21). The latest `main` CI run, #26 on `c9585f3`,
+passed, including the e2e job with `multi-instance.spec.ts`. **The Phase 5 gate stays open:**
+Scenarios B, F and G are blocked (defined nowhere in the repository), and the decisions listed
+under "Open questions for the owner" are unresolved. No production readiness is claimed.
 
 Plan: `docs/PHASE_5_PLAN_DRAFT.md`. Architecture and security specification:
 `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` (revision 2). Spike evidence: `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
@@ -1135,7 +1143,7 @@ findings draft.
   - backend `verify` 477 tests, 0 failures (the measurement class runs only when named with `-Dtest`);
   - typecheck, ESLint and Prettier clean.
 
-### M6 — reconnect storms and the watchdog (branch `phase-5-m6-m8`, not pushed; awaiting review)
+### M6 — reconnect storms and the watchdog (merged, PR #10)
 - **What it does:** an instance dying, or Redis returning, no longer brings every client or instance
   back at the same instant; closes the medium item above. No dependency, migration or
   infrastructure. Spec §20.
@@ -1172,7 +1180,7 @@ findings draft.
   e2e (editor, collab, revocation, sessions, refresh-resilience) 25/25 with fresh builds;
   typecheck, ESLint and Prettier clean.
 
-### M7 — browser e2e across instances (branch `phase-5-m6-m8`, not pushed; awaiting review)
+### M7 — browser e2e across instances (merged, PR #10; green in CI)
 - **What it does:** real browsers on different collab instances, against the real web app,
   backend, Postgres and Redis. Spec §21. No dependency, migration, application change or CI
   workflow change.
@@ -1201,10 +1209,14 @@ findings draft.
   - full Playwright suite 78/78 in 18.5 min (all specs, with the first six new ones);
   - `multi-instance.spec.ts` 7/7, then 21/21 with `--repeat-each=3` (8.8 min);
   - e2e typecheck, ESLint and Prettier clean.
-- **Not done:** green in CI is not verified (nothing pushed). The e2e job's 30-minute timeout
-  may be too short for the longer suite.
+- **CI (after merge):** the first `main` run after PR #10 (#24) failed
+  `multi-instance.spec.ts` "permission changes and revocation reach a page open on another
+  instance" (the lost-access explanation was replaced when the page's refetch failed) and
+  `lifecycle.spec.ts` (an ambiguous locator). Both fixed in PR #11 (below). Run #26 on `c9585f3`
+  passed; the e2e job took about 19.5 of its 30 minutes, so the timeout has room but stays a
+  risk as the suite grows (owner decision listed below).
 
-### M8 — Phase 5 QA and gate (branch `phase-5-m6-m8`, not pushed; awaiting review)
+### M8 — Phase 5 QA and gate (merged, PR #10; gate open)
 - **Full regression, 2026-12-18:**
   - backend `verify` 477/477;
   - collab unit 408/408, integration 141/141, fan-out coverage 100 % (1680/1680 statements,
@@ -1231,6 +1243,26 @@ findings draft.
   - **No production readiness is claimed:** Redis ACLs, NTP, key provisioning and TLS are
     documented requirements, not tested here (spec §22.5).
 
+### Post-merge fixes (merged, PR #11, `c9585f3`, 2026-12-21)
+- **Cause:** the first `main` CI run after PR #10 (#24) failed two e2e specs. Revocation itself
+  worked in both: collab closed the connection and the content left the screen.
+- **`e2e/tests/lifecycle.spec.ts`:** the locator matched both the "Deleted for good" toast and
+  the trash page's header (strict mode). It now matches the toast. Test-only change.
+- **Web, lost access** (`apps/web/src/components/documents/document-view.tsx`):
+  - the explanation shown when access to an open page is withdrawn now stays when the page's own
+    refetch returns 404 (it used to be replaced by "Page not available" about 50 ms later, with
+    the unsaved-changes count); every action on the page stays hidden (share, menu, title,
+    attachments, sub-pages);
+  - the lost-access mark is cleared whenever the view moves to another page, so a page whose
+    access was given back meanwhile is judged afresh. The server still decides every access.
+  - Tests: unit tests in `document-view.test.tsx` (each fails without its fix); the e2e
+    revocation checks (editor, revocation, multi-instance) wait for the refused reload before
+    asserting.
+- **CI:** run #26 on `c9585f3` passed (all jobs).
+- **Known limitation, unchanged:** after access is revoked, the document stays in browser memory
+  until the page unmounts. Its content and actions are hidden and unusable at once, but the
+  in-memory copy is not cleared earlier (see "Open Phase 4 limitations", Low (M6)).
+
 ## Outstanding issues / blockers
 1. ~~No GitHub remote, so the Phase 1 gate "CI green" is unverified.~~ — resolved: remote `origin` added, CI green on PR #1, merged.
 2. ~~Local PATH selects JDK 20~~ — resolved (corrected 2026-12-10). Temurin JDK 21.0.13 is installed and is first in the machine PATH, ahead of Oracle's `javapath`; `JAVA_HOME` (machine) points to it. Verified in a fresh environment: `java -version` and `javac -version` report 21.0.13.1, and plain `java -jar` starts the backend. Oracle JDK 20 remains installed but is no longer selected by new terminals. (The earlier report came from a shell session that predated the JDK 21 install.)
@@ -1248,7 +1280,8 @@ Nothing here is resolved; each item stays until a change fixes it or the owner c
 **Open Phase 4 limitations, by severity:**
 - ~~**Medium (M6):** if the backend takes longer than 15 s to authorize a collab connection, the session drops and retries every ~16 s instead of waiting. Bounded, no leak.~~ — **fixed in Phase 5 M6** (spec §20): the handshake deadline restarts on authentication, `unavailable` is retried on the same socket after a growing, jittered delay (token and sync), and reconnects are jittered.
 - **Low (M6):**
-  - after revocation, page content stays in memory until the page unmounts (hidden at once);
+  - after revocation, the document stays in browser memory until the page unmounts; its content
+    and actions are hidden and unusable at once (still true after Phase 5 and PR #11);
   - ordered-list `start` and task `checked` are not range-checked (plain values, no injection);
   - the read-only notice wording uses the REST access level;
   - names in presence come from the first 100 members.
@@ -1319,5 +1352,5 @@ Phase 1 implementation notes:
    - the `postcss` advisories in Next.
 
 ## Next steps
-- Phase 5: M0–M5 are merged (PR #6, PR #9). M6, M7 and M8 are done on `phase-5-m6-m8` (three commits, not pushed, no PR), awaiting the owner's review. The gate stays open: Scenarios B, F and G remain blocked (not defined in the repository). Phase 6 has not started.
+- Phase 5: M0–M8 are merged (PRs #6, #7, #9, #10), and the post-merge regressions are fixed (PR #11). `main` CI run #26 (`c9585f3`) passed. The gate stays open: Scenarios B, F and G remain blocked (not defined in the repository), and the Phase 5 decisions above are the owner's. Phase 6 has not started; its plan is to be prepared and approved first.
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.

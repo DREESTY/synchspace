@@ -7,6 +7,16 @@
 >
 > Prepared 2026-12-13 from `main` at `fe65bbb`.
 >
+> **Status, 2026-12-21 (supersedes the status notes below and in each milestone):** M0–M8 are
+> built and merged to `main`: M0 (PR #6), M2a–M5 (PR #7, PR #9), M6–M8 (PR #10, `339abb6`). The
+> two e2e regressions found by the first `main` CI run after PR #10 were fixed in PR #11
+> (`c9585f3`); `main` CI run #26 on `c9585f3` passed, including the multi-instance e2e specs.
+> **The gate (§8, M8) is not closed:** Scenarios B, F and G stay **[Blocked]**. Open, and the
+> owner's: decision 1b, the §5.2 targets (decision 2, D-M5-4), the load-testing split (2b), the
+> Redis password (6), the production fan-out default, D4's production value, D-M5-1 to D-M5-4
+> (specification §19.5), the e2e CI job timeout and the `postcss` advisories (PROGRESS.md, "Open
+> questions for the owner"). This document stays a DRAFT.
+>
 > **Status, 2026-12-15:**
 > - **Owner decisions taken (2026-12-14):** M0, D12 in M0, Phase 5 scope, multi-instance
 >   Playwright, the M6 watchdog fixed within Phase 5 after measuring, Scenarios B/F/G blocked,
@@ -25,7 +35,8 @@
 > - **Open:** D8a–D8d and D10 (specification §11.2).
 > - **2026-12-15:** the revised M2 plan, D8a–D8d (with conditions) and D10 were approved.
 >   **M2a and M2b are implemented** on `phase-5-m2ab-fanout-core`, awaiting review
->   (specification §13). M2r, M2c and M2d wait for that review.
+>   (specification §13). M2r, M2c and M2d wait for that review. *(Since reviewed and merged:
+>   PR #7 and PR #9; see the 2026-12-21 status above.)*
 
 Labels used throughout:
 - **[Approved]**: already decided in the repository; the source is cited.
@@ -431,7 +442,7 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 
 ### M3 — Presence and authorization across instances
 
-> **Implemented 2026-12-16** (branch `phase-5-m2ab-fanout-core`, not pushed): specification §17.
+> **Implemented 2026-12-16; merged (PR #9)**: specification §17.
 > The outline below is the original plan.
 
 - **Objective:** presence and revocation behave as on one instance.
@@ -449,7 +460,7 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 
 ### M4 — Failure handling: Redis outage, instance crash, trust boundary
 
-> **Implemented 2026-12-16** (branch `phase-5-m2ab-fanout-core`, not pushed): specification §18
+> **Implemented 2026-12-16; merged (PR #9)**: specification §18
 > (guarantees G1–G5, reconciliation with the database, faster watchdog, `catching-up` health).
 > Message signing, error containment and the reconnect resync were built in M2b–M2d. The
 > frontend notice and Redis credentials stay as proposed, not built. The outline below is the
@@ -476,7 +487,7 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 
 ### M5 — Load harness and baseline
 
-> **Implemented 2026-12-17** (branch `phase-5-m2ab-fanout-core`, not pushed): specification §19
+> **Implemented 2026-12-17; merged (PR #9)**: specification §19
 > (harness, `/metrics` additions, the local baseline, the M2 findings investigated, decisions
 > D-M5-1 to D-M5-4). Measurement only; no behaviour changed. §5.2 targets: met locally except
 > the 200-client document (harness-bound, not measurable with one load process) and reconnect
@@ -492,7 +503,7 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 
 ### M6 — Reconnect storms and the handshake watchdog
 
-> **Implemented 2026-12-17** (branch `phase-5-m6-m8`, not pushed): specification §20. Web:
+> **Implemented 2026-12-17; merged (PR #10)**: specification §20. Web:
 > jittered reconnects and same-socket retries of `unavailable`, the deadline restarting on
 > authentication; collab: jittered Redis reconnect and resubscribe, `ready` once both connections
 > are up, held-over catch-up replies, catch-up after a clock recovery. The PROGRESS medium item is
@@ -516,15 +527,17 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 
 ### M7 — Browser e2e across instances
 
-> **Implemented 2026-12-18** (branch `phase-5-m6-m8`, not pushed): specification §21. A
+> **Implemented 2026-12-18; merged (PR #10)**: specification §21. A
 > fixture (`e2e/support/instances.ts`) starts fan-out instances from `apps/collab/dist` behind a
 > Redis proxy of its own, and bridges each page's socket to its instance with `routeWebSocket`
 > (as §6 proposed; failover, hold and move added). Seven specs in
 > `e2e/tests/multi-instance.spec.ts` cover the four §6 proposals plus a dropped connection moving
 > instance, page switching, and access, impersonation and forged fan-out messages. Locally green
-> (full suite and three repeats of the spec). **Not verified in CI** (nothing pushed). CI needs no
+> (full suite and three repeats of the spec). **Green in CI** since PR #11 fixed the revocation
+> check that failed `main` CI run #24 (run #26). CI needs no
 > workflow change, since the fixture starts the second instance itself, unlike the outline's
-> "e2e job starts the second instance". The job's 30-minute timeout is a risk, recorded in §21.4.
+> "e2e job starts the second instance". The job's 30-minute timeout is a risk, recorded in §21.4
+> (run #26: about 19.5 minutes).
 > The outline below is the original plan.
 - **Objective:** real browsers on different instances.
 - **E2E:** the second-instance fixture and the `routeWebSocket` bridge (§6); new specs (§6); the
@@ -536,7 +549,7 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 
 ### M8 — Phase QA and gate
 
-> **Run 2026-12-18** (branch `phase-5-m6-m8`, not pushed): specification §22. Full regression
+> **Run 2026-12-18; merged (PR #10)**: specification §22. Full regression
 > green: backend 477/477; collab unit 408/408, integration 141/141, coverage 100 %; web
 > 282/282; shared 124/124; e2e 79/79; load smoke clean. One test-timing fault was found and fixed
 > (§22.2). ARCHITECTURE §4d, README, DATABASE and PROGRESS updated. **The gate does not close:**
@@ -557,7 +570,8 @@ Option B approved 2026-12-14; see `docs/PHASE_5_M1_FINDINGS_DRAFT.md`.
 and the reason is reported before a migration is written (Phase 4 practice).
 
 **Dependencies:** at most one new package (`@hocuspocus/extension-redis`, if Option 1 is chosen,
-plus its transitive `@sesamecare-oss/redlock` and `kleur`). No backend libraries.
+plus its transitive `@sesamecare-oss/redlock` and `kleur`). No backend libraries. *(As built:
+Option B was chosen and no runtime dependency was added in Phase 5; specification §22.3.)*
 
 ---
 
@@ -570,11 +584,11 @@ plus its transitive `@sesamecare-oss/redlock` and `kleur`). No backend libraries
 | 1c | Redis trust boundary | **[Approved: signed messages, (b)]**; D1 and D9 **[Approved 2026-12-15]** | HMAC-SHA256 fan-out envelopes; Redis AUTH/ACL, TLS and a private network **required for production** (Phase 11). The revocation channel is **authenticated in Phase 5** (owner, D8; milestone M2r; scheme D8a open) |
 | 2 | Collaboration load targets | **[Proposed]**; none exist in the repository. The limits, the 2 s load time and the no-loss principle are **[Approved]** | §5.2 as starting targets, confirmed after the M5 baseline |
 | 2b | Load-testing split (Phase 5 collaboration, Phase 10 k6) | **[Approved] in ARCHITECTURE §11, flagged there for confirmation** | Confirm |
-| 3 | Multi-instance e2e strategy | **[Proposed]** | A second instance spawned by a fixture, browsers pinned with `routeWebSocket` (no app change, no new dependency); a load-balancer container optional later |
+| 3 | Multi-instance e2e strategy | **[Approved 2026-12-14]** (multi-instance Playwright); built in M7, green in CI | A second instance spawned by a fixture, browsers pinned with `routeWebSocket` (no app change, no new dependency); a load-balancer container optional later |
 | 3b | Scenarios B, F, G (and Scenario A beyond step 4) | **[Blocked]**: not defined in the repository | Recover the original project brief, or amend the Phase 5 gate by owner decision |
-| 4 | Workspace avatar vulnerability | **[Proposed]** | Fix first as M0, its own PR, before any Phase 5 code; not absorbed into the distributed scope |
-| 5 | M6 slow-authorization watchdog | **[Proposed]** | Within Phase 5 (M6), after measuring reconnect storms; not a prerequisite (no security impact) |
-| 6 | Infrastructure for local and CI | **[Proposed]** | Second collab instance in the harness and in the CI e2e job; Redis password in compose, `.env.example` and CI (M4, if #1c (a)); no new services required; a load-balancer container optional (later); D12 action bumps with M0 |
+| 4 | Workspace avatar vulnerability | **[Approved 2026-12-14]**; fixed in M0 (PR #6) | Fix first as M0, its own PR, before any Phase 5 code; not absorbed into the distributed scope |
+| 5 | M6 slow-authorization watchdog | **[Approved 2026-12-14]**; fixed in M6 (PR #10) | Within Phase 5 (M6), after measuring reconnect storms; not a prerequisite (no security impact) |
+| 6 | Infrastructure for local and CI | **[Proposed]**; partly moot: the multi-instance e2e fixture starts its own instances (no CI change), the D12 bumps shipped in M0; the Redis password is **not done** and still open | Second collab instance in the harness and in the CI e2e job; Redis password in compose, `.env.example` and CI (M4, if #1c (a)); no new services required; a load-balancer container optional (later); D12 action bumps with M0 |
 
 **Open questions for the owner:**
 1. Can the original project brief be recovered (Scenarios A–G)?

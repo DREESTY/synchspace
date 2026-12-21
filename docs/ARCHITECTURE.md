@@ -1,6 +1,6 @@
 # SyncSpace — Architecture & Implementation Plan (Phase 0)
 
-> Status: **Proposed — awaiting project-owner approval.** No application code has been written yet.
+> Status: **Phase 0 plan, approved by the project owner; kept up to date as phases are built.** Phases 1–4 are merged; Phase 5 is built and merged with its gate still open (Scenarios B, F, G blocked); Phase 6 has not started. Current status: [PROGRESS.md](../PROGRESS.md). *(This line said "Proposed — awaiting approval; no application code written yet" until 2026-12-21.)*
 > Companion docs: [DATABASE.md](./DATABASE.md) · [API_DOCUMENTATION.md](./API_DOCUMENTATION.md) · [PROGRESS.md](../PROGRESS.md)
 
 ---
@@ -680,7 +680,7 @@ Likely cost: ~US$5–20/month for container hosting; Vercel, Neon, Upstash, R2, 
 | 2 Auth | register/verify/login/refresh/logout/reset/sessions/settings | JUnit + integration tests incl. reuse detection; Scenario A steps 1–4 |
 | 3 Workspaces | CRUD, roles, invites, members | isolation tests; Scenario A complete |
 | 4 Documents ✅ *(merged, PR #5)* | *As built (decision A):* page tree, private pages and sharing, collaborative TipTap editor on Yjs/Hocuspocus (single collab instance), Postgres persistence with compaction and commit acknowledgements, backend-authoritative collab authorization and live revocation, presence and cursors, attachments (MinIO), templates and duplicates, server-side Yjs content validation, document audit. *Originally planned:* tree, editor (non-collab), templates, attachments | access tests; editor features working. *Met:* see PROGRESS.md, Phase 4 |
-| 5 **Collaboration** | *Revised by decision A:* multi-instance fan-out, convergence and chaos testing, collaboration load testing, Scenarios B, F, G (see "Phase 5 scope" below). *Originally planned:* Yjs/Hocuspocus, cursors, presence, persistence, authz, all built in Phase 4 | CRDT convergence tests (concurrent insert/delete, duplicates, restart); Scenario B, F, G in two real browser sessions |
+| 5 **Collaboration** 🔄 *(built and merged, PRs #6–#11; gate open)* | *Revised by decision A:* multi-instance fan-out, convergence and chaos testing, collaboration load testing, Scenarios B, F, G (see "Phase 5 scope" below). *Originally planned:* Yjs/Hocuspocus, cursors, presence, persistence, authz, all built in Phase 4 | CRDT convergence tests (concurrent insert/delete, duplicates, restart); Scenario B, F, G in two real browser sessions. *Status:* convergence across instances met locally and in CI; **Scenarios B, F, G blocked** (undefined in the repository) |
 | 6 **Offline** | IndexedDB, SW, statuses, reconnect | Playwright offline/refresh/reconnect; Scenario C |
 | 7 History & comments | revisions, compare, restore, anchored comments | Scenario D; anchor-survives-edit tests |
 | 8 Projects | projects, tasks, Kanban/list/table/calendar | Scenario E (without notification) |
@@ -706,9 +706,14 @@ The original table above (Phase 0) and the Phase 4 plan (owner-approved 2026-12-
   - Phase 0 puts k6 and "real benchmark numbers recorded" in Phase 10 (hardening) for the whole system.
   - So Phase 5 load-tests the collaboration path it changes, and Phase 10 the whole product. The Phase 5 plan should confirm this split with the owner.
 
-### Phase 5 scope (from the approved decisions; not yet planned)
+### Phase 5 scope (from the approved decisions)
 
-Phase 5 needs its own plan and approval before any work starts. What it is meant to cover:
+*Status, 2026-12-21:* planned in `docs/PHASE_5_PLAN_DRAFT.md` (owner decisions 2026-12-14/15)
+and built in milestones M0–M8, merged to `main` (PRs #6, #7, #9, #10; post-merge fixes in
+PR #11). As built: §4d. The scope below is kept as written before planning; the answers to its
+open questions follow it. Phase 5's gate is **not closed**.
+
+What it is meant to cover:
 
 **Already built in Phase 4, so not Phase 5 work:**
 - Yjs/Hocuspocus editor and rooms;
@@ -726,6 +731,7 @@ Convergence is already tested in part:
 **New in Phase 5:**
 1. **Multi-instance collaboration fan-out.** Several collab instances serve one document. Updates and awareness pass between instances through Redis; only the receiving instance persists an update (§4). Revocation, the write lease and the on-connect acknowledgement must hold across instances.
    - §4 names `@hocuspocus/extension-redis`, but it is not in decision E and not installed. Adding it, or another mechanism, is a Phase 5 dependency decision.
+   - *As built:* a first-party fan-out with HMAC-signed messages (Option B, approved 2026-12-14); no dependency added. Every instance persists what it holds, with a 2 s delay for peers' changes, which departs from "only the receiving instance persists"; that is plan decision 1b, still **[Proposed]**, awaiting the owner (§4d).
 2. **Convergence and chaos testing across instances.**
    - The Phase 0 gate: concurrent insert and delete, duplicates, restart.
    - Extended to several instances with faults: an instance killed mid-store, Redis lost or partitioned between instances, database failures, dropped and reordered messages.
@@ -735,8 +741,8 @@ Convergence is already tested in part:
    - **They are referenced here but defined nowhere in the repository.** Their requirements must be recovered from the original project brief before Phase 5 is planned, and are not to be inferred.
    - For comparison: Scenario A is described only in part (steps 1–4 in PROGRESS.md, Phase 2, and `e2e/tests/scenario-a.spec.ts`). Scenarios C (Phase 6), D (Phase 7) and E (Phases 8–9) are, like B, F and G, only named.
 
-**Open questions for the Phase 5 plan:**
-- the text of Scenarios B, F and G;
-- load targets (no numbers are set anywhere yet);
-- whether Phase 5 also runs the e2e suite against several collab instances;
-- confirming the load-testing split above.
+**Open questions for the Phase 5 plan** (answers as of 2026-12-21):
+- the text of Scenarios B, F and G: **still open**; the scenarios stay blocked;
+- load targets: starting targets proposed (plan §5.2) and measured locally in M5; **confirmation open** (D-M5-4);
+- whether Phase 5 also runs the e2e suite against several collab instances: **yes**, `e2e/tests/multi-instance.spec.ts` (M7), green in CI;
+- confirming the load-testing split above: **still open** (plan decision 2b).
