@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-21 (Phase 5 status reconciliation: M6–M8 merged in PR #10, post-merge fixes in PR #11)_
+_Last updated: 2026-12-21 (Phase 6 M0–M1 built on branch `phase-6-m0-m2`, not pushed; Phase 5 status unchanged)_
 
 ## Milestones
 | Phase | Status |
@@ -11,7 +11,7 @@ _Last updated: 2026-12-21 (Phase 5 status reconciliation: M6–M8 merged in PR #
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
 | 4 Documents | ✅ Merged (PR #5, merge commit `b3d0979`, 2026-12-13), CI green; plan: `docs/PHASE_4_PLAN.md` (approved 2026-12-11) |
 | 5 Real-time collaboration | 🔄 Built, gate open: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2–M5 merged (PRs #7, #9); M6–M8 merged (PR #10); post-merge e2e fixes merged (PR #11); `main` CI #26 green. The gate stays open: Scenarios B, F, G blocked; Phase 5 decisions open. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
-| 6 Offline-first | ⏳ Pending |
+| 6 Offline-first | 🔄 In progress on branch `phase-6-m0-m2` (local, not pushed): M0 spike and M1 local store done; M2 next. Plan: `docs/PHASE_6_PLAN_DRAFT.md` (DRAFT; decisions 6.1–6.12 approved as provisional constraints for M0–M2). Scenario C blocked |
 | 7 History & comments | ⏳ Pending |
 | 8 Project management | ⏳ Pending |
 | 9 Notifications & search | ⏳ Pending |
@@ -1324,6 +1324,55 @@ Nothing here is resolved; each item stays until a change fixes it or the owner c
 **Open decisions:**
 - Spring Boot 3.5 (past open-source support) vs 4.x (D7): recommended as a dedicated upgrade before Phase 11.
 - Hosting budget (Phase 11).
+
+## Phase 6 — Offline-first (in progress; branch `phase-6-m0-m2`, not pushed)
+
+The plan is `docs/PHASE_6_PLAN_DRAFT.md`, still a DRAFT. The owner approved decisions 6.1–6.12 as
+provisional constraints on 2026-12-21, for M0–M2 only. M3 and later are not started. Phase 5 is
+unchanged: its gate stays open, with Scenarios B, F and G blocked. Phase 6 Scenario C is blocked
+too: its text is not in the repository.
+
+### M0 — IndexedDB spike (done)
+- `apps/web/src/lib/local/idb.ts` is the transaction layer. A write counts as done only on
+  `complete`. Every failure is a typed `LocalStoreError`. A closed connection never recreates a
+  database.
+- Tested two ways:
+  - 20 deterministic tests on `fake-indexeddb` 6.2.9 (pinned dev-only dependency, decision 6.7);
+  - a real-browser spike, `e2e/spike/idb-spike.spec.ts` (Edge 160): browser and tab crashes,
+    a real quota, site data cleared, two tabs, sign-out deletion, timings. 12/12 passed.
+- Findings and decisions: plan §10 M0. Our own store is confirmed (6.1). Edits are written with
+  `strict` durability. Compaction is one transaction that deletes exactly the rows it read.
+
+### M1 — local store and user isolation (done)
+- `lib/local/user-store.ts`: one IndexedDB database per user (`syncspace-local:<userId>`,
+  schema v1, ordered migrations), with stores `meta` (owner, state), `docs` and `updates`.
+  - Every open checks the owner record.
+  - A store is created only when allowed, re-checked inside the creating step.
+  - Updates and their page record are written in one strict transaction.
+  - Acknowledgements recompute `unsynced` against every stored local change.
+  - Compaction is safe across tabs. Page deletion keeps unsynced changes unless told otherwise.
+- `lib/local/local-data.ts`: this tab's access to the stores.
+  - One store per tab, the signed-in user's; it is closed synchronously on user change, session
+    end, or a sign-out here or in another tab.
+  - Creation needs the session cookie.
+  - A generation counter makes sure a late open is never handed out.
+  - Sign-out deletes the store; unsynced changes are deleted only if the user confirmed.
+  - An unfinished deletion is marked and finished later.
+  - Retention per decision 6.5: other users' stores are deleted after 30 days unopened, or 90
+    days when they hold unsynced changes.
+- `auth-context.tsx` and `user-menu.tsx`: sign-out asks first when there are unsynced changes on
+  this device, and deletes them only on "Sign out anyway". A sign-out without that confirmation
+  (switching account from an invitation) keeps the unsynced changes. Backend, API and
+  migrations are unchanged.
+- Tests: 69 in `lib/local`:
+  - `idb` 20;
+  - `user-store` 22;
+  - `local-data` 18: identity, account switching, sign-out, cross-tab deletion, blocked
+    deletion, retention;
+  - `auth-lifecycle` 9: the real AuthProvider and UserMenu.
+
+  Breaking each of 8 safety rules in turn makes tests fail (checked). Web 354/354, typecheck,
+  lint and format pass.
 
 ## Architecture decisions
 See `docs/ARCHITECTURE.md` §9. Deviations from the original brief:

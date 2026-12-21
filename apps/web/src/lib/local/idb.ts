@@ -149,17 +149,21 @@ export type TransactionOptions = {
   durability?: 'strict' | 'relaxed' | 'default';
 };
 
+/** Wraps a request callback: if it throws, the transaction aborts and reports that error. */
+export type Guard = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A) => void;
+
 /**
  * Runs `body` in one transaction and resolves with its result once the transaction has
- * committed. `body` must issue its requests synchronously (or from request callbacks); it
- * returns a function read after commit, so results are only seen when they are durable.
- * Rejects, with every write undone, if `body` throws, a request fails or the transaction aborts.
+ * committed. `body` must issue its requests synchronously (or from request callbacks wrapped
+ * in `guard`); it returns a function read after commit, so results are only seen when they are
+ * durable. Rejects, with every write undone, if `body` or a guarded callback throws, a request
+ * fails or the transaction aborts.
  */
 export function runTransaction<T>(
   db: IDBDatabase,
   stores: string | string[],
   mode: IDBTransactionMode,
-  body: (tx: IDBTransaction) => () => T,
+  body: (tx: IDBTransaction, guard: Guard) => () => T,
   options: TransactionOptions = {},
 ): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -191,15 +195,27 @@ export function runTransaction<T>(
     tx.onabort = () => {
       reject(toLocalStoreError(failure ?? tx.error, 'aborted'));
     };
-    try {
-      read = body(tx);
-    } catch (e) {
-      failure = e;
+    const abortWith = (e: unknown) => {
+      failure ??= e;
       try {
         tx.abort();
       } catch {
         // already finished: onabort/oncomplete decides
       }
+    };
+    const guard: Guard =
+      (fn) =>
+      (...args) => {
+        try {
+          fn(...args);
+        } catch (e) {
+          abortWith(e);
+        }
+      };
+    try {
+      read = body(tx, guard);
+    } catch (e) {
+      abortWith(e);
     }
   });
 }

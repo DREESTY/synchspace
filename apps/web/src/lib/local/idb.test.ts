@@ -110,6 +110,20 @@ describe('transaction completion', () => {
     expect(await readAll(db, 'd')).toEqual([]); // …and yet nothing of the transaction is kept
   });
 
+  it('a guarded request callback that throws aborts and reports that error', async () => {
+    const db = await open();
+    const bug = new TypeError('callback bug');
+    const p = runTransaction(db, 'updates', 'readwrite', (tx, guard) => {
+      const store = tx.objectStore('updates');
+      store.add({ docId: 'd', update: new Uint8Array([1]) }).onsuccess = guard(() => {
+        throw bug;
+      });
+      return () => undefined;
+    });
+    await expect(p).rejects.toMatchObject({ kind: 'aborted', cause: bug });
+    expect(await readAll(db, 'd')).toEqual([]);
+  });
+
   it('a throwing body aborts and reports the thrown error', async () => {
     const db = await open();
     const quota = new DOMException('full', 'QuotaExceededError');

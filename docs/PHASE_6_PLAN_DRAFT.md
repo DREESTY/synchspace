@@ -458,3 +458,84 @@ full runs and 4 runs of the compaction tests alone. Consequences for M1:
 data, or if the browser evicts it. In Safari, script-written storage can be evicted after 7
 days without use. The app can only detect and report the loss, and it does not claim otherwise.
 The spike ran on Chromium-based Edge only: Firefox and Safari were not tested here (§8).
+
+### M1 — Local store and user isolation (done)
+
+**Files.**
+
+- New:
+  - `apps/web/src/lib/local/user-store.ts`, `local-data.ts`;
+  - tests: `user-store.test.ts`, `local-data.test.ts`, `auth-lifecycle.test.tsx`.
+- Changed:
+  - `idb.ts`: `runTransaction` passes a `guard` for request callbacks, so an exception in one
+    aborts the transaction and is reported with its cause (it found a real ordering bug in
+    compaction);
+  - `lib/auth/auth-context.tsx`, `components/app/user-menu.tsx`.
+
+**Database design** (one database per user, `syncspace-local:<userId>`, version 1, migrations
+in an ordered list that is never edited):
+
+| Store | Key | Holds |
+|---|---|---|
+| `meta` | `key` | `owner {userId, createdAt}`, checked on every open; `state {lastOpenedAt, deleting}` |
+| `docs` | `docId` | `{workspaceId, ack (base64 v1 snapshot of the last persisted acknowledgement), ackAt, unsynced, rows, bytes, createdAt, updatedAt, openedAt, state}` |
+| `updates` | auto, index `doc` | `{docId, update (Yjs update bytes), local, at}` |
+
+**Isolation guarantees, as built:**
+
+1. **A different database for each user.** There is no API that reads across users. A
+   database whose owner record names someone else, or no one, is refused (`corrupt`) and kept.
+   It is never deleted automatically.
+2. **One open store per tab, the signed-in user's.** It is closed synchronously when:
+   - the user changes (another account signs in, in this tab or another);
+   - the session ends (token cleared: expiry, revocation, failed refresh);
+   - a sign-out happens here or in another tab (broadcast, then `versionchange` when the
+     database is deleted).
+
+   After closing, every operation fails `closed`.
+3. **Creation is guarded.** A store is created only for the authenticated user while `ss_csrf`
+   exists, re-checked inside the creating upgrade, and only if this tab's generation has not
+   changed. A late or stale open after a sign-out cannot recreate a store. An aborted creation
+   leaves no database behind.
+4. **Sign-out deletes the user's store**, idempotently:
+   - **with unsynced changes:** only when the user confirmed "Sign out anyway". Otherwise
+     (switching account from an invitation) it is kept, closed, for its owner;
+   - **unreadable store:** kept and reported, never deleted blindly;
+   - **another tab holding it** past 5 s: the store is marked `deleting`, the deletion finishes
+     once that tab lets go, and the next open or sweep finishes it. A marked store is never
+     reused.
+5. **Retention (6.5), swept at each sign-in:**
+   - other users' stores unopened for 30 days are deleted;
+   - those with unsynced changes are kept up to 90 days;
+   - the sweep reads only their state and `unsynced` flags, never content;
+   - without `indexedDB.databases()`, nothing is swept.
+6. **Backend authorization is unchanged.** Nothing local is trusted by the server.
+
+**Security and data-integrity review (M1):**
+
+- No content, titles or ids are logged; errors log only the operation and error kind.
+- Isolation is not just frontend filtering: separate databases, owner checks, closed handles and
+  the creation guard.
+- Accepted limits:
+  - Database names contain user ids (not secret), and anyone with access to the browser profile
+    can list them.
+  - Anyone with the OS account and developer tools can read local data, as with any web app
+    (§6.1). Decision 6.9 rules out application-level encryption.
+  - A session that ends without a sign-out (expiry, a password reset elsewhere) keeps the store,
+    closed, until its owner signs in again or retention removes it. This is needed to recover
+    unsynced changes.
+
+**Tests:** 69 in `apps/web/src/lib/local`, all on fake-indexeddb:
+
+| File | Tests | Covers |
+|---|---|---|
+| `idb.test.ts` | 20 | the transaction layer |
+| `user-store.test.ts` | 22 | creation refused, owner checks, round trip, acknowledgements (incl. deletions and a concurrent append), quota failure leaves nothing, corrupt rows, closed handles, deletion from another tab, compaction, two tabs, page deletion, state, upgrades (step, failure, newer version, old connection) |
+| `local-data.test.ts` | 18 | cookie-guarded creation, account switching, in-flight open closed on switch, unavailable IndexedDB, forged owner, sign-out (idempotent, unsynced kept/discarded, other tabs closed and their late writes failing, no recreation after sign-out, blocked deletion, marked store, unreadable store), retention |
+| `auth-lifecycle.test.tsx` | 9 | the real AuthProvider and UserMenu: menu sign-out with and without unsynced changes, cancel, unconfirmed sign-out, broadcast sign-out, session end, account switch, retention at sign-in |
+
+Mutation check: removing any one of the creation guard, the unsynced check at sign-out, the
+synchronous close, the owner check, the acknowledgement recompute, the unsynced check on page
+deletion, the read-keys-only compaction or the `deleting` marker makes tests fail.
+
+Full web suite: 354/354. Typecheck, ESLint and Prettier pass.

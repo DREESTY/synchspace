@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from 'react';
 import { api } from '../api/client';
+import { localData } from '../local/local-data';
 import { clearPendingEmail } from '../pending-email';
 import { broadcast, logout as endSession, refreshSession, subscribe } from './session';
 import { getAccessToken, onAccessTokenChange, setAccessToken } from './token-store';
@@ -25,7 +26,12 @@ interface AuthContextValue {
   user: UserSummary | null;
   endReason: EndReason;
   login: (input: LoginInput) => Promise<UserSummary>;
-  logout: () => Promise<void>;
+  /**
+   * Signs out. This user's local copies are deleted; when they hold changes the server has not
+   * acknowledged, only if `discardUnsynced` (the user confirmed): otherwise they are kept,
+   * closed, for this user's next sign-in.
+   */
+  logout: (opts?: { discardUnsynced?: boolean }) => Promise<void>;
   /** Re-attempts session restore after a network/server error. */
   retry: () => void;
   /** Updates the cached user after profile edits. */
@@ -44,6 +50,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** Set synchronously when a session starts/ends (an effect-updated ref would lag a render). */
   const hadSession = useRef(false);
+  /** The signed-in user, readable by sign-out without re-creating callbacks. */
+  const userRef = useRef<UserSummary | null>(null);
+  userRef.current = user;
 
   const apply = useCallback((res: AuthResponse | null) => {
     hadSession.current = res !== null;
@@ -67,6 +76,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       onAccessTokenChange((t) => {
         clearTimeout(timer.current);
         if (!t) {
+          // Whatever ended the session, this tab stops using the local store now.
+          localData.close();
           // Lost the session without an explicit sign-out (revoked, expired, reuse detected…).
           if (hadSession.current) setEndReason((r) => r ?? 'expired');
           hadSession.current = false;
@@ -89,6 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () =>
       subscribe((m) => {
         if (m.type === 'logout') {
+          localData.close(); // the signing-out tab deletes it; this one lets go at once
           setEndReason('logout');
           setUser(null);
           setStatus('anonymous');
@@ -100,6 +112,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => () => clearTimeout(timer.current), []);
+
+  // Local stores follow the signed-in user: another user's store is closed before anything of
+  // the new user's runs, and stores that must go (decision 6.5) are swept once per sign-in.
+  const userId = status === 'authenticated' ? (user?.id ?? null) : null;
+  useEffect(() => {
+    if (localData.currentUserId !== null && localData.currentUserId !== userId) localData.close();
+    if (userId) void localData.sweep(userId);
+  }, [userId]);
 
   const login = useCallback(async (input: LoginInput) => {
     const res = await api<AuthResponse>('/api/v1/auth/login', { body: input, auth: false });
@@ -113,11 +133,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return res.user;
   }, []);
 
-  const logout = useCallback(async () => {
+  const logout = useCallback(async (opts?: { discardUnsynced?: boolean }) => {
+    const signedOut = userRef.current?.id;
     setEndReason('logout'); // before the token is cleared, so this isn't reported as "expired"
-    await endSession();
-    setUser(null);
-    setStatus('anonymous');
+    localData.close(); // no local writes from this tab from here on
+    try {
+      await endSession();
+    } finally {
+      if (signedOut) {
+        await localData.signOut(signedOut, { discardUnsynced: opts?.discardUnsynced ?? false });
+      }
+      setUser(null);
+      setStatus('anonymous');
+    }
   }, []);
 
   const value = useMemo<AuthContextValue>(

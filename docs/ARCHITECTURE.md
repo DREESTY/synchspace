@@ -543,7 +543,7 @@ behaves exactly as in Phase 4.
 
 ## 5. Offline-first synchronization
 
-> **Status:** the diagram and decisions below are the **target** for Phase 6 (Decision F of the Phase 4 plan). What exists at the end of Phase 4 is the online subset described under "As built in Phase 4 M6": no IndexedDB and no service worker, so pending changes live in the open tab until the server acknowledges them.
+> **Status:** the diagram and decisions below are the **target** for Phase 6 (Decision F of the Phase 4 plan), amended by the Phase 6 decisions in `docs/PHASE_6_PLAN_DRAFT.md` §9 (provisional, approved for M0–M2). Phase 6 is in progress: see "As built in Phase 6" at the end of this section. There is no service worker yet.
 
 ```mermaid
 flowchart TD
@@ -565,8 +565,8 @@ flowchart TD
 ```
 
 Decisions:
-- **Yjs state:** `y-indexeddb` (the official Yjs IndexedDB provider) rather than hand-storing Yjs blobs in Dexie — it already handles incremental storage and compaction. **Deviation from spec, documented.**
-- **Dexie** stores: workspace/document tree cache, recent docs, last-persisted state vectors per doc, an outbox for queued REST actions, and sync metadata.
+- **Yjs state:** ~~`y-indexeddb`~~ replaced by our own IndexedDB store (Phase 6 decision 6.1, validated in M0). y-indexeddb does not report write failures or confirm writes, and its compaction can lose updates when two tabs are open. It stores incremental updates and compacts in one transaction.
+- **Dexie:** not used for now (decision 6.3). The page metadata and the last acknowledgement live in the same store. A tree cache and an outbox come later, if at all.
 - IndexedDB databases are namespaced by user id; logout checks for unsynced docs and warns before clearing.
 - **Service worker (Serwist)** caches the app shell and editor route so a refresh while offline loads the app.
 - **Offline-capable:** opening previously-opened documents, editing, formatting, page refresh/browser restart, viewing cached tree. **Stretch:** creating new docs offline (client-generated UUIDv7 + idempotent create in outbox).
@@ -586,6 +586,22 @@ Decisions:
 | Not saved | changes waiting over 15 s while connected, or refused as too large |
 | Lost access / deleted | the server closed the room (`access-revoked`, `not-found`, `document-deleted`); no reconnect, content hidden |
 | Signed out | the session could not be refreshed; changes stay in the tab until sign-in |
+
+**As built in Phase 6 M1 (local store, not yet used by the editor).**
+
+`apps/web/src/lib/local`:
+
+- one IndexedDB database per user, `syncspace-local:<userId>`, schema v1, with stores:
+  - `meta`: the owner record (checked on every open) and the store's state (last opened, deletion in progress);
+  - `docs`: per page, the workspace, the last `persisted` acknowledgement and whether some change made on this device is not in it (`unsynced`);
+  - `updates`: Yjs updates, keyed per page;
+- created only for the signed-in user while the session cookie exists (checked inside the creating step);
+- writes resolve only after a strict transaction commits;
+- sign-out deletes the store (unsynced changes only after the user confirms);
+- a session that ends otherwise closes the store and keeps it for its owner;
+- other users' stores are deleted after 30 days unopened, or 90 with unsynced changes.
+
+No server change: content still reaches the server only through the collaboration protocol's checks. A client's sync step 2 is validated like an update (`apps/collab/src/extensions/wire.ts`).
 
 Tokens are refreshed through `refreshSession()` before the provider sends one that expires within 90 s, and after an `unauthenticated` / `token-expired` refusal (counted once per socket; three in a row mean signed out). A connection whose handshake (authenticated and synced) hasn't finished within 15 s is dropped and retried: the provider would otherwise wait forever on a socket that opened but never answers.
 
