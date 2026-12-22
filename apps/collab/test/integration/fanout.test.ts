@@ -1087,6 +1087,31 @@ describe('recovery and keys (M2d)', () => {
     });
   }, 70_000);
 
+  for (const which of ['all', 'subscribers'] as const) {
+    it(`connections gone dead for good while a document is edited (${which}): replaced by the instance itself`, async () => {
+      await withProxy(async (proxy) => {
+        const f = await fixture();
+        const a = await start();
+        const b = await start({ COLLAB_FANOUT_REDIS_URL: proxy.url });
+        const ca = await editor(a, f);
+        const cb = await editor(b, f, newId());
+        ca.type('x ');
+        await cb.waitText('x ');
+        proxy.strand(which); // never restored: nothing but a reconnect by B helps
+        cb.type('typed on B ', 0);
+        ca.type('typed on A ', 0);
+        await waitFor(
+          () => ca.text() === cb.text() && ca.text().includes('typed on B'),
+          25_000,
+          'converged over new connections',
+        );
+        expect(cb.text()).toContain('typed on A');
+        expect(b.app.fanout!.metrics.watchdogResets).toBeGreaterThanOrEqual(1);
+        await eventually(async () => (await health(b)).body.fanout.state === 'ok', 10_000, 'ok');
+      });
+    }, 60_000);
+  }
+
   it('several instances reconnecting at once all converge', async () => {
     await withProxy(async (proxy) => {
       const f = await fixture();
