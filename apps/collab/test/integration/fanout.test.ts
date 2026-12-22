@@ -277,6 +277,7 @@ describe('persistence and save confirmations across instances', () => {
     const b = await start({ COLLAB_FANOUT_REMOTE_STORE_DELAY_MS: '0' }, { pool: poolB });
     const ca = await editor(a, f);
     const cb = await editor(b, f, newId());
+    const rowsBefore = await updateRows(f.documentId);
     poolB.failing = true;
     ca.type('while B is down');
     await cb.waitText('while B is down');
@@ -284,6 +285,50 @@ describe('persistence and save confirmations across instances', () => {
     expect(b.app.persistence.unsaved(room(b, f))).toBeGreaterThan(0);
     poolB.failing = false;
     await waitFor(() => b.app.persistence.unsaved(room(b, f)) === 0, 10_000, 'B stored');
+    expect(await storedText(f.documentId)).toBe('while B is down');
+    // Both instances stored it: A its own change, B the remote one (one row each).
+    await ca.waitPersisted();
+    expect(await updateRows(f.documentId)).toBe(rowsBefore + 2);
+  });
+
+  it('a database outage on the receiving instance: B stores the remote change itself while A’s commit is still in progress', async () => {
+    const f = await fixture();
+    const poolA = new FaultyPool();
+    const poolB = new FaultyPool();
+    pools.push(poolA, poolB);
+    const a = await start({ COLLAB_FANOUT_REMOTE_STORE_DELAY_MS: '0' }, { pool: poolA });
+    const b = await start({ COLLAB_FANOUT_REMOTE_STORE_DELAY_MS: '0' }, { pool: poolB });
+    const ca = await editor(a, f);
+    const cb = await editor(b, f, newId());
+    // A's commit waits (a slow database), so whatever is stored meanwhile was stored by B.
+    let releaseA!: () => void;
+    poolA.holdCommit = new Promise<void>((done) => (releaseA = done));
+    // B's commit waits too once B recovers: B must not read as stored before its COMMIT.
+    let releaseB!: () => void;
+    poolB.failing = true;
+    ca.type('while B is down');
+    await cb.waitText('while B is down');
+    await waitFor(() => b.app.metrics.persistFailures > 0, 5_000, 'B failed to store');
+    expect(b.app.persistence.unsaved(room(b, f))).toBeGreaterThan(0);
+    poolB.holdCommit = new Promise<void>((done) => (releaseB = done));
+    const from = poolB.statements.length;
+    poolB.failing = false;
+    await waitFor(
+      () => poolB.statements.slice(from).includes('COMMIT'),
+      5_000,
+      "B's retry reaching COMMIT",
+    );
+    await sleep(100);
+    expect(b.app.persistence.unsaved(room(b, f))).toBeGreaterThan(0);
+    expect(await storedText(f.documentId)).toBe('');
+    releaseB();
+    poolB.holdCommit = undefined;
+    await waitFor(() => b.app.persistence.unsaved(room(b, f)) === 0, 10_000, 'B stored');
+    expect(await storedText(f.documentId)).toBe('while B is down');
+    expect(ca.persistedAll()).toBe(false); // A has committed nothing: B's row is B's own
+    releaseA();
+    poolA.holdCommit = undefined;
+    await ca.waitPersisted();
     expect(await storedText(f.documentId)).toBe('while B is down');
   });
 });
