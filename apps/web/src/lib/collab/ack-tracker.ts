@@ -10,6 +10,11 @@ import * as Y from 'yjs';
  *
  * After a reconnect the provider re-sends whatever the server lacks (Yjs sync); the server stores
  * it and acknowledges, and the same check clears it. Nothing is ever cleared without that check.
+ *
+ * Phase 6 M2: updates restored from this device's store (`ignoredOrigins`) aren't new changes;
+ * those of them made here and not contained in the stored acknowledgement are added with
+ * `addPending`, so a page reloaded with unsynced changes shows them pending until the server's
+ * acknowledgement covers them.
  */
 export class AckTracker {
   private pending: Uint8Array[] = [];
@@ -21,18 +26,28 @@ export class AckTracker {
     private readonly remoteOrigin: unknown,
     private readonly onChange: () => void,
     private readonly now: () => number = Date.now,
+    private readonly ignoredOrigins: readonly unknown[] = [],
   ) {
     doc.on('update', this.onUpdate);
   }
 
   private readonly onUpdate = (update: Uint8Array, origin: unknown) => {
-    if (origin === this.remoteOrigin) return;
+    if (origin === this.remoteOrigin || this.ignoredOrigins.includes(origin)) return;
+    this.push([update]);
+  };
+
+  /** Changes made here earlier (restored from this device) that still await the server. */
+  addPending(updates: readonly Uint8Array[]): void {
+    if (updates.length > 0) this.push(updates);
+  }
+
+  private push(updates: readonly Uint8Array[]): void {
     if (this.pending.length === 0) this.oldestPendingAt = this.now();
-    this.pending.push(update);
+    this.pending.push(...updates);
     // Keep memory flat during long offline sessions: one merged update says the same thing.
     if (this.pending.length > 64) this.pending = [Y.mergeUpdates(this.pending)];
     this.onChange();
-  };
+  }
 
   /** Applies a `persisted` acknowledgement (base64 snapshot). Returns how many updates it cleared. */
   acknowledge(snapshotBase64: string): number {

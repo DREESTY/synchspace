@@ -5,6 +5,7 @@ import { cn } from '@/lib/cn';
 import {
   type CannotSaveReason,
   describeStatus,
+  type LocalStatus,
   type SaveStatus,
   type TerminalCloseReason,
 } from '@/lib/collab/save-status';
@@ -35,29 +36,39 @@ const TONE: Record<SaveStatus, string> = {
 
 /**
  * The save state, announced politely to screen readers when it changes. "Saved" appears only when
- * the server has confirmed every change made here as committed (see `deriveStatus`).
+ * the server has confirmed every change made here as committed (see `deriveStatus`); whether
+ * waiting changes are stored on this device is shown beside it (`data-local`, Phase 6 M2).
  */
 export function SaveIndicator({
   status,
   pending,
   closed,
   why,
+  local = 'off',
+  localError = null,
 }: {
   status: SaveStatus;
   pending: number;
   closed?: TerminalCloseReason | undefined;
   why?: CannotSaveReason | undefined;
+  local?: LocalStatus;
+  localError?: string | null;
 }) {
-  const { label, detail } = describeStatus(status, pending, closed, why);
-  const Icon = ICON[status];
+  const { label, detail } = describeStatus(status, pending, closed, why, local, localError);
+  const storageFailed = label === 'Storage failed';
+  const Icon = storageFailed ? AlertTriangle : ICON[status];
   const spinning = status === 'connecting' || status === 'saving' || status === 'reconnecting';
   return (
     <p
       role="status"
       aria-live="polite"
       data-status={status}
+      data-local={local}
       title={detail}
-      className={cn('flex shrink-0 items-center gap-1.5 text-xs font-medium', TONE[status])}
+      className={cn(
+        'flex shrink-0 items-center gap-1.5 text-xs font-medium',
+        storageFailed ? 'text-danger' : TONE[status],
+      )}
     >
       <Icon
         className={cn('size-3.5', spinning && 'animate-spin motion-reduce:animate-none')}

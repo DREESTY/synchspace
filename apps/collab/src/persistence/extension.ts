@@ -44,6 +44,8 @@ interface DocState {
   /** Applied in memory, not yet committed: never acknowledged. */
   pending: Uint8Array[];
   pendingBytes: number;
+  /** Updates taken off `pending` by a flush whose write has not settled yet: not committed either. */
+  writing: number;
   /** Upper bound of the document's encoded size (for the size limit). */
   size: number;
   rowsSinceSnapshot: number;
@@ -108,9 +110,13 @@ export class Persistence implements Extension {
     this.model = opts.contentModel ?? documentContentModel();
   }
 
-  /** Updates of a loaded document not yet committed (tests and diagnostics). */
+  /**
+   * Updates of a loaded document not yet committed (tests and diagnostics): those queued and those
+   * in a write still in progress, so 0 means everything applied here has been committed.
+   */
   unsaved(documentName: string): number {
-    return this.states.get(documentName)?.pending.length ?? 0;
+    const st = this.states.get(documentName);
+    return st ? st.pending.length + st.writing : 0;
   }
 
   async onLoadDocument({ document, documentName, context }: onLoadDocumentPayload): Promise<void> {
@@ -142,6 +148,7 @@ export class Persistence implements Extension {
       document,
       pending: [],
       pendingBytes: 0,
+      writing: 0,
       size: stored.bytes,
       rowsSinceSnapshot: stored.rowsSinceSnapshot,
       bytesSinceSnapshot: stored.bytesSinceSnapshot,
@@ -312,9 +319,11 @@ export class Persistence implements Extension {
     const stateVector = Y.encodeStateVector(st.document);
     const update = batch.length === 1 ? batch[0]! : Y.mergeUpdates(batch);
     const started = performance.now();
+    st.writing = batch.length;
     try {
       await this.opts.store.append(st.documentId, update);
     } catch (e) {
+      st.writing = 0;
       if (isForeignKeyViolation(e)) {
         this.documentGone(st);
         return;
@@ -334,6 +343,7 @@ export class Persistence implements Extension {
       this.scheduleRetry(st);
       throw e;
     }
+    st.writing = 0;
     this.opts.metrics.persistedIn(performance.now() - started);
     clearTimeout(st.retryTimer);
     st.retryTimer = undefined;

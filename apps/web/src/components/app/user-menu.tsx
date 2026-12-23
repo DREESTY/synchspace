@@ -8,6 +8,7 @@ import { UserAvatar } from '@/components/workspace/avatars';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import { useAuth } from '@/lib/auth/auth-context';
 import { hasUnsavedChanges } from '@/lib/collab/session';
+import { localData } from '@/lib/local/local-data';
 
 /** Account menu at the bottom of the sidebar. */
 export function UserMenu() {
@@ -17,22 +18,27 @@ export function UserMenu() {
   const [confirm, setConfirm] = useState(false);
   if (!user) return null;
   // RequireAuth sends the signed-out user to /login?notice=signed-out.
-  const signOut = async () => {
+  const signOut = async (discardUnsynced: boolean) => {
     setBusy(true);
-    await logout();
+    await logout({ discardUnsynced });
   };
-  // Changes the server hasn't confirmed yet live only in this tab: signing out would drop them.
-  const requestSignOut = () => (hasUnsavedChanges() ? setConfirm(true) : void signOut());
+  // Changes the server hasn't confirmed (in an open page, or stored on this device) are lost
+  // when signing out deletes this device's copy: ask first. Unknown counts as some.
+  const requestSignOut = async () => {
+    const stored = await localData.unsyncedPages(user.id);
+    if (hasUnsavedChanges() || stored !== 0) setConfirm(true);
+    else void signOut(false);
+  };
   return (
     <>
       <ConfirmDialog
         open={confirm}
         onOpenChange={setConfirm}
         title="Sign out with unsaved changes?"
-        description="Some changes on an open page haven't reached the server yet. If you sign out now, they are lost."
+        description="Some changes haven't reached the server yet. If you sign out now, they are deleted from this device and lost."
         confirmLabel="Sign out anyway"
         busy={busy}
-        onConfirm={() => void signOut()}
+        onConfirm={() => void signOut(true)}
       />
       <Menu>
         <MenuTrigger
@@ -55,7 +61,7 @@ export function UserMenu() {
             Account security
           </MenuItem>
           <MenuSeparator />
-          <MenuItem icon={<LogOut />} disabled={busy} onSelect={requestSignOut}>
+          <MenuItem icon={<LogOut />} disabled={busy} onSelect={() => void requestSignOut()}>
             {busy ? 'Signing out…' : 'Sign out'}
           </MenuItem>
         </MenuContent>

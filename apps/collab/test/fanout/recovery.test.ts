@@ -885,6 +885,124 @@ describe('review findings (§16.2)', () => {
     expect(b.fanout.metrics.watchdogResets).toBe(1);
   });
 
+  it('E1: publishes that fail late (a command timeout): the bus is reconnected, not one document re-subscribed', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub);
+    const b = await node(hub);
+    const ca = await a.open();
+    const cb = await b.open();
+    const publish = b.bus.publish.bind(b.bus);
+    let blackholed = true;
+    // The document's echo is awaited from before the publish, its failure known 60 ms later: in
+    // between, the echo alone is overdue.
+    b.bus.publish = async (channel, message) => {
+      if (!blackholed) return publish(channel, message);
+      await sleep(60);
+      throw new Error('Command timed out');
+    };
+    await para(cb, 'stuck on B');
+    await until(() => b.fanout.metrics.watchdogResets >= 1, 'noticed');
+    expect(b.bus.reconnects).toBe(1);
+    blackholed = false;
+    await until(() => text(ca).includes('stuck on B'), 'caught up');
+    expect(b.logs.some((l) => l.includes('document channel silent'))).toBe(false);
+  });
+
+  it('E1: overdue echoes while every publish fails are one fault: judged at any moment, never per document', async () => {
+    const hub = new MemoryHub();
+    let now = 1_000;
+    const b = await node(hub, { heartbeatMs: 60_000, watchdogMs: 1_000, mono: () => now });
+    const cb = await b.open();
+    await settle();
+    b.bus.publish = async () => {
+      now += 1; // sealing and failing take time: the failure is noted after the echo is armed
+      throw new Error('Command timed out');
+    };
+    await para(cb, 'stuck on B');
+    await settle();
+    const internal = b.fanout as unknown as {
+      watchdog(): boolean;
+      echoWaits: Map<string, number>;
+      failingSince: number;
+    };
+    const armed = internal.echoWaits.get(channelFor(ROOM))!;
+    expect(internal.failingSince).toBeGreaterThan(armed);
+    now = armed + 1_000.5; // the echo is overdue, the failing publishes not quite
+    expect(internal.watchdog()).toBe(false);
+    expect(b.fanout.metrics.watchdogResets).toBe(0);
+    now = internal.failingSince + 1_000.5;
+    expect(internal.watchdog()).toBe(true);
+    expect(b.fanout.metrics.watchdogResets).toBe(1);
+    expect(b.bus.reconnects).toBe(1);
+  });
+
+  for (const publisherToo of [true, false]) {
+    it(`E1: a dead subscriber that looks up (${publisherToo ? 'and publisher' : 'publisher fine'}): a document re-subscribe that can't succeed ends in a reconnect`, async () => {
+      const hub = new MemoryHub();
+      const a = await node(hub);
+      const b = await node(hub);
+      const ca = await a.open();
+      const cb = await b.open();
+      const publish = b.bus.publish.bind(b.bus);
+      const subscribe = b.bus.subscribe.bind(b.bus);
+      const reconnect = b.bus.reconnect.bind(b.bus);
+      let dead = true; // until the connections are replaced
+      const timeout = async () => {
+        await sleep(200); // longer than the watchdog's limit (150 ms)
+        throw new Error('Command timed out');
+      };
+      if (publisherToo) b.bus.publish = (c, m) => (dead ? timeout() : publish(c, m));
+      b.bus.subscribe = (c) => (dead ? timeout() : subscribe(c));
+      b.bus.reconnect = () => {
+        dead = false;
+        reconnect();
+      };
+      b.bus.dropSilently();
+      await para(cb, 'typed on B');
+      await para(ca, 'typed on A');
+      await until(() => b.bus.reconnects >= 1, 'connections replaced', 3_000);
+      await until(
+        () => text(ca) === text(cb) && text(ca).includes('typed on B'),
+        'converged',
+        3_000,
+      );
+      expect(text(cb)).toContain('typed on A');
+      await until(() => b.fanout.health().state === 'ok', 'healthy again');
+    });
+  }
+
+  it('E1: a document re-subscribe that keeps failing while everything else works: the bus is reconnected', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub);
+    const b = await node(hub);
+    const ca = await a.open();
+    const cb = await b.open();
+    const subscribe = b.bus.subscribe.bind(b.bus);
+    const reconnect = b.bus.reconnect.bind(b.bus);
+    let dead = true; // until the connections are replaced
+    b.bus.subscribe = async (channel) => {
+      if (!dead) return subscribe(channel);
+      await sleep(200); // longer than the watchdog's limit (150 ms)
+      throw new Error('Command timed out');
+    };
+    b.bus.reconnect = () => {
+      dead = false;
+      reconnect();
+    };
+    // Heartbeats keep coming back and publishes work, so the watchdog has no reason of its own to
+    // reconnect: only the re-subscribe can notice (whatever the timing).
+    b.bus.dropSilently(channelFor(ROOM));
+    await para(cb, 'typed on B');
+    await para(ca, 'typed on A');
+    await until(() => b.bus.reconnects >= 1, 'connections replaced', 3_000);
+    expect(b.logs.filter((l) => l.includes('no subscription succeeds'))).toHaveLength(1);
+    expect(b.logs.some((l) => l.includes('no longer come back'))).toBe(false);
+    expect(b.logs.some((l) => l.includes('every publish fails'))).toBe(false);
+    await until(() => text(ca) === text(cb) && text(cb).includes('typed on A'), 'converged', 3_000);
+    expect(text(ca)).toContain('typed on B');
+    await until(() => b.fanout.health().state === 'ok', 'healthy again');
+  });
+
   it('E1: a late publish for a document no longer open waits for no echo', async () => {
     const hub = new MemoryHub();
     const a = await node(hub);
