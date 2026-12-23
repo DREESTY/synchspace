@@ -826,6 +826,90 @@ describe('reconnect latency', () => {
   });
 });
 
+/**
+ * A catch-up reply lost with the requester's bus, asked for again within a second (found by the
+ * storm test). The repeat looked identical to the first request and was ignored; another peer's
+ * answer then cleared the requester's catch-up, and an edit stayed missing while all said `ok`.
+ * No heartbeat runs here, so no retry can repair it: only the reply that was asked for again.
+ */
+describe('a lost catch-up reply, asked for again within a second', () => {
+  const quiet = { heartbeatMs: 30_000, watchdogMs: 30_000 };
+
+  it('lost answer: the peer that ignored the repeat still gets the requester’s offline edit', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub, quiet);
+    const b = await node(hub, quiet);
+    const c = await node(hub, quiet);
+    const [ca, cb, cc] = [await a.open(), await b.open(), await c.open()];
+    await para(cb, 'before');
+    await until(() => [ca, cc].every((x) => text(x).includes('before')), 'in step');
+    a.bus.down();
+    await para(ca, 'offline');
+    await settle(); // its publish failed
+    expect(a.fanout.metrics.publishFailures).toBeGreaterThan(0);
+    // A is back and asks; both answer, but A's bus drops again before the answers arrive.
+    const type = (m: Buffer) => m.readUInt8(5);
+    hub.plan = (_ch, m, _from, to) =>
+      to === a.bus && type(m) === MessageType.SYNC_REPLY ? [] : [0];
+    const sent = [b, c].map((n) => n.fanout.metrics.syncRepliesSent);
+    a.bus.restore();
+    await until(
+      () => [b, c].every((n, i) => n.fanout.metrics.syncRepliesSent > sent[i]!),
+      'both answered',
+    );
+    a.bus.down();
+    // C's copy changes and B hasn't heard: B's answer would be identical, C's is not.
+    hub.plan = (_ch, m, from, to) =>
+      from === c.bus && to === b.bus && type(m) === MessageType.UPDATE ? [] : [0];
+    await para(cc, 'meanwhile');
+    await settle();
+    a.bus.restore();
+    await until(() => text(cc).includes('offline'), 'C has it');
+    await until(() => text(cb).includes('offline'), 'B has it too', 3_000);
+    await until(() => new Set([ca, cb, cc].map(text)).size === 1, 'converged');
+    expect(a.fanout.metrics.syncRetries).toBe(0);
+  });
+
+  it('lost delta: the second half whose publish failed is sent when the peer answers again', async () => {
+    const hub = new MemoryHub();
+    const a = await node(hub, quiet);
+    const b = await node(hub, quiet);
+    const [ca, cb] = [await a.open(), await b.open()];
+    await para(cb, 'before');
+    await until(() => text(ca).includes('before'), 'in step');
+    a.bus.down();
+    await para(ca, 'offline');
+    await settle();
+    // B's budget window begins well before A asks, so B's held answer reaches A within a second of
+    // the lost delta (else that limit would have run out by then).
+    await sleep(1_050);
+    await outsider(hub.connect()).send(
+      MessageType.SYNC_REQUEST,
+      ROOM,
+      encodeSyncRequest(Y.encodeStateVector(new Y.Doc())),
+    );
+    await sleep(500);
+    // B's answer reaches A, whose bus drops as it publishes what B lacks.
+    const publish = a.bus.publish.bind(a.bus);
+    let lost = 0;
+    a.bus.publish = async (channel, message) => {
+      if (lost === 0 && message.readUInt8(5) === MessageType.SYNC_REPLY) {
+        lost++;
+        a.bus.down();
+      }
+      return publish(channel, message);
+    };
+    a.bus.restore();
+    await until(() => lost === 1 && !a.bus.up, 'the delta is lost');
+    await settle();
+    expect(text(cb)).not.toContain('offline');
+    a.bus.restore();
+    await until(() => text(cb).includes('offline'), 'B has it', 4_000);
+    expect(text(ca)).toBe(text(cb));
+    expect(a.fanout.metrics.syncRetries).toBe(0);
+  });
+});
+
 /** Regression tests for the independent review of M2d (spec §16.2). */
 describe('review findings (§16.2)', () => {
   it('E1: subscriptions gone while the connection looks fine: the watchdog reconnects', async () => {
