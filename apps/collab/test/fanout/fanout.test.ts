@@ -1,6 +1,6 @@
 import { type DirectConnection, type Extension, Hocuspocus } from '@hocuspocus/server';
 import pino from 'pino';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import { validateUpdate } from '../../src/content/validate-update.js';
@@ -57,6 +57,7 @@ interface Node {
 
 const nodes: Node[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const n of nodes.splice(0)) {
     for (const c of n.conns) await c.disconnect().catch(() => {});
     await n.fanout.stop().catch(() => {});
@@ -1458,6 +1459,123 @@ describe('review fixes', () => {
     expect(a.fanout.metrics.syncRepliesSent).toBe(2); // ≈12 KB each, 32 KB a second
     expect(a.fanout.metrics.syncRepliesThrottled).toBe(1);
   });
+
+  // A repeated request is genuine (the replay guard refuses copies): the first reply was lost with
+  // the requester's bus. Fake timers and clock: every branch is reached on any machine.
+  it.each(['answer', 'delta'] as const)(
+    'an identical %s within a second is held over to the window’s end, not dropped, and sent once',
+    async (kind) => {
+      const hub = new MemoryHub();
+      const a = node(hub);
+      const ca = await a.open();
+      await para(ca, 'A');
+      await settle();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      const attempts = vi.spyOn(
+        a.fanout as unknown as { answerSync(): void; sendDelta(): void },
+        kind === 'answer' ? 'answerSync' : 'sendDelta',
+      );
+      const peer = new Outsider(hub.connect());
+      const empty = Y.encodeStateVector(new Y.Doc());
+      const nothing = Y.encodeStateAsUpdate(new Y.Doc());
+      const ask = async () => {
+        if (kind === 'answer') {
+          await peer.send(MessageType.SYNC_REQUEST, ROOM, encodeSyncRequest(empty));
+        } else {
+          const reply = encodeSyncReply(a.fanout.sender.id, nothing, empty);
+          await peer.send(MessageType.SYNC_REPLY, ROOM, reply);
+        }
+        await settle();
+      };
+      await ask();
+      expect(sentReplies(a)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(400);
+      await ask();
+      expect(sentReplies(a)).toHaveLength(1);
+      expect(a.fanout.metrics.syncRepliesPostponed).toBe(1);
+      expect(a.fanout.metrics.syncRepliesThrottled).toBe(0); // the budget was not the reason
+      await vi.advanceTimersByTimeAsync(590);
+      expect(sentReplies(a)).toHaveLength(1);
+      expect(attempts).toHaveBeenCalledTimes(2); // waiting, not trying again and again
+      await vi.advanceTimersByTimeAsync(20);
+      expect(sentReplies(a)).toHaveLength(2);
+      expect(decodeTarget(sentReplies(a)[1]!).equals(peer.sender.id)).toBe(true);
+      expect(shownBy(sentReplies(a)[1]!)).toContain('A');
+      // And that is all: nothing is held or sent again.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sentReplies(a)).toHaveLength(2);
+      expect(attempts).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each(['answer', 'delta'] as const)(
+    'repeated and invented requests (%s) stay within the reply budgets, and replies end when they do',
+    async (kind) => {
+      const hub = new MemoryHub();
+      const a = node(hub);
+      const ca = await a.open();
+      await para(ca, 'A');
+      await settle();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      const attempts = vi.spyOn(
+        a.fanout as unknown as { answerSync(): void; sendDelta(): void },
+        kind === 'answer' ? 'answerSync' : 'sendDelta',
+      );
+      const spy = hub.connect();
+      const repeating = new Outsider(spy);
+      const empty = Y.encodeStateVector(new Y.Doc());
+      const nothing = Y.encodeStateAsUpdate(new Y.Doc());
+      const ask = (o: Outsider) =>
+        kind === 'answer'
+          ? o.send(MessageType.SYNC_REQUEST, ROOM, encodeSyncRequest(empty))
+          : o.send(
+              MessageType.SYNC_REPLY,
+              ROOM,
+              encodeSyncReply(a.fanout.sender.id, nothing, empty),
+            );
+      const held = (
+        internals(a.fanout).rooms.get(ROOM) as { postponedReplies: Map<string, unknown> }
+      ).postponedReplies;
+      // Windows start with the first reply; each step below stays inside one.
+      const window = async (work: () => Promise<void>) => {
+        const before = sentReplies(a).length;
+        await work();
+        await settle();
+        const sent = sentReplies(a).slice(before);
+        const toRepeating = sent.filter((m) => decodeTarget(m).equals(repeating.sender.id));
+        expect(sent.length).toBeLessThanOrEqual(8); // the document's budget
+        expect(toRepeating.length).toBeLessThanOrEqual(3); // one sender's share of it
+        expect(held.size).toBeLessThanOrEqual(32);
+        return sent.length;
+      };
+      // One sender alone, repeating the same request 20 times.
+      await window(async () => {
+        for (let i = 0; i < 20; i++) await ask(repeating);
+      });
+      expect(held.size).toBe(1); // however often it asked
+      for (let w = 0; w < 3; w++) {
+        const sent = await window(async () => {
+          await vi.advanceTimersByTimeAsync(1_001);
+          for (let i = 0; i < 20; i++) {
+            await ask(repeating);
+            await ask(new Outsider(spy)); // an invented id
+          }
+        });
+        expect(sent).toBe(8);
+      }
+      // Nobody asks any more: what is held goes out within the budget, then silence.
+      let windows = 0;
+      while (held.size > 0) {
+        expect(++windows).toBeLessThanOrEqual(5); // 32 held, 8 a second
+        await window(() => vi.advanceTimersByTimeAsync(1_001).then(() => undefined));
+      }
+      const total = sentReplies(a).length;
+      const tries = attempts.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sentReplies(a)).toHaveLength(total);
+      expect(attempts).toHaveBeenCalledTimes(tries);
+    },
+  );
 
   it('D5: throttle tables forget old requesters', async () => {
     const hub = new MemoryHub();

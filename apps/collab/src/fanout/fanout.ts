@@ -386,7 +386,7 @@ interface Room {
   lastSyncRequest: number;
   /**
    * (requester, its state vector, our version) → when we last replied, for the 1/s limit: only a
-   * reply that would be the same is suppressed (M2d: a requester that reconnects within a second,
+   * reply that would be the same is held over (M2d: a requester that reconnects within a second,
    * or a document that changed, gets its answer).
    */
   repliedAt: Map<string, number>;
@@ -1046,7 +1046,10 @@ export class Fanout implements Extension {
     const key = replyKey(requester, stateVector, room.version);
     const now = this.mono();
     if (now - (room.repliedAt.get(key) ?? Number.NEGATIVE_INFINITY) < SYNC_REPLY_INTERVAL_MS) {
-      return;
+      // Asked again: the first answer was lost with the requester's bus (a copy of its request is
+      // refused as a replay). Held over, not dropped: another peer's answer clears its catch-up.
+      room.repliedAt.delete(key); // or the held answer would be held again, over and over
+      return this.postponeReply(room, 'answer', requester, stateVector);
     }
     if (!this.takeReplySlot(room, requester.toString('hex'))) {
       return this.postponeReply(room, 'answer', requester, stateVector);
@@ -1104,7 +1107,8 @@ export class Fanout implements Extension {
     const key = replyKey(peer, stateVector, room.version);
     const now = this.mono();
     if (now - (room.deltaSentAt.get(key) ?? Number.NEGATIVE_INFINITY) < SYNC_REPLY_INTERVAL_MS) {
-      return;
+      room.deltaSentAt.delete(key); // the last one may have been lost: held over (see answerSync)
+      return this.postponeReply(room, 'delta', peer, stateVector);
     }
     if (!this.takeReplySlot(room, peer.toString('hex'))) {
       return this.postponeReply(room, 'delta', peer, stateVector);
