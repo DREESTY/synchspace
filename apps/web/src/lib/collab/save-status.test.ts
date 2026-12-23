@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { canStillSave, deriveStatus, describeStatus, type StatusInput } from './save-status';
+import {
+  canStillSave,
+  deriveLocal,
+  deriveStatus,
+  describeStatus,
+  type StatusInput,
+} from './save-status';
 
 const base: StatusInput = {
   online: true,
@@ -86,5 +92,34 @@ describe('describeStatus', () => {
     expect(describeStatus('lost-access', 0, 'access-revoked').label).not.toBe(
       describeStatus('lost-access', 0, 'document-deleted').label,
     );
+  });
+});
+
+describe('deriveLocal (Phase 6 M2)', () => {
+  it('off without a store; nothing to say without pending changes', () => {
+    expect(deriveLocal({ mode: 'off', unstored: 3 }, 3)).toBe('off');
+    expect(deriveLocal({ mode: 'active', unstored: 0 }, 0)).toBe('none');
+    expect(deriveLocal({ mode: 'failed', unstored: 2 }, 0)).toBe('none');
+  });
+
+  it('stored only when every change made here is confirmed written', () => {
+    expect(deriveLocal({ mode: 'active', unstored: 0 }, 2)).toBe('stored');
+    expect(deriveLocal({ mode: 'active', unstored: 1 }, 2)).toBe('saving');
+    expect(deriveLocal({ mode: 'opening', unstored: 0 }, 1)).toBe('saving');
+  });
+
+  it('failed while some waiting change is not stored', () => {
+    expect(deriveLocal({ mode: 'failed', unstored: 1 }, 1)).toBe('failed');
+    // A failed write of the server's updates only: every change made here is stored.
+    expect(deriveLocal({ mode: 'failed', unstored: 0 }, 1)).toBe('stored');
+  });
+
+  it('never turns "Saved" into anything else, nor anything into "Saved"', () => {
+    for (const local of ['off', 'none', 'saving', 'stored', 'failed'] as const) {
+      expect(describeStatus('saved', 0, undefined, undefined, local).label).toBe('Saved');
+      for (const status of ['offline', 'reconnecting', 'connecting', 'saving', 'error'] as const) {
+        expect(describeStatus(status, 1, undefined, undefined, local).label).not.toMatch(/Saved/);
+      }
+    }
   });
 });

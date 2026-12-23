@@ -95,6 +95,9 @@ const NO_SNAPSHOT: CollabSnapshot = {
   loaded: false,
   closed: undefined,
   why: undefined,
+  local: 'off',
+  localError: null,
+  restored: false,
 };
 
 function BoundEditor({
@@ -275,6 +278,8 @@ function BoundEditor({
           pending={snap.pending}
           closed={snap.closed}
           why={snap.why}
+          local={snap.local}
+          localError={snap.localError}
         />
       </div>
 
@@ -288,7 +293,9 @@ function BoundEditor({
         >
           Your session ended
           {snap.pending
-            ? `, so ${snap.pending} change${snap.pending === 1 ? '' : 's'} couldn't be saved. ${snap.pending === 1 ? 'It is' : 'They are'} lost when you leave this page`
+            ? snap.local === 'stored'
+              ? `, so ${snap.pending} change${snap.pending === 1 ? '' : 's'} couldn't be saved yet. ${snap.pending === 1 ? 'It is' : 'They are'} stored on this device and sent after you sign in again`
+              : `, so ${snap.pending} change${snap.pending === 1 ? '' : 's'} couldn't be saved. ${snap.pending === 1 ? 'It is' : 'They are'} lost when you leave this page`
             : ''}
           .{' '}
           <Link href="/login" className="font-medium underline">
@@ -305,8 +312,12 @@ function BoundEditor({
         }}
         className="relative"
       >
-        {!snap.loaded && <EditorSkeleton />}
-        <EditorContent editor={editor} className={snap.loaded ? undefined : 'hidden'} />
+        {/* This device's copy shows (read-only) until the server's arrives (Phase 6 M2). */}
+        {!snap.loaded && !snap.restored && <EditorSkeleton />}
+        <EditorContent
+          editor={editor}
+          className={snap.loaded || snap.restored ? undefined : 'hidden'}
+        />
         {editor && editable && (
           <SlashMenu editor={editor} keyHandler={slashHandler} container={container} />
         )}

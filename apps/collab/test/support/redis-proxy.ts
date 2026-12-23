@@ -10,6 +10,8 @@ type Mode = 'open' | 'blackhole' | 'cut' | 'mute-subscribers';
  * - `cut()`: every connection is closed and new ones are refused (Redis down);
  * - `muteSubscribers()`: connections named `*-sub` (ioredis sends `CLIENT SETNAME`) receive
  *   nothing; everything else flows. Their subscriptions are silently useless: a silent loss;
+ * - `strand()`: the connections open now go dead as in a blackhole, for good, while new ones work
+ *   (a peer or NAT that forgot them): only the client replacing them helps;
  * - `restore()`: traffic flows again (connections that were blackholed are closed first, since
  *   bytes were dropped mid-stream; the client reconnects and re-subscribes).
  */
@@ -17,6 +19,9 @@ export class RedisProxy {
   private server: net.Server | undefined;
   private mode: Mode = 'open';
   private readonly pairs = new Set<[net.Socket, net.Socket]>();
+  /** Connections that pass nothing any more, whatever the mode. */
+  private readonly stranded = new WeakSet<net.Socket>();
+  private readonly subscribers = new WeakSet<net.Socket>();
   port = 0;
 
   constructor(
@@ -54,10 +59,15 @@ export class RedisProxy {
     this.pairs.add(pair);
     let subscriber = false;
     client.on('data', (chunk: Buffer) => {
-      if (chunk.includes('-sub')) subscriber = true; // its CLIENT SETNAME
+      if (chunk.includes('-sub')) {
+        subscriber = true; // its CLIENT SETNAME
+        this.subscribers.add(client);
+      }
+      if (this.stranded.has(client)) return;
       if (this.mode === 'open' || this.mode === 'mute-subscribers') upstream.write(chunk);
     });
     upstream.on('data', (chunk: Buffer) => {
+      if (this.stranded.has(client)) return;
       if (this.mode === 'open' || (this.mode === 'mute-subscribers' && !subscriber)) {
         client.write(chunk);
       }
@@ -79,6 +89,12 @@ export class RedisProxy {
 
   blackhole(): void {
     this.mode = 'blackhole';
+  }
+
+  strand(which: 'all' | 'subscribers' = 'all'): void {
+    for (const [client] of this.pairs) {
+      if (which === 'all' || this.subscribers.has(client)) this.stranded.add(client);
+    }
   }
 
   cut(): void {

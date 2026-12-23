@@ -1588,6 +1588,7 @@ export class Fanout implements Extension {
     }
     const run = (async () => {
       const losses = this.losses;
+      const since = this.mono();
       for (let attempt = 0; !this.stopped && this.losses === losses; attempt++) {
         try {
           await this.withTimeout(
@@ -1599,6 +1600,15 @@ export class Fanout implements Extension {
           );
         } catch {
           this.metrics.resubscribeFailures++;
+          // The watchdog doesn't run while degraded, so this must notice a dead connection itself:
+          // one that looks up but acknowledges no subscription for the watchdog's limit would
+          // otherwise be retried for as long as the socket stays open (Phase 6 PR review).
+          if (this.losses === losses && this.opts.bus.up && this.mono() - since > this.watchdogMs) {
+            this.resetBus(
+              'fan-out: the bus looks up but no subscription succeeds; reconnecting it',
+            );
+            return;
+          }
           await sleep(jitteredBackoffMs(attempt + 1, 100, RESUBSCRIBE_MAX_BACKOFF_MS));
           continue;
         }
@@ -1703,25 +1713,23 @@ export class Fanout implements Extension {
    * blackhole), or every publish fails for as long while the connections look up (a blackhole:
    * commands time out, nothing closes), the bus is treated as lost: the subscriber reconnects and everything is
    * re-subscribed and caught up (§16.2 E1). Control: within 3 heartbeat periods; a document:
-   * within 3 periods of a publish there (at worst one anti-entropy round later).
+   * within 3 periods of a publish there (at worst one anti-entropy round later). While every
+   * publish fails, no document is judged by its echo: Redis never had the message, and that echo is
+   * overdue slightly before the failure is (it is awaited from before the publish).
    */
   private watchdog(): boolean {
     const now = this.mono();
     const limit = this.watchdogMs;
     const late = (since: number | undefined) => since !== undefined && now - since > limit;
     if (late(this.echoWaits.get(CONTROL_CHANNEL)) || late(this.failingSince)) {
-      this.metrics.watchdogResets++;
-      this.opts.logger.warn(
+      this.resetBus(
         late(this.failingSince)
           ? 'fan-out: every publish fails although the bus looks up; reconnecting it'
           : 'fan-out: own messages no longer come back; reconnecting the bus',
       );
-      this.echoWaits.clear();
-      this.failingSince = undefined;
-      this.onBusLost();
-      this.opts.bus.reconnect();
       return true;
     }
+    if (this.failingSince !== undefined) return false;
     for (const room of this.rooms.values()) {
       if (room.state !== 'open' || !late(this.echoWaits.get(room.channel))) continue;
       this.metrics.watchdogResets++;
@@ -1739,6 +1747,16 @@ export class Fanout implements Extension {
     }
     if (this.degraded) void this.resubscribe();
     return this.degraded;
+  }
+
+  /** Treats a bus that looks up as lost, and replaces its connections. */
+  private resetBus(why: string): void {
+    this.metrics.watchdogResets++;
+    this.opts.logger.warn(why);
+    this.echoWaits.clear();
+    this.failingSince = undefined;
+    this.onBusLost();
+    this.opts.bus.reconnect();
   }
 
   /**

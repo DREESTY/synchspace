@@ -15,6 +15,32 @@ export type SaveStatus =
   | 'lost-access' // the server closed the page for us (access revoked, deleted)
   | 'signed-out'; // the session ended; the server won't take changes until sign-in
 
+/**
+ * Where changes not yet saved to the server stand on this device (Phase 6 M2). Shown next to the
+ * server status, never instead of "Saved": being stored here is not being saved.
+ */
+export type LocalStatus =
+  | 'off' // nothing is stored on this device (no IndexedDB here): keep the tab open
+  | 'none' // nothing is waiting for the server
+  | 'saving' // some changes made here are still being written to this device
+  | 'stored' // every change waiting for the server is stored on this device
+  | 'failed'; // storing on this device failed: some waiting changes exist only in this tab
+
+/** How the page's local copy is doing (see DocPersistence). */
+export type LocalInput = {
+  mode: 'off' | 'opening' | 'active' | 'failed';
+  /** Changes made here not yet confirmed stored on this device. */
+  unstored: number;
+};
+
+export function deriveLocal(local: LocalInput, pending: number): LocalStatus {
+  if (local.mode === 'off') return 'off';
+  if (pending === 0) return 'none';
+  if (local.mode === 'failed') return local.unstored > 0 ? 'failed' : 'stored';
+  if (local.mode === 'opening' || local.unstored > 0) return 'saving';
+  return 'stored';
+}
+
 /** Server close reasons after which the page must not reconnect (ARCHITECTURE §4a). */
 export const TERMINAL_CLOSE_REASONS = ['access-revoked', 'not-found', 'document-deleted'] as const;
 export type TerminalCloseReason = (typeof TERMINAL_CLOSE_REASONS)[number];
@@ -71,34 +97,72 @@ export function describeStatus(
   pending: number,
   closed?: TerminalCloseReason,
   why?: CannotSaveReason,
+  local: LocalStatus = 'off',
+  localError?: string | null,
 ): { label: string; detail: string } {
   const changes = `${pending} change${pending === 1 ? '' : 's'}`;
+  const waiting =
+    pending > 0 && ['connecting', 'saving', 'offline', 'reconnecting', 'error'].includes(status);
+  // Storing on this device failed while changes wait for the server: that comes first.
+  if (waiting && local === 'failed') {
+    const reason =
+      localError === 'quota'
+        ? 'storage on this device is full'
+        : 'storage on this device is unavailable';
+    const sync =
+      status === 'saving'
+        ? 'They are being sent to the server now.'
+        : status === 'offline'
+          ? 'They are sent when you are back online.'
+          : 'They are sent once reconnected.';
+    return {
+      label: 'Storage failed',
+      detail: `Changes couldn't be stored on this device (${reason}). ${changes} not saved to the server yet: keep this tab open. ${sync}`,
+    };
+  }
+  const where =
+    local === 'stored'
+      ? 'stored on this device'
+      : local === 'saving'
+        ? 'saving on this device…'
+        : null;
+  const keep =
+    local === 'stored'
+      ? `${changes} stored on this device, not saved to the server yet.`
+      : local === 'saving'
+        ? `${changes} being stored on this device, not saved to the server yet.`
+        : `${changes} not saved yet. Keep this tab open:`;
   switch (status) {
     case 'connecting':
-      return { label: 'Connecting…', detail: 'Opening the page.' };
+      return pending && where
+        ? { label: `Connecting · ${where}`, detail: `${keep} They are sent once connected.` }
+        : { label: 'Connecting…', detail: 'Opening the page.' };
     case 'saving':
-      return { label: 'Saving…', detail: `${changes} on the way to the server.` };
+      return {
+        label: 'Syncing…',
+        detail: `${changes} on the way to the server.${local === 'stored' ? ' They are stored on this device meanwhile.' : ''}`,
+      };
     case 'saved':
-      return { label: 'Saved', detail: 'Every change is stored on the server.' };
+      return { label: 'Saved', detail: 'Every change is saved to the server.' };
     case 'offline':
-      return {
-        label: 'Offline',
-        detail: pending
-          ? `${changes} not saved yet. Keep this tab open: they are sent when you are back online.`
-          : 'You are offline. Changes you make are sent when you are back online.',
-      };
+      if (!pending)
+        return {
+          label: 'Offline',
+          detail: 'You are offline. Changes you make are sent when you are back online.',
+        };
+      return where
+        ? { label: `Offline · ${where}`, detail: `${keep} They are sent when you are back online.` }
+        : { label: 'Offline', detail: `${keep} they are sent when you are back online.` };
     case 'reconnecting':
-      return {
-        label: 'Reconnecting…',
-        detail: pending
-          ? `${changes} not saved yet. Keep this tab open: they are sent once reconnected.`
-          : 'Trying to reach the server again.',
-      };
+      if (!pending) return { label: 'Reconnecting…', detail: 'Trying to reach the server again.' };
+      return where
+        ? { label: `Reconnecting · ${where}`, detail: `${keep} They are sent once reconnected.` }
+        : { label: 'Reconnecting…', detail: `${keep} they are sent once reconnected.` };
     case 'error':
       return {
-        label: 'Not saved',
+        label: 'Sync failed',
         detail: pending
-          ? `${changes} not saved yet. Still retrying; keep this tab open.`
+          ? `${changes} not saved to the server yet. Still retrying; ${local === 'stored' ? 'they are stored on this device.' : 'keep this tab open.'}`
           : 'Something went wrong while saving.',
       };
     case 'cannot-save': {
@@ -122,6 +186,12 @@ export function describeStatus(
             detail: "You don't have access to this page anymore.",
           };
     case 'signed-out':
-      return { label: 'Signed out', detail: 'Sign in again to keep editing.' };
+      return {
+        label: 'Signed out',
+        detail:
+          pending && local === 'stored'
+            ? `Sign in again to keep editing. ${changes} stored on this device are sent after you sign in.`
+            : 'Sign in again to keep editing.',
+      };
   }
 }

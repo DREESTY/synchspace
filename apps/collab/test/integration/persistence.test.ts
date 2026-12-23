@@ -152,6 +152,50 @@ describe('persistence', () => {
     }
   });
 
+  it('counts a write still in progress as unsaved: 0 only after COMMIT, through repeated failures', async () => {
+    const f = await fixture();
+    const pool = new FaultyPool();
+    try {
+      const s = await start({}, pool);
+      const r = s.room(f.workspaceId, f.documentId);
+      const a = await editor(s, f);
+      a.type('before ');
+      await a.waitPersisted();
+      const acks = a.persistedAcks();
+
+      pool.failing = true;
+      a.type('during', 7);
+      await waitFor(() => s.app.metrics.persistFailures >= 2, 5_000, 'failed and retried stores');
+      expect(s.app.persistence.unsaved(r)).toBeGreaterThan(0);
+
+      // The database is back but slow: the retry's COMMIT is held, so nothing is committed yet.
+      let release!: () => void;
+      pool.holdCommit = new Promise<void>((done) => (release = done));
+      const from = pool.statements.length;
+      pool.failing = false;
+      await waitFor(
+        () => pool.statements.slice(from).includes('COMMIT'),
+        5_000,
+        'the retry reaching COMMIT',
+      );
+      await sleep(100); // several polling periods with the write in progress
+      expect(s.app.persistence.unsaved(r)).toBeGreaterThan(0);
+      expect(a.persistedAcks()).toBe(acks);
+      expect(await storedText(f.documentId)).toBe('before ');
+
+      release();
+      pool.holdCommit = undefined;
+      await waitFor(() => s.app.persistence.unsaved(r) === 0, 5_000, 'committed');
+      // Once it reads 0, the database already has it.
+      expect(await storedText(f.documentId)).toBe('before during');
+      await a.waitPersisted();
+    } finally {
+      await Promise.all(running.map((r) => r.stop().catch(() => {})));
+      running = [];
+      await pool.end();
+    }
+  });
+
   it('loses nothing when the server stops while the database is down: the client resends what was never acknowledged', async () => {
     const f = await fixture();
     const pool = new FaultyPool();
