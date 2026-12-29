@@ -128,12 +128,70 @@ describe('refusing a page', () => {
   it('does nothing when the page was stored again since the question was asked', async () => {
     const s = await open();
     const { text, updates } = await editedPage(s);
-    const asked = (await s.listDocs())[0]!.updatedAt;
+    const asked = (await s.listCopies())[0]!.revision;
     clock += 5;
     text.insert(0, 'New. ');
     await s.appendUpdate('d1', 'w1', updates[1]!, true);
     expect(await s.refuse('d1', { ...lost, unchangedSince: asked })).toBe('changed');
     expect((await s.loadDoc('d1'))!.updates).toHaveLength(3);
+  });
+
+  describe('a change is noticed whatever the clock and the size say', () => {
+    const same = new Uint8Array([0, 0]); // a valid, empty Yjs update: always the same size
+    const seen = async (s: LocalUserStore) => (await s.listCopies())[0]!;
+
+    it('deleted and stored again: same time, row count and size', async () => {
+      const s = await open();
+      await s.appendUpdate('d1', 'w1', same, false);
+      const before = await seen(s);
+      await s.deleteDoc('d1', { discardUnsynced: false });
+      await s.appendUpdate('d1', 'w1', same, false);
+      const after = await seen(s);
+      expect(after.record).toEqual(before.record); // nothing in the record tells them apart
+      expect(await s.refuse('d1', { ...lost, unchangedSince: before.revision })).toBe('changed');
+      expect(await s.refuse('d1', { ...lost, unchangedSince: after.revision })).toBe('none');
+    });
+
+    it('stored again with the clock set back', async () => {
+      const s = await open();
+      await s.appendUpdate('d1', 'w1', same, false);
+      const { revision } = await seen(s);
+      clock -= 5;
+      await s.appendUpdate('d1', 'w1', same, false);
+      expect(await s.refuse('d1', { ...lost, unchangedSince: revision })).toBe('changed');
+    });
+
+    it('two tabs at the same moment: the later one sees what the earlier did', async () => {
+      const a = await open();
+      const b = await open();
+      await a.appendUpdate('d1', 'w1', same, false);
+      const first = (await seen(a)).revision;
+      const [, outcome] = await Promise.all([
+        b.appendUpdate('d1', 'w1', same, true),
+        a.refuse('d1', { ...lost, unchangedSince: first }),
+      ]);
+      expect(outcome).toBe('changed');
+      expect((await a.loadDoc('d1'))!.updates).toHaveLength(2);
+
+      const second = (await seen(a)).revision;
+      const [gone] = await Promise.all([
+        a.refuse('d1', { ...lost, unchangedSince: second }),
+        b.appendUpdate('d1', 'w1', same, true),
+      ]);
+      expect(gone).not.toBe('changed');
+      expect((await a.loadDoc('d1'))!.updates).toHaveLength(1); // stored after: not touched
+    });
+
+    it('other pages, reading and acknowledgements are not a change', async () => {
+      const s = await open();
+      await s.appendUpdate('d1', 'w1', same, false);
+      const { revision } = await seen(s);
+      await s.appendUpdate('d2', 'w1', same, false);
+      await s.touchDoc('d1');
+      await s.loadDoc('d1');
+      expect((await seen(s)).revision).toEqual(revision);
+      expect(await s.refuse('d1', { ...lost, unchangedSince: revision })).toBe('none');
+    });
   });
 
   it('a whole copy set aside earlier is reduced to the user’s edits', async () => {

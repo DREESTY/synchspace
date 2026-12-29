@@ -900,8 +900,10 @@ app can start offline, so it belongs to M7, with `lastVerifiedAt`.
   nothing to show them on. Images and files are named, not kept.
 - The recovered text of a paragraph edited in the middle is a fragment: the text around it is not
   kept.
-- If the record of refused edits can't be read (a failing disk), a second tab holding them could
-  still send them. The server then decides as for any edit.
+- **Security/reliability limitation, open:** if the record of refused edits can't be read (a failing
+  disk), a second tab holding them could still send them. The server then decides as for any edit, so
+  no permission is bypassed, but if edit access was given back they reach the page. A fail-closed
+  fix is proposed separately and needs the owner's approval.
 - If the device can store nothing at all, refused edits are lost when the tab closes despite the
   warning.
 - A copy compacted before M4 without any acknowledgement can't tell the user's text from the page's:
@@ -932,3 +934,10 @@ stored rows once instance A has saved, but instance B saves its own copy of the 
 its own timer, and that row can land after the count. Delaying B's timer in a throwaway copy of the
 test reproduces the failure; both rows then hold only the valid text, and the invalid content is not
 stored. The test is unchanged: fixing it is for the owner to decide.
+
+**Found by CI after that** (run #38, one new M4 test): whether another tab had stored to a page while
+the server was asked was judged by a timestamp, so a change in the same millisecond went unnoticed.
+The page's copy could then be deleted without asking again; unsaved edits were still set aside. The
+test's fake clock never reached the store, which hid this locally. Now the keys of the stored rows
+are compared: the database never uses one twice, so no clock or size matters. Tests cover the same
+millisecond, a clock set back, equal size, and two tabs at once. Web tests afterwards: 491/491.

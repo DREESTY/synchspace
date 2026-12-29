@@ -73,6 +73,16 @@ type UpdateRow = {
 type RefusalRow = { key: string; refusals: Refusal[] };
 const refusalKey = (docId: string) => `refused:${docId}`;
 
+/**
+ * Exactly what is stored of a page: the keys of its rows. The database numbers rows itself and
+ * never uses a number twice, and what a row holds never changes. So the same keys mean the same
+ * content, whatever the clock says, however large it is, and even if it was deleted and stored
+ * again meanwhile.
+ */
+export type Revision = readonly IDBValidKey[];
+const sameRevision = (a: Revision, b: Revision) =>
+  a.length === b.length && a.every((k, i) => k === b[i]);
+
 /** Something set aside, as its owner sees it. */
 export type SetAsideDoc = {
   id: string;
@@ -97,8 +107,8 @@ export type RefuseOptions = {
    * (typed in another tab) stay with its copy, to be sent, unless they build on refused ones.
    */
   onlyPending?: boolean;
-  /** Do nothing if the stored copy changed since this time (its record's `updatedAt`). */
-  unchangedSince?: number;
+  /** Do nothing if what is stored is no longer exactly this (from `listCopies`). */
+  unchangedSince?: Revision;
   /** A whole copy set aside earlier, to reduce, instead of the page's own copy. */
   from?: string;
 };
@@ -653,7 +663,7 @@ export class LocalUserStore {
         let outcome: RefuseOutcome = 'none';
         rows.onsuccess = guard(() => {
           const record = rec.result as DocRecord | undefined;
-          if (opts.unchangedSince !== undefined && record?.updatedAt !== opts.unchangedSince) {
+          if (opts.unchangedSince && (!record || !sameRevision(keys.result, opts.unchangedSince))) {
             outcome = 'changed';
             return;
           }
@@ -859,6 +869,23 @@ export class LocalUserStore {
     return runTransaction(this.db, 'docs', 'readonly', (tx) => {
       const r = tx.objectStore('docs').getAll();
       return () => r.result as DocRecord[];
+    });
+  }
+
+  /** As `listDocs`, each with the revision of what is stored, read in the same transaction. */
+  async listCopies(): Promise<{ record: DocRecord; revision: Revision }[]> {
+    this.guard();
+    return runTransaction(this.db, ['docs', 'updates'], 'readonly', (tx, guard) => {
+      const recs = tx.objectStore('docs').getAll();
+      let found: { record: DocRecord; keys: IDBRequest<IDBValidKey[]> }[] = [];
+      recs.onsuccess = guard(() => {
+        const rows = tx.objectStore('updates').index('doc');
+        found = (recs.result as DocRecord[]).map((record) => ({
+          record,
+          keys: rows.getAllKeys(record.docId),
+        }));
+      });
+      return () => found.map(({ record, keys }) => ({ record, revision: keys.result }));
     });
   }
 

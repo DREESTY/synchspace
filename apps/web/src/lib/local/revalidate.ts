@@ -47,9 +47,9 @@ export async function revalidateLocalCopies(deps: RevalidateDeps): Promise<Reval
     setAside: false,
   };
   // A page's own copy, and whole copies of it set aside earlier. What `refuse` kept isn't a copy.
-  const copies = (await store.listDocs()).filter((d) => !d.reduced);
+  const copies = (await store.listCopies()).filter((c) => !c.record.reduced);
   const answers = new Map<string, Verdict>();
-  for (const copy of copies) {
+  for (const { record: copy, revision } of copies) {
     const { workspaceId } = copy;
     const docId = pageOf(copy);
     if (isOpen(docId)) continue;
@@ -80,7 +80,7 @@ export async function revalidateLocalCopies(deps: RevalidateDeps): Promise<Reval
       reason: 'not-found',
       workspaceId,
       // Stored again since we listed it (another tab has it open): not on this answer.
-      unchangedSince: copy.updatedAt,
+      unchangedSince: revision,
       ...(copy.docId === docId ? {} : { from: copy.docId }),
     });
     if (outcome === 'changed') result.complete = false;

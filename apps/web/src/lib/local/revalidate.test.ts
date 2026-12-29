@@ -6,11 +6,15 @@ import { revalidateLocalCopies, verdictOf, type RevalidateDeps } from './revalid
 import { LocalUserStore } from './user-store';
 
 let store: LocalUserStore;
+/** The store's own clock: it stands still unless a test moves it. */
+let clock: number;
 beforeEach(async () => {
+  clock = 1;
   store = (await LocalUserStore.open({
     factory: new IDBFactory(),
     userId: 'u',
     create: () => true,
+    now: () => clock,
   }))!;
 });
 const update = (text: string) => {
@@ -125,16 +129,23 @@ describe('late answers and other tabs', () => {
     expect(await held()).toEqual(['d1']);
   });
 
-  it('a page another tab stored to while we asked is kept', async () => {
-    vi.spyOn(Date, 'now').mockReturnValue(1);
+  it.each([
+    ['later', 2],
+    ['in the same millisecond', 1],
+    ['with the clock set back', 0],
+  ])('a page another tab stored to while we asked is kept (%s)', async (_, at) => {
     await keep('d1');
     const r = await run(async () => {
-      vi.spyOn(Date, 'now').mockReturnValue(2);
+      clock = at;
       await keep('d1', true);
       return page404;
     });
     expect(r.complete).toBe(false);
     expect((await store.loadDoc('d1'))!.updates).toHaveLength(2);
+    expect((await store.loadDoc('d1'))!.record.updatedAt).toBe(at); // the clock really was that
+    // Asked again, with nothing stored meanwhile: now it goes, and the edits are kept.
+    expect(await run(() => page404)).toMatchObject({ complete: true, setAside: true });
+    expect(await store.loadDoc('d1')).toBeNull();
   });
 
   it('two tabs at once: deleted once, set aside once', async () => {
