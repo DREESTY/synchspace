@@ -7,6 +7,7 @@ import {
   toLocalStoreError,
 } from './idb';
 import { heldEdits, type HeldEdits } from './held-edits';
+import { tabSetAside, type TabSetAside } from './tab-set-aside';
 import { LocalUserStore, USER_DB_PREFIX, userDbName } from './user-store';
 
 /**
@@ -53,6 +54,8 @@ export type LocalDataDeps = {
   onError?: (error: LocalStoreError, operation: string) => void;
   /** Edits kept in memory when their session ended (stored when their user's store opens). */
   held?: HeldEdits;
+  /** Refused edits this device could not store (counted before a sign-out). */
+  tab?: TabSetAside;
 };
 
 type Current = {
@@ -159,18 +162,14 @@ export class LocalData {
         },
       });
     let store = await open();
-    if (store && (await store.readState()).deleting) {
+    if (store && !(await store.markOpened())) {
       // A sign-out began deleting this store and did not finish: finish it, never reuse it.
       store.close();
       await deleteDatabase(factory, userDbName(userId));
       store = gen === this.generation ? await open() : null;
+      await store?.markOpened();
     }
     if (!store) return null;
-    if (gen !== this.generation) {
-      store.close();
-      return null;
-    }
-    await store.markOpened();
     if (gen !== this.generation) {
       store.close();
       return null;
@@ -199,8 +198,9 @@ export class LocalData {
 
   /** Pages of this user with changes the server has not acknowledged; null if unknown. */
   async unsyncedPages(userId: string): Promise<number | null> {
+    const inTab = this.deps.tab?.list(userId).length ?? 0;
     const factory = this.deps.factory();
-    if (!factory) return 0;
+    if (!factory) return inTab;
     let store: LocalUserStore | null = null;
     try {
       store = await LocalUserStore.open({
@@ -209,7 +209,7 @@ export class LocalData {
         now: this.deps.now,
         create: () => false,
       });
-      return store ? await store.unsyncedCount() : 0;
+      return inTab + (store ? await store.unsyncedCount() : 0);
     } catch (e) {
       this.report(e, 'count');
       return null;
@@ -236,8 +236,8 @@ export class LocalData {
         create: () => false,
       });
       if (!store) return 'none';
-      if ((await store.unsyncedCount()) > 0 && !opts.discardUnsynced) return 'kept-unsynced';
-      await store.markDeleting();
+      const marked = await store.markDeleting({ discardUnsynced: opts.discardUnsynced });
+      if (marked === 'unsynced') return 'kept-unsynced';
     } catch (e) {
       this.report(e, 'sign-out');
       return 'failed';
@@ -300,10 +300,12 @@ export class LocalData {
           create: () => false,
         });
         if (!store) continue;
-        const st = await store.readState();
-        const age = now - st.lastOpenedAt;
-        if (st.deleting) remove = true;
-        else if (age > RETAIN_UNOPENED_MS) remove = (await store.unsyncedCount()) === 0;
+        // Decided and marked in one transaction: its owner may be signing in in another tab.
+        const marked = await store.markDeleting({
+          discardUnsynced: false,
+          unopenedSince: now - RETAIN_UNOPENED_MS - 1,
+        });
+        remove = marked === 'marked';
       } catch (e) {
         this.report(e, 'sweep');
       } finally {
@@ -327,6 +329,7 @@ export const localData = new LocalData({
   now: () => Date.now(),
   sessionPresent: () => csrfToken() !== null,
   held: heldEdits,
+  tab: tabSetAside,
   onError: (e, operation) => {
     // Kind and operation only: never content, ids or titles.
     console.warn(`local store: ${operation} failed (${e.kind})`);

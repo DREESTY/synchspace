@@ -15,6 +15,7 @@ import { api } from '../api/client';
 import { ApiError } from '../api/errors';
 import { heldEdits } from '../local/held-edits';
 import { localData } from '../local/local-data';
+import { tabSetAside } from '../local/tab-set-aside';
 import { getConnectivity, watchConnectivity } from '../net/connectivity';
 import { forgetVisited } from '../net/visited';
 import { clearPendingEmail } from '../pending-email';
@@ -146,7 +147,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           localData.setSignedIn(null);
           localData.close(); // the signing-out tab deletes it; this one lets go at once
           clearAccessToken();
-          if (m.discard && signedOut) heldEdits.discard(signedOut);
+          if (m.discard && signedOut) {
+            heldEdits.discard(signedOut);
+            tabSetAside.discard(signedOut);
+          }
           setUser(null);
           setStatus('anonymous');
         } else if (m.type === 'login') {
@@ -199,7 +203,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       if (signedOut) {
         await localData.signOut(signedOut, { discardUnsynced: discard });
-        if (discard) heldEdits.discard(signedOut);
+        if (discard) {
+          heldEdits.discard(signedOut);
+          tabSetAside.discard(signedOut);
+        }
       }
       setUser(null);
       setStatus('anonymous');
