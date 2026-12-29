@@ -10,7 +10,9 @@ import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { DOCUMENT_FRAGMENT } from '@syncspace/shared/editor';
 import { useOptionalAttachments } from '@/components/attachments/attachments-context';
-import { buttonVariants } from '@/components/ui/button';
+import { RecoveredEdits, REFUSAL_TEXT } from '@/components/recovery/recovered-edits';
+import { openSetAsidePanel } from '@/components/recovery/set-aside-panel';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { DocumentAccess, WorkspaceDetail } from '@/lib/api/types';
@@ -31,6 +33,8 @@ export interface DocumentEditorProps {
   documentId: string;
   /** The access the API reported (for wording only: the collab server decides what is written). */
   access: DocumentAccess;
+  /** The page's title, kept with this device's copy (Phase 6 M4). */
+  title?: string;
   /** Lets the page react when the server closes the page for us (e.g. refresh the tree). */
   onLostAccess?: () => void;
   /** Tests: a WebSocket implementation and server URL. */
@@ -49,12 +53,17 @@ export default function DocumentEditor({
   ws,
   documentId,
   access,
+  title,
   onLostAccess,
   connection,
 }: DocumentEditorProps) {
   const { user } = useAuth();
   const userId = user?.id;
   const [session, setSession] = useState<CollabSession | null>(null);
+  // A session whose edits were refused never connects again: the page starts anew in another.
+  const [round, setRound] = useState(0);
+  const titleRef = useRef(title);
+  titleRef.current = title;
 
   useEffect(() => {
     if (!userId) return;
@@ -63,6 +72,7 @@ export default function DocumentEditor({
       documentId,
       userId,
       color: colorFor(userId),
+      ...(titleRef.current ? { title: titleRef.current } : {}),
       ...(connection?.url ? { url: connection.url } : {}),
       ...(connection?.WebSocketPolyfill ? { WebSocketPolyfill: connection.WebSocketPolyfill } : {}),
     });
@@ -73,7 +83,7 @@ export default function DocumentEditor({
       setSession(null);
     };
     // A new session per page and user; `connection` is fixed for a test.
-  }, [ws.id, documentId, userId]);
+  }, [ws.id, documentId, userId, round]);
 
   if (!session || !userId) return <EditorSkeleton />;
   return (
@@ -83,6 +93,7 @@ export default function DocumentEditor({
       ws={ws}
       userId={userId}
       access={access}
+      onStartAgain={() => setRound((n) => n + 1)}
       {...(onLostAccess ? { onLostAccess } : {})}
     />
   );
@@ -98,6 +109,7 @@ const NO_SNAPSHOT: CollabSnapshot = {
   local: 'off',
   localError: null,
   restored: false,
+  refused: undefined,
 };
 
 function BoundEditor({
@@ -105,12 +117,14 @@ function BoundEditor({
   ws,
   userId,
   access,
+  onStartAgain,
   onLostAccess,
 }: {
   session: CollabSession;
   ws: WorkspaceDetail;
   userId: string;
   access: DocumentAccess;
+  onStartAgain: () => void;
   onLostAccess?: () => void;
 }) {
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot, () => NO_SNAPSHOT);
@@ -232,31 +246,74 @@ function BoundEditor({
 
   const people = useCollaborators(session.provider, session.doc.clientID);
 
+  const refused = snap.refused;
   if (closed) {
     return (
-      <EmptyState
-        icon={Lock}
-        title={
-          closed === 'document-deleted'
-            ? 'This page was deleted'
-            : "You don't have access to this page anymore"
-        }
-        className="mt-6"
-        action={
-          <Link
-            href={`/w/${ws.slug}/documents`}
-            className={buttonVariants({ variant: 'secondary', size: 'sm' })}
-          >
-            Back to pages
-          </Link>
-        }
-      >
-        {closed === 'document-deleted'
-          ? 'Someone deleted it for good.'
-          : 'The owner or an admin changed who can open it. Its content is no longer shown or updated here.'}
-        {snap.pending > 0 &&
-          ` ${snap.pending} change${snap.pending === 1 ? '' : 's'} you made couldn't be saved.`}
-      </EmptyState>
+      <>
+        <EmptyState
+          icon={Lock}
+          title={
+            closed === 'document-deleted'
+              ? 'This page was deleted'
+              : "You don't have access to this page anymore"
+          }
+          className="mt-6"
+          action={
+            <Link
+              href={`/w/${ws.slug}/documents`}
+              className={buttonVariants({ variant: 'secondary', size: 'sm' })}
+            >
+              Back to pages
+            </Link>
+          }
+        >
+          {closed === 'document-deleted'
+            ? 'Someone deleted it for good.'
+            : 'The owner or an admin changed who can open it. Its content is no longer shown or updated here.'}
+          {snap.pending > 0 &&
+            ` ${snap.pending} change${snap.pending === 1 ? '' : 's'} you made couldn't be saved.`}
+        </EmptyState>
+        {refused && (
+          <div className="mt-4 space-y-2.5">
+            <WhereKept kept={refused.kept} />
+            <RecoveredEdits content={refused.content} />
+          </div>
+        )}
+      </>
+    );
+  }
+
+  // The server won't take what was written here. It is shown as what it is, not in the editor,
+  // where it would pass for the page.
+  if (snap.status === 'cannot-save' && (refused || snap.why !== 'read-only')) {
+    return (
+      <section aria-label="Edits that couldn't be saved" className="space-y-4">
+        <div className="flex min-h-11 items-center justify-end border-b border-border py-1.5">
+          <SaveIndicator
+            status={snap.status}
+            pending={snap.pending}
+            why={snap.why}
+            kept={refused?.kept}
+          />
+        </div>
+        <div role="alert" className="space-y-1 text-sm">
+          <p className="font-medium text-danger">
+            {REFUSAL_TEXT[refused?.reason ?? snap.why ?? 'invalid-content']}
+          </p>
+          {refused && <WhereKept kept={refused.kept} />}
+        </div>
+        {refused && <RecoveredEdits content={refused.content} />}
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={onStartAgain} disabled={refused?.kept === 'saving'}>
+            Open the current page
+          </Button>
+          {refused && (
+            <Button variant="secondary" size="sm" onClick={openSetAsidePanel}>
+              All set-aside edits
+            </Button>
+          )}
+        </div>
+      </section>
     );
   }
 
@@ -352,6 +409,18 @@ function BoundEditor({
         <LinkDialog editor={editor} onClose={() => setLinkOpen(false)} />
       )}
     </section>
+  );
+}
+
+function WhereKept({ kept }: { kept: 'saving' | 'device' | 'tab' }) {
+  return (
+    <p className="text-sm text-muted-foreground">
+      {kept === 'device'
+        ? 'Your edits are set aside on this device. They are not in the page and are never sent again.'
+        : kept === 'tab'
+          ? 'Your edits exist only in this tab: this device couldn’t store them. Copy them before closing it.'
+          : 'Setting your edits aside on this device…'}
+    </p>
   );
 }
 
