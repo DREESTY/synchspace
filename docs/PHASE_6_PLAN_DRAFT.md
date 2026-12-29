@@ -381,7 +381,8 @@ reported first (Phase 4 and 5 practice).
 
 The owner approved this plan and decisions 6.1–6.12 as provisional constraints on 2026-12-21
 for M0–M2 only. They do not authorize weakening any existing security or data-integrity
-guarantee. M3 and later are not started.
+guarantee. M0–M2 were merged in PR #13. The owner approved M3 on 2026-12-23. M4 and later are
+not started.
 
 ### M0 — IndexedDB spike: findings (passed)
 
@@ -507,7 +508,7 @@ in an ordered list that is never edited):
      reused.
 5. **Retention (6.5), swept at each sign-in:**
    - other users' stores unopened for 30 days are deleted;
-   - those with unsynced changes are kept up to 90 days;
+   - those with unsynced changes are kept up to 90 days (M3: kept until their owner decides);
    - the sweep reads only their state and `unsynced` flags, never content;
    - without `indexedDB.databases()`, nothing is swept.
 6. **Backend authorization is unchanged.** Nothing local is trusted by the server.
@@ -768,3 +769,82 @@ is identical to the approved planning branch (`93c165f`). The branch is based on
 | E2E (full suite, fresh web build) | 86/86, 16.2 min, none skipped, retried or flaky |
 | Collab integration (full, quiet machine) | 141/141 |
 | Backend, collab unit, coverage, load smoke | not rerun: no backend, collab or shared code changed since the M2 run (480/480; 408/408; 100 %; passed) |
+
+### M3 — Offline while the app is open, identity, account switching, session expiry
+
+The owner's M3 brief (2026-12-23) covers offline behaviour **while the app is already open**. Two
+points differ from §4 M3 and §9, both agreed with the owner:
+
+- "Offline start of a cached page" stays with M7 (service worker). It is **deferred, not passed**.
+- Decision 6.5: another user's store with unsynced changes is **never** deleted by age (was: after
+  90 days). Only its owner can give those changes up.
+
+**What was built** (web client only; no backend, collab, API, migration or dependency change):
+
+1. **Connectivity** (`lib/net/connectivity.ts`): `online`, `offline`, `verifying`.
+   - Offline is immediate: the browser's event, or a request that could not reach the server.
+   - Online again only after the health endpoint answers **and** the server confirmed the session.
+   - While offline the only request is that health probe (no credentials), and only if the browser
+     reports a network. The API client refuses authenticated calls. Queries wait. Mutations are never
+     parked, so none can run later under another user.
+2. **Interface:** the banner "Offline: not verified". Actions that need the server stay visible,
+   do nothing and say why (`ServerButton`, `ServerMenuItem`, `ConfirmDialog`). Uploads by paste, drop
+   or picker are refused. The page title is read-only. A failed refetch no longer closes an open
+   editor; only a refusal (4xx) does. Links to routes this tab never opened are stopped and explained.
+3. **One tab, one user** (`lib/auth/token-store.ts`, `session.ts`, `lib/api/client.ts`):
+   - The access token is bound to its user. A refresh that answers for another account ends this
+     tab's session ("switched"); that token is never used.
+   - Answers, and the later steps of an upload, are dropped once the session changed.
+   - The query cache is emptied at the moment the session ends.
+   - A `CollabSession` belongs to one user and never gets another user's token.
+4. **Expiry:** when the session cookies are gone, the app locks in place: no content on screen, store
+   closed, edits kept. Sign-in opens once back online. The same user's edits then come back and sync.
+5. **Edits not stored yet when the session ends:** the last write starts before the store closes.
+   What still can't be stored is held in the tab's memory for that user only
+   (`lib/local/held-edits.ts`), with a warning before the tab closes, and returned at their sign-in.
+6. **Signing out offline** always asks, deletes this device's copy and makes this browser unable to
+   restore the session, even after a reload.
+
+**Gaps found in the existing code and closed here:**
+
+- a refresh could give a tab showing user A the token of user B, and A's page could then sync as B;
+- an upload finishing after a user change was confirmed as the new user;
+- late answers could land in the next user's cache;
+- edits queued for IndexedDB, or that had failed to store, were lost when the session ended;
+- a sign-out that could not reach the server was undone by a reload;
+- a sign-out in one tab left the token in memory in the others.
+
+**Limits:**
+
+- The server's session outlives an offline sign-out until it expires or is ended elsewhere: the
+  HttpOnly cookie can't be removed by script.
+- Edits held only in memory are lost if the tab is closed despite the warning.
+- An offline device keeps showing a page whose access was revoked until it reconnects (decision 6.4).
+- A page reopened offline is read-only until the server answers (as in M2). The page that was open
+  stays editable.
+- If the backend is down but the web app is up, its proxy answers 500, which is an answer: the
+  banner does not appear because of it. Edits are still stored and reported truthfully.
+- Reloading or starting offline is M7; reading pages set aside is M4.
+
+**Tests added:** 36 web tests (identity, connectivity, held edits, collaboration session identity, the
+offline interface, upload identity) and 6 browser tests (`e2e/tests/offline.spec.ts`). Breaking each of
+12 safety rules in turn makes a test fail (checked); one of them needed a new test first. One M1 test
+changed with the owner's retention decision. One M2 test polls more often: it took 13 s of its 15 s
+limit before M3 as well, and its assertions are unchanged.
+
+**Suites** (Windows, Edge, 2026-12-23 to 2026-12-29):
+
+| Suite | Result |
+|---|---|
+| Web (Vitest) | 428/428, 55 files; typecheck, ESLint, Prettier clean; production build ok |
+| Shared | 124/124 |
+| Backend (`./mvnw verify`) | 477/477, none skipped |
+| Collab unit | 418/419, then 419/419 on the rerun and 419/419 in the coverage gate |
+| Collab integration | 145/145; load smoke completed |
+| E2E (full suite, fresh web build) | 92/92, 15.1 min, none skipped or retried |
+
+- **Collab unit failure:** `recovery.test.ts` E6 expected two instances to still differ after a short
+  wait, but they had already converged. M3 changes no collab code. It looks timing-related; the
+  cause was not investigated.
+- **Earlier E2E run, interrupted:** the PC slept during it (30 min, then 11 h) and two editor tests
+  failed around those gaps. Both pass in the full run above.

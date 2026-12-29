@@ -543,7 +543,7 @@ behaves exactly as in Phase 4.
 
 ## 5. Offline-first synchronization
 
-> **Status:** the diagram and decisions below are the **target** for Phase 6 (Decision F of the Phase 4 plan), amended by the Phase 6 decisions in `docs/PHASE_6_PLAN_DRAFT.md` §9 (provisional, approved for M0–M2). Phase 6 is in progress: see "As built in Phase 6" at the end of this section. There is no service worker yet.
+> **Status:** the diagram and decisions below are the **target** for Phase 6 (Decision F of the Phase 4 plan), amended by the Phase 6 decisions in `docs/PHASE_6_PLAN_DRAFT.md` §9 (provisional, approved for M0–M3). Phase 6 is in progress: see "As built in Phase 6" at the end of this section. There is no service worker yet.
 
 ```mermaid
 flowchart TD
@@ -599,7 +599,7 @@ Decisions:
 - writes resolve only after a strict transaction commits;
 - sign-out deletes the store (unsynced changes only after the user confirms);
 - a session that ends otherwise closes the store and keeps it for its owner;
-- other users' stores are deleted after 30 days unopened, or 90 with unsynced changes.
+- other users' stores are deleted after 30 days unopened, but never while they hold unsynced changes (M3).
 
 No server change: content still reaches the server only through the collaboration protocol's checks. A client's sync step 2 is validated like an update (`apps/collab/src/extensions/wire.ts`).
 
@@ -632,6 +632,13 @@ The indicator now has two dimensions: `data-status` (the server, values above) a
 | Storage failed | a waiting change could not be written to this device |
 
 "Saved" still means only the server's acknowledgement.
+
+**As built in Phase 6 M3 (offline while the app is open; identity).**
+
+- **Connectivity** (`lib/net/connectivity.ts`): the app counts as online only while the server answers and has confirmed the session. Otherwise it shows "Offline: not verified", server actions are disabled with an explanation, and the API client refuses authenticated calls. The only request made offline is an unauthenticated health probe.
+- **Identity.** The access token is bound to its user. Cookies are shared by all tabs, so a refresh answering for another account ends this tab's session. API answers, multi-step uploads, the query cache and each `CollabSession` are bound to the session they began in.
+- **Session end.** The app locks, the store closes after starting its last write, and unsynced edits are kept for their user: on the device, or in the tab's memory if they could not be stored. They sync after that user signs in again.
+- **Not yet:** starting or reloading the app offline (M7).
 
 Tokens are refreshed through `refreshSession()` before the provider sends one that expires within 90 s, and after an `unauthenticated` / `token-expired` refusal (counted once per socket; three in a row mean signed out). A connection whose handshake (authenticated and synced) hasn't finished within 15 s is dropped and retried: the provider would otherwise wait forever on a socket that opened but never answers.
 

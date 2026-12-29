@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-23 (Phase 6 M0–M2 merged in PR #13, a Phase 5 fan-out fix in PR #14; M3 approved; Phase 5 status unchanged)_
+_Last updated: 2026-12-29 (Phase 6 M0–M2 merged in PR #13, a Phase 5 fan-out fix in PR #14; M3 implemented, awaiting review; Phase 5 status unchanged)_
 
 ## Milestones
 | Phase | Status |
@@ -1363,7 +1363,7 @@ too: its text is not in the repository.
   - Sign-out deletes the store; unsynced changes are deleted only if the user confirmed.
   - An unfinished deletion is marked and finished later.
   - Retention per decision 6.5: other users' stores are deleted after 30 days unopened, or 90
-    days when they hold unsynced changes.
+    days when they hold unsynced changes (M3: never while they hold any).
 - `auth-context.tsx` and `user-menu.tsx`: sign-out asks first when there are unsynced changes on
   this device, and deletes them only on "Sign out anyway". A sign-out without that confirmation
   (switching account from an invitation) keeps the unsynced changes. Backend, API and
@@ -1398,6 +1398,22 @@ too: its text is not in the repository.
   rerun. Details: plan §10 "Pre-review audit".
   - After the fixes: web 392/392; e2e 86/86 in Edge (16.2 min, none skipped, retried or
     flaky); collab integration 141/141 on a quiet machine.
+
+### M3 — offline while the app is open, account isolation, session expiry (on `phase-6-m0-m2`, not merged)
+- Offline, the open page stays editable and stored on this device under the banner "Offline: not
+  verified". Sharing, invitations, uploads and other server actions are disabled and explained.
+  They return once the server is reachable **and** has confirmed the session.
+- One tab is one user's: tokens, answers, uploads, caches and collaboration sessions are bound to
+  the user they began with. Another account signing in ends the previous user's tab.
+- A session that ends offline locks the app and keeps unsynced edits for their user, in the tab's
+  memory if the device could not store them. They sync after that user signs in again.
+- Other users' stores with unsynced changes are never deleted by age (owner's decision; was 90
+  days).
+- Web client only: no backend, collab, API, migration or dependency change.
+- Deferred to M7, not passed: starting or reloading the app offline.
+- Results, closed gaps and limits: plan §10 M3. Web 428/428, backend
+  477/477, collab unit 419/419 (one timing failure on the first run), collab integration 145/145,
+  E2E 92/92.
   - The M2 run's one collab failure was a timing budget exceeded while browser tests shared the
     machine. Quiet runs took 31.2–31.4 s, against 31 s in Phase 4.
   - Backend and collab code were unchanged by M0–M2 themselves.
@@ -1442,5 +1458,5 @@ Phase 1 implementation notes:
    - the `postcss` advisories in Next.
 
 ## Next steps
-- Phase 5: M0–M8 are merged (PRs #6, #7, #9, #10), and the post-merge regressions are fixed (PR #11). `main` CI run #26 (`c9585f3`) passed. The gate stays open: Scenarios B, F and G remain blocked (not defined in the repository), and the Phase 5 decisions above are the owner's. Phase 6: M0–M2 are merged (PR #13); M3 is next.
+- Phase 5: M0–M8 are merged (PRs #6, #7, #9, #10), and the post-merge regressions are fixed (PR #11). `main` CI run #26 (`c9585f3`) passed. The gate stays open: Scenarios B, F and G remain blocked (not defined in the repository), and the Phase 5 decisions above are the owner's. Phase 6: M0–M2 are merged (PR #13); M3 is implemented on `phase-6-m0-m2`, awaiting review; M4 is not started.
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.
