@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { FullPageSpinner } from '@/components/ui/spinner';
+import { ServerButton } from '@/components/ui/server-action';
 import { api } from '@/lib/api/client';
 import { ApiError, errorMessage } from '@/lib/api/errors';
 import { useAuth } from '@/lib/auth/auth-context';
@@ -196,9 +197,9 @@ function ProfileForm({
           </div>
         </fieldset>
         <div className="flex items-center gap-3">
-          <Button type="submit" loading={isSubmitting} disabled={!isDirty}>
+          <ServerButton type="submit" loading={isSubmitting} disabled={!isDirty}>
             Save changes
-          </Button>
+          </ServerButton>
         </div>
       </form>
     </Section>

@@ -29,6 +29,7 @@ import { useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { HIGHLIGHT_COLORS, TEXT_COLORS } from '@syncspace/shared/editor';
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from '@/components/ui/menu';
 import { cn } from '@/lib/cn';
+import { useServerReady } from '@/lib/net/connectivity';
 
 const MOD =
   typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
@@ -58,6 +59,7 @@ export function EditorToolbar({
   onAttach?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const ready = useServerReady();
   const s = useEditorState({
     editor,
     selector: ({ editor: e }) => ({
@@ -272,7 +274,12 @@ export function EditorToolbar({
       {onAttach && (
         <>
           <Sep />
-          <Tool label="Insert image or PDF" onClick={onAttach} icon={<Paperclip />} />
+          <Tool
+            label={ready ? 'Insert image or PDF' : 'Insert image or PDF (not available offline)'}
+            disabled={!ready}
+            onClick={onAttach}
+            icon={<Paperclip />}
+          />
         </>
       )}
       <Sep />

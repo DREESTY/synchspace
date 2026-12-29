@@ -14,6 +14,8 @@ import { Field } from '@/components/ui/field';
 import { Input, PrefixedInput } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
+import { sessionEpoch } from '@/lib/auth/token-store';
 import { ApiError } from '@/lib/api/errors';
 import type { IconColor, WorkspaceDetail } from '@/lib/api/types';
 import { applyServerErrors } from '@/lib/forms';
@@ -88,6 +90,7 @@ export function GeneralSettings() {
 
   const onSubmit = async (v: Values) => {
     setBanner(null);
+    const session = sessionEpoch();
     let current = ws;
     const fieldsChanged = isDirty || colorDirty;
     if (fieldsChanged) {
@@ -130,6 +133,7 @@ export function GeneralSettings() {
         setProgress(null);
       }
     }
+    if (sessionEpoch() !== session) return; // someone else's cache by now
     putWorkspace(qc, current, ws.slug);
     reset(valuesOf(current));
     setColor(current.iconColor ?? 'INDIGO');
@@ -171,9 +175,9 @@ export function GeneralSettings() {
               <Button variant="ghost" onClick={discard} disabled={!dirty || busy}>
                 Discard
               </Button>
-              <Button type="submit" loading={busy} disabled={!dirty}>
+              <ServerButton type="submit" loading={busy} disabled={!dirty}>
                 {progress !== null ? 'Uploading…' : 'Save changes'}
-              </Button>
+              </ServerButton>
             </>
           ) : undefined
         }

@@ -5,8 +5,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Bell, Inbox } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
 import { WorkspaceAvatar } from '@/components/workspace/avatars';
 import type { MyInvitation } from '@/lib/api/types';
 import { invitationApi } from '@/lib/workspaces/api';
@@ -65,15 +65,15 @@ export function InvitationItem({ inv, onDone }: { inv: MyInvitation; onDone?: ()
           Expires {relativeTime(inv.expiresAt)}
         </p>
         <div className="mt-2 flex gap-2">
-          <Button
+          <ServerButton
             size="sm"
             loading={busy && respond.variables?.accept === true}
             disabled={busy}
             onClick={() => respond.mutate({ inv, accept: true }, { onSuccess: () => onDone?.() })}
           >
             Accept
-          </Button>
-          <Button
+          </ServerButton>
+          <ServerButton
             size="sm"
             variant="secondary"
             loading={busy && respond.variables?.accept === false}
@@ -81,7 +81,7 @@ export function InvitationItem({ inv, onDone }: { inv: MyInvitation; onDone?: ()
             onClick={() => respond.mutate({ inv, accept: false })}
           >
             Decline
-          </Button>
+          </ServerButton>
         </div>
       </div>
     </div>

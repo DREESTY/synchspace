@@ -11,6 +11,7 @@ import { Field } from '@/components/ui/field';
 import { PasswordInput } from '@/components/ui/password-input';
 import { Select } from '@/components/ui/select';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
 import type { Member } from '@/lib/api/types';
 import { memberApi } from '@/lib/workspaces/api';
 import { isCode, workspaceErrorMessage } from '@/lib/workspaces/errors';
@@ -76,9 +77,13 @@ export function SecuritySettings() {
         }
         footer={
           isOwner ? (
-            <Button variant="secondary" onClick={() => setOpen(true)} disabled={ws.memberCount < 2}>
+            <ServerButton
+              variant="secondary"
+              onClick={() => setOpen(true)}
+              disabled={ws.memberCount < 2}
+            >
               <Crown aria-hidden="true" /> Transfer ownership
-            </Button>
+            </ServerButton>
           ) : undefined
         }
       >
@@ -254,14 +259,14 @@ export function TransferDialog({
             <Button variant="ghost" onClick={() => setStep('choose')} disabled={transfer.isPending}>
               Back
             </Button>
-            <Button
+            <ServerButton
               type="submit"
               variant="danger"
               loading={transfer.isPending}
               disabled={!password}
             >
               Transfer ownership
-            </Button>
+            </ServerButton>
           </div>
         </form>
       )}

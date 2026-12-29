@@ -17,12 +17,13 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
+import { Menu, MenuContent, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import { PageHeader } from '@/components/ui/page-header';
 import { Select } from '@/components/ui/select';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { Alert } from '@/components/ui/alert';
+import { ServerButton, ServerMenuItem } from '@/components/ui/server-action';
 import type { InvitableRole, Member, Role, WorkspaceList } from '@/lib/api/types';
 import { cn } from '@/lib/cn';
 import { useDebounced } from '@/lib/use-debounced';
@@ -155,14 +156,14 @@ export function MembersPage() {
         actions={
           <>
             {ws.role !== 'OWNER' && (
-              <Button variant="secondary" onClick={() => setLeaveOpen(true)}>
+              <ServerButton variant="secondary" onClick={() => setLeaveOpen(true)}>
                 <LogOut aria-hidden="true" /> Leave
-              </Button>
+              </ServerButton>
             )}
             {can(ws, 'MANAGE_INVITATIONS') && (
-              <Button onClick={() => setInviteOpen(true)}>
+              <ServerButton onClick={() => setInviteOpen(true)}>
                 <UserPlus aria-hidden="true" /> Invite
-              </Button>
+              </ServerButton>
             )}
           </>
         }
@@ -315,20 +316,20 @@ export function MembersPage() {
                             <MoreHorizontal className="size-4" aria-hidden="true" />
                           </MenuTrigger>
                           <MenuContent>
-                            <MenuItem
+                            <ServerMenuItem
                               icon={<ShieldCheck />}
                               onSelect={() => setRoleTargetId(m.userId)}
                             >
                               Change role
-                            </MenuItem>
+                            </ServerMenuItem>
                             <MenuSeparator />
-                            <MenuItem
+                            <ServerMenuItem
                               tone="danger"
                               icon={<UserMinus />}
                               onSelect={() => setRemoveTarget(m)}
                             >
                               Remove from workspace
-                            </MenuItem>
+                            </ServerMenuItem>
                           </MenuContent>
                         </Menu>
                       ) : null}

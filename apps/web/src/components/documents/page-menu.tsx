@@ -13,7 +13,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useState } from 'react';
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
+import { Menu, MenuContent, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
+import { ServerMenuItem } from '@/components/ui/server-action';
 import type { WorkspaceDetail } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth/auth-context';
 import { cn } from '@/lib/cn';
@@ -82,57 +83,57 @@ export function PageMenu({
         </MenuTrigger>
         <MenuContent align="start">
           {editable && inTree && (
-            <MenuItem icon={<FilePlus />} onSelect={() => create.create(page.id)}>
+            <ServerMenuItem icon={<FilePlus />} onSelect={() => create.create(page.id)}>
               Add sub-page
-            </MenuItem>
+            </ServerMenuItem>
           )}
           {editable && inTree && (
-            <MenuItem icon={<LayoutTemplate />} onSelect={() => setDialog('template')}>
+            <ServerMenuItem icon={<LayoutTemplate />} onSelect={() => setDialog('template')}>
               Add sub-page from template…
-            </MenuItem>
+            </ServerMenuItem>
           )}
           {duplicable && (
-            <MenuItem
+            <ServerMenuItem
               icon={<Copy />}
               onSelect={() => create.create(parentId, { duplicateOf: page.id })}
             >
               Duplicate
-            </MenuItem>
+            </ServerMenuItem>
           )}
           {inTree && canCreateTopLevel(ws.role) && (
-            <MenuItem icon={<LayoutTemplate />} onSelect={() => setDialog('save-template')}>
+            <ServerMenuItem icon={<LayoutTemplate />} onSelect={() => setDialog('save-template')}>
               Save as template…
-            </MenuItem>
+            </ServerMenuItem>
           )}
           {editable && (
-            <MenuItem icon={<Pencil />} onSelect={() => setDialog('rename')}>
+            <ServerMenuItem icon={<Pencil />} onSelect={() => setDialog('rename')}>
               Rename
-            </MenuItem>
+            </ServerMenuItem>
           )}
           {editable && inTree && (
-            <MenuItem icon={<FolderInput />} onSelect={() => setDialog('move')}>
+            <ServerMenuItem icon={<FolderInput />} onSelect={() => setDialog('move')}>
               Move to…
-            </MenuItem>
+            </ServerMenuItem>
           )}
           {editable && inTree && onMoveUp && (
-            <MenuItem icon={<ArrowUp />} onSelect={onMoveUp}>
+            <ServerMenuItem icon={<ArrowUp />} onSelect={onMoveUp}>
               Move up
-            </MenuItem>
+            </ServerMenuItem>
           )}
           {editable && inTree && onMoveDown && (
-            <MenuItem icon={<ArrowDown />} onSelect={onMoveDown}>
+            <ServerMenuItem icon={<ArrowDown />} onSelect={onMoveDown}>
               Move down
-            </MenuItem>
+            </ServerMenuItem>
           )}
-          <MenuItem icon={<Share2 />} onSelect={() => setDialog('share')}>
+          <ServerMenuItem icon={<Share2 />} onSelect={() => setDialog('share')}>
             Share
-          </MenuItem>
+          </ServerMenuItem>
           {deletable && (
             <>
               <MenuSeparator />
-              <MenuItem icon={<Trash2 />} tone="danger" onSelect={() => setDialog('trash')}>
+              <ServerMenuItem icon={<Trash2 />} tone="danger" onSelect={() => setDialog('trash')}>
                 Move to trash
-              </MenuItem>
+              </ServerMenuItem>
             </>
           )}
         </MenuContent>

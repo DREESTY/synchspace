@@ -15,6 +15,8 @@ import { Input, PrefixedInput } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
+import { sessionEpoch } from '@/lib/auth/token-store';
 import { ApiError } from '@/lib/api/errors';
 import type { IconColor } from '@/lib/api/types';
 import { applyServerErrors } from '@/lib/forms';
@@ -90,6 +92,7 @@ export function CreateWorkspaceForm() {
       }
       return;
     }
+    const session = sessionEpoch();
     putWorkspace(qc, created);
     if (file) {
       try {
@@ -97,6 +100,7 @@ export function CreateWorkspaceForm() {
         const withAvatar = await uploadAvatar(created.id, file, setProgress);
         putWorkspace(qc, withAvatar);
       } catch (err) {
+        if (sessionEpoch() !== session) return;
         toast({
           tone: 'error',
           title: 'Workspace created, but the image upload failed',
@@ -106,6 +110,7 @@ export function CreateWorkspaceForm() {
         setProgress(null);
       }
     }
+    if (sessionEpoch() !== session) return; // someone else's tab by now
     await workspaceApi.switchTo(created.id).catch(() => {});
     void qc.invalidateQueries({ queryKey: keys.workspaces });
     toast({ title: `${created.name} is ready`, description: 'Invite your team to get started.' });
@@ -179,9 +184,9 @@ export function CreateWorkspaceForm() {
             <Button variant="ghost" onClick={() => router.back()} disabled={busy}>
               Cancel
             </Button>
-            <Button type="submit" loading={busy}>
+            <ServerButton type="submit" loading={busy}>
               {progress !== null ? 'Uploading image…' : 'Create workspace'}
-            </Button>
+            </ServerButton>
           </div>
         </form>
       </Card>

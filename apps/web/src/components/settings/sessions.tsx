@@ -5,6 +5,7 @@ import { Laptop } from 'lucide-react';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { ServerButton } from '@/components/ui/server-action';
 import { api } from '@/lib/api/client';
 import { errorMessage } from '@/lib/api/errors';
 import { describeUserAgent } from '@/lib/user-agent';
@@ -109,7 +110,7 @@ export const Sessions = forwardRef<SessionsHandle>(function Sessions(_props, ref
                   </div>
                 </div>
                 {!s.current && (
-                  <Button
+                  <ServerButton
                     size="sm"
                     variant="secondary"
                     loading={busy === s.id}
@@ -117,7 +118,7 @@ export const Sessions = forwardRef<SessionsHandle>(function Sessions(_props, ref
                     aria-label={`Sign out ${describeUserAgent(s.userAgent)}, signed in ${relativeTime(s.createdAt)}`}
                   >
                     Sign out
-                  </Button>
+                  </ServerButton>
                 )}
               </li>
             ))}
@@ -133,17 +134,22 @@ export const Sessions = forwardRef<SessionsHandle>(function Sessions(_props, ref
               <span>
                 Sign out of {others} other session{others === 1 ? '' : 's'}?
               </span>
-              <Button size="sm" variant="danger" loading={busy === 'others'} onClick={revokeOthers}>
+              <ServerButton
+                size="sm"
+                variant="danger"
+                loading={busy === 'others'}
+                onClick={revokeOthers}
+              >
                 Sign out others
-              </Button>
+              </ServerButton>
               <Button size="sm" variant="ghost" onClick={() => setConfirmAll(false)}>
                 Cancel
               </Button>
             </div>
           ) : (
-            <Button size="sm" variant="secondary" onClick={() => setConfirmAll(true)}>
+            <ServerButton size="sm" variant="secondary" onClick={() => setConfirmAll(true)}>
               Sign out of all other sessions
-            </Button>
+            </ServerButton>
           ))}
       </div>
     </Section>

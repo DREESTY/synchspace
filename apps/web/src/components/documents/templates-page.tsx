@@ -5,11 +5,11 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
+import { Menu, MenuContent, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import { PageHeader } from '@/components/ui/page-header';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
+import { ServerButton, ServerMenuItem } from '@/components/ui/server-action';
 import { useCurrentWorkspace } from '@/components/workspace/workspace-gate';
 import type { WorkspaceTemplate } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth/auth-context';
@@ -69,7 +69,7 @@ export function TemplatesPage() {
                     <p className="text-sm text-muted-foreground">{t.description}</p>
                   </div>
                   {canCreate && (
-                    <Button
+                    <ServerButton
                       size="sm"
                       variant="secondary"
                       aria-label={`Use ${t.title}`}
@@ -78,7 +78,7 @@ export function TemplatesPage() {
                       onClick={() => use(t.key, { templateKey: t.key })}
                     >
                       Use
-                    </Button>
+                    </ServerButton>
                   )}
                 </li>
               ))}
@@ -154,7 +154,7 @@ function WorkspaceTemplateRow({
         Edited {relativeTime(t.updatedAt)}
       </span>
       {canUse && (
-        <Button
+        <ServerButton
           size="sm"
           variant="secondary"
           aria-label={`Use ${title}`}
@@ -163,7 +163,7 @@ function WorkspaceTemplateRow({
           onClick={onUse}
         >
           <FilePlus aria-hidden="true" /> Use
-        </Button>
+        </ServerButton>
       )}
       {(editable || deletable) && (
         <Menu>
@@ -175,16 +175,16 @@ function WorkspaceTemplateRow({
           </MenuTrigger>
           <MenuContent align="end">
             {editable && (
-              <MenuItem icon={<Pencil />} onSelect={() => setDialog('rename')}>
+              <ServerMenuItem icon={<Pencil />} onSelect={() => setDialog('rename')}>
                 Rename
-              </MenuItem>
+              </ServerMenuItem>
             )}
             {deletable && (
               <>
                 {editable && <MenuSeparator />}
-                <MenuItem icon={<Trash2 />} tone="danger" onSelect={() => setDialog('trash')}>
+                <ServerMenuItem icon={<Trash2 />} tone="danger" onSelect={() => setDialog('trash')}>
                   Move to trash
-                </MenuItem>
+                </ServerMenuItem>
               </>
             )}
           </MenuContent>

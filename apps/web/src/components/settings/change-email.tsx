@@ -5,10 +5,10 @@ import { changeEmailSchema, type ChangeEmailInput } from '@syncspace/shared';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Alert } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { PasswordInput } from '@/components/ui/password-input';
+import { ServerButton } from '@/components/ui/server-action';
 import { api } from '@/lib/api/client';
 import { errorMessage } from '@/lib/api/errors';
 import { useAuth } from '@/lib/auth/auth-context';
@@ -62,9 +62,9 @@ export function ChangeEmail() {
         <Field label="Current password" error={errors.password?.message}>
           <PasswordInput autoComplete="current-password" {...register('password')} />
         </Field>
-        <Button type="submit" variant="secondary" loading={isSubmitting}>
+        <ServerButton type="submit" variant="secondary" loading={isSubmitting}>
           Send confirmation link
-        </Button>
+        </ServerButton>
       </form>
     </Section>
   );

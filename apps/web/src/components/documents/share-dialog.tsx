@@ -4,13 +4,13 @@ import { Globe2, Lock, UserRound, X } from 'lucide-react';
 import { useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
 import type {
   DocumentAccess,
   DocumentAccessView,
@@ -21,6 +21,7 @@ import type {
 } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth/auth-context';
 import { cn } from '@/lib/cn';
+import { NEEDS_SERVER, useServerReady } from '@/lib/net/connectivity';
 import { documentErrorMessage } from '@/lib/documents/errors';
 import {
   useDocumentAccess,
@@ -106,6 +107,7 @@ export function ShareDialog({
 
 function VisibilitySection({ ws, view }: { ws: WorkspaceDetail; view: DocumentAccessView }) {
   const setVisibility = useSetVisibility(ws.id);
+  const ready = useServerReady();
   const options: { value: DocumentVisibility; label: string; hint: string; icon: typeof Lock }[] = [
     {
       value: 'WORKSPACE',
@@ -144,10 +146,12 @@ function VisibilitySection({ ws, view }: { ws: WorkspaceDetail; view: DocumentAc
               aria-checked={selected}
               disabled={!view.canShare}
               // While saving: still focusable (a disabled button would drop keyboard focus).
-              aria-disabled={setVisibility.isPending || undefined}
+              aria-disabled={setVisibility.isPending || !ready || undefined}
+              title={ready ? undefined : NEEDS_SERVER}
               onClick={() =>
                 !selected &&
                 !setVisibility.isPending &&
+                ready &&
                 setVisibility.mutate({
                   id: view.documentId,
                   visibility: o.value,
@@ -180,6 +184,7 @@ function VisibilitySection({ ws, view }: { ws: WorkspaceDetail; view: DocumentAc
 function GrantsSection({ ws, view }: { ws: WorkspaceDetail; view: DocumentAccessView }) {
   const grant = useGrantAccess(ws.id);
   const revoke = useRevokeAccess(ws.id);
+  const ready = useServerReady();
   const [query, setQuery] = useState('');
   const debounced = useDebounced(query, 250);
   const members = useMembers(ws.id, { query: debounced, role: '', sort: 'NAME' }, 20);
@@ -221,7 +226,8 @@ function GrantsSection({ ws, view }: { ws: WorkspaceDetail; view: DocumentAccess
               aria-label={`Access for ${g.fullName ?? 'member'}`}
               className="w-36"
               value={g.access}
-              disabled={grant.isPending}
+              disabled={grant.isPending || !ready}
+              title={ready ? undefined : NEEDS_SERVER}
               onChange={(e) =>
                 grant.mutate({
                   id: view.documentId,
@@ -236,7 +242,7 @@ function GrantsSection({ ws, view }: { ws: WorkspaceDetail; view: DocumentAccess
                 </option>
               ))}
             </Select>
-            <Button
+            <ServerButton
               variant="ghost"
               size="sm"
               aria-label={`Remove access for ${g.fullName ?? 'member'}`}
@@ -244,7 +250,7 @@ function GrantsSection({ ws, view }: { ws: WorkspaceDetail; view: DocumentAccess
               onClick={() => revoke.mutate({ id: view.documentId, userId: g.userId })}
             >
               <X aria-hidden="true" />
-            </Button>
+            </ServerButton>
           </li>
         ))}
       </ul>
@@ -305,9 +311,9 @@ function GrantsSection({ ws, view }: { ws: WorkspaceDetail; view: DocumentAccess
               </option>
             ))}
           </Select>
-          <Button type="submit" disabled={!chosen} loading={grant.isPending}>
+          <ServerButton type="submit" disabled={!chosen} loading={grant.isPending}>
             Share
-          </Button>
+          </ServerButton>
         </div>
       </form>
     </section>
@@ -360,7 +366,7 @@ function TransferSection({ ws, view }: { ws: WorkspaceDetail; view: DocumentAcce
             ))}
           </Select>
         )}
-        <Button
+        <ServerButton
           variant="secondary"
           disabled={!to}
           loading={transfer.isPending}
@@ -382,7 +388,7 @@ function TransferSection({ ws, view }: { ws: WorkspaceDetail; view: DocumentAcce
           }
         >
           Transfer
-        </Button>
+        </ServerButton>
       </div>
     </section>
   );

@@ -10,6 +10,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
 import { useCurrentWorkspace } from '@/components/workspace/workspace-gate';
 import type { TrashItem } from '@/lib/api/types';
 import { documentErrorMessage } from '@/lib/documents/errors';
@@ -73,7 +74,7 @@ export function TrashPage() {
                   {left === 0 ? 'Deleted today' : `${left} day${left === 1 ? '' : 's'} left`}
                 </Badge>
                 <div className="flex gap-2">
-                  <Button
+                  <ServerButton
                     variant="secondary"
                     size="sm"
                     aria-label={`Restore ${untitled(t.title)}`}
@@ -85,15 +86,15 @@ export function TrashPage() {
                     }
                   >
                     <RotateCcw aria-hidden="true" /> Restore
-                  </Button>
-                  <Button
+                  </ServerButton>
+                  <ServerButton
                     variant="ghost"
                     size="sm"
                     aria-label={`Delete ${untitled(t.title)} for good`}
                     onClick={() => setConfirm(t)}
                   >
                     <Trash2 aria-hidden="true" /> Delete
-                  </Button>
+                  </ServerButton>
                 </div>
               </li>
             );

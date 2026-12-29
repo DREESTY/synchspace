@@ -8,6 +8,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
+import { ServerButton } from '@/components/ui/server-action';
 import { useCurrentWorkspace } from '@/components/workspace/workspace-gate';
 import type { WorkspaceDetail } from '@/lib/api/types';
 import { documentErrorMessage } from '@/lib/documents/errors';
@@ -56,12 +57,12 @@ export function DocumentsIndex() {
             )}
             {canCreateTopLevel(ws.role) && (
               <>
-                <Button variant="secondary" onClick={() => setPicking(true)}>
+                <ServerButton variant="secondary" onClick={() => setPicking(true)}>
                   <LayoutTemplate aria-hidden="true" /> From template
-                </Button>
-                <Button onClick={() => create.create(null)} loading={create.pending}>
+                </ServerButton>
+                <ServerButton onClick={() => create.create(null)} loading={create.pending}>
                   <Plus aria-hidden="true" /> New page
-                </Button>
+                </ServerButton>
               </>
             )}
           </>

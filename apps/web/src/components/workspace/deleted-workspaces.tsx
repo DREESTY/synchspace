@@ -9,6 +9,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
 import type { WorkspaceSummary } from '@/lib/api/types';
 import { workspaceApi } from '@/lib/workspaces/api';
 import { workspaceErrorMessage } from '@/lib/workspaces/errors';
@@ -85,7 +86,7 @@ export function DeletedWorkspaces() {
                   )}
                 </p>
               </div>
-              <Button
+              <ServerButton
                 size="sm"
                 variant="secondary"
                 loading={restore.isPending && restore.variables?.id === w.id}
@@ -93,7 +94,7 @@ export function DeletedWorkspaces() {
                 onClick={() => restore.mutate(w)}
               >
                 <ArchiveRestore aria-hidden="true" /> Restore
-              </Button>
+              </ServerButton>
             </li>
           ))}
         </ul>

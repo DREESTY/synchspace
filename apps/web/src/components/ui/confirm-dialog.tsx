@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { Alert } from './alert';
 import { Button } from './button';
 import { Dialog } from './dialog';
+import { ServerButton } from './server-action';
 
 /** Yes/no confirmation; stays open (and undismissable) while `busy`, shows `error` inline. */
 export function ConfirmDialog({
@@ -18,6 +19,7 @@ export function ConfirmDialog({
   onConfirm,
   children,
   confirmDisabled = false,
+  needsServer = true,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -30,7 +32,10 @@ export function ConfirmDialog({
   onConfirm: () => void;
   children?: ReactNode;
   confirmDisabled?: boolean;
+  /** What it confirms is done by the server, so it can't be confirmed offline (the default). */
+  needsServer?: boolean;
 }) {
+  const Confirm = needsServer ? ServerButton : Button;
   return (
     <Dialog
       open={open}
@@ -43,9 +48,9 @@ export function ConfirmDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             Cancel
           </Button>
-          <Button variant={tone} onClick={onConfirm} loading={busy} disabled={confirmDisabled}>
+          <Confirm variant={tone} onClick={onConfirm} loading={busy} disabled={confirmDisabled}>
             {confirmLabel}
-          </Button>
+          </Confirm>
         </>
       }
     >

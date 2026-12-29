@@ -2,9 +2,9 @@
 
 import { Download, ExternalLink, FileText, Paperclip, Trash2, Upload } from 'lucide-react';
 import { useRef, useState, type DragEvent } from 'react';
-import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { EmptyState } from '@/components/ui/empty-state';
+import { blockedProps, ServerButton } from '@/components/ui/server-action';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import type { AttachmentView } from '@/lib/api/types';
@@ -18,6 +18,7 @@ import {
   useStorageUsage,
 } from '@/lib/attachments/hooks';
 import { cn } from '@/lib/cn';
+import { useServerReady } from '@/lib/net/connectivity';
 import { formatDateTime } from '@/lib/workspaces/model';
 import { useAttachmentsContext } from './attachments-context';
 
@@ -68,10 +69,10 @@ export function AttachmentsPanel() {
         </h2>
         {canEdit && (
           <>
-            <Button size="sm" variant="secondary" onClick={() => input.current?.click()}>
+            <ServerButton size="sm" variant="secondary" onClick={() => input.current?.click()}>
               <Upload aria-hidden="true" />
               Upload
-            </Button>
+            </ServerButton>
             <input
               ref={input}
               type="file"
@@ -179,9 +180,11 @@ function FileRow({
   onError: (e: unknown) => void;
 }) {
   const image = a.kind === 'IMAGE';
+  const ready = useServerReady();
+  const blocked = ready ? {} : blockedProps;
   const act = (mode: 'open' | 'download') => openAttachment(ws, doc, a.id, mode).catch(onError);
   const icon =
-    'inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-4';
+    'inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-60 [&_svg]:size-4';
   return (
     <li className="flex items-center gap-3 px-3 py-2.5" data-testid="file-row">
       {image ? (
@@ -208,18 +211,20 @@ function FileRow({
         <button
           type="button"
           className={icon}
-          onClick={() => void act('open')}
+          onClick={() => ready && void act('open')}
           aria-label={`Open ${a.filename} in a new tab`}
           title="Open"
+          {...blocked}
         >
           <ExternalLink aria-hidden="true" />
         </button>
         <button
           type="button"
           className={icon}
-          onClick={() => void act('download')}
+          onClick={() => ready && void act('download')}
           aria-label={`Download ${a.filename}`}
           title="Download"
+          {...blocked}
         >
           <Download aria-hidden="true" />
         </button>
@@ -227,9 +232,10 @@ function FileRow({
           <button
             type="button"
             className={cn(icon, 'hover:text-danger')}
-            onClick={onDelete}
+            onClick={() => ready && onDelete()}
             aria-label={`Delete ${a.filename}`}
             title="Delete"
+            {...blocked}
           >
             <Trash2 aria-hidden="true" />
           </button>

@@ -2,14 +2,15 @@
 
 import * as P from '@radix-ui/react-popover';
 import { Check, ChevronsUpDown, Plus, Search } from 'lucide-react';
-import { useRouter } from 'next/navigation';
 import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { WorkspaceAvatar } from '@/components/workspace/avatars';
 import type { WorkspaceSummary } from '@/lib/api/types';
 import { cn } from '@/lib/cn';
 import { useSwitchWorkspace, useWorkspaces } from '@/lib/workspaces/hooks';
+import { getConnectivity } from '@/lib/net/connectivity';
 import { ROLE_LABEL } from '@/lib/workspaces/model';
+import { useOfflineAwarePush } from './offline-links';
 
 /**
  * Lists only what GET /workspaces returns, i.e. workspaces the user is an active member of.
@@ -18,7 +19,7 @@ import { ROLE_LABEL } from '@/lib/workspaces/model';
 export function WorkspaceSwitcher({ currentSlug }: { currentSlug?: string | undefined }) {
   const { data, isPending, isError, refetch } = useWorkspaces();
   const switchTo = useSwitchWorkspace();
-  const router = useRouter();
+  const push = useOfflineAwarePush();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('');
   const [active, setActive] = useState(0);
@@ -33,12 +34,13 @@ export function WorkspaceSwitcher({ currentSlug }: { currentSlug?: string | unde
 
   const go = (w: WorkspaceSummary) => {
     setOpen(false);
-    if (w.slug !== currentSlug) switchTo.mutate(w.id);
-    router.push(`/w/${w.slug}`);
+    // Only a preference (which workspace opens first): not worth an error offline.
+    if (w.slug !== currentSlug && getConnectivity() === 'online') switchTo.mutate(w.id);
+    push(`/w/${w.slug}`);
   };
   const create = () => {
     setOpen(false);
-    router.push('/app/new');
+    push('/app/new');
   };
 
   const onKey = (e: KeyboardEvent) => {

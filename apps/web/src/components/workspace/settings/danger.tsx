@@ -11,6 +11,7 @@ import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { PasswordInput } from '@/components/ui/password-input';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
 import { workspaceApi } from '@/lib/workspaces/api';
 import { isCode, workspaceErrorMessage } from '@/lib/workspaces/errors';
 import { keys } from '@/lib/workspaces/hooks';
@@ -34,9 +35,9 @@ export function DangerZone() {
             : 'You’ll lose access right away. Someone will need to invite you again to come back.'
         }
         footer={
-          <Button variant="secondary" onClick={() => setLeaveOpen(true)} disabled={isOwner}>
+          <ServerButton variant="secondary" onClick={() => setLeaveOpen(true)} disabled={isOwner}>
             <LogOut aria-hidden="true" /> Leave workspace
-          </Button>
+          </ServerButton>
         }
       />
       <SettingsCard
@@ -49,9 +50,9 @@ export function DangerZone() {
         }
         footer={
           can(ws, 'DELETE') ? (
-            <Button variant="danger" onClick={() => setDeleteOpen(true)}>
+            <ServerButton variant="danger" onClick={() => setDeleteOpen(true)}>
               <Trash2 aria-hidden="true" /> Delete workspace
-            </Button>
+            </ServerButton>
           ) : undefined
         }
       />
@@ -152,14 +153,14 @@ function DeleteDialog({
           <Button variant="ghost" onClick={() => close(false)} disabled={del.isPending}>
             Cancel
           </Button>
-          <Button
+          <ServerButton
             type="submit"
             variant="danger"
             loading={del.isPending}
             disabled={!nameMatches || !password}
           >
             Delete workspace
-          </Button>
+          </ServerButton>
         </div>
       </form>
     </Dialog>

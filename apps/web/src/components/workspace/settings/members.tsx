@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
 import { ApiError } from '@/lib/api/errors';
 import type { InvitableRole, Preferences } from '@/lib/api/types';
 import { workspaceApi } from '@/lib/workspaces/api';
@@ -184,13 +185,13 @@ function InvitationPolicy({ prefs }: { prefs: Preferences }) {
             >
               Discard
             </Button>
-            <Button
+            <ServerButton
               type="submit"
               loading={save.isPending}
               disabled={!dirty || !!daysError || !!domainError}
             >
               Save policy
-            </Button>
+            </ServerButton>
           </>
         }
       >
