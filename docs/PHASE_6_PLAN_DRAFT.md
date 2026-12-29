@@ -381,7 +381,8 @@ reported first (Phase 4 and 5 practice).
 
 The owner approved this plan and decisions 6.1–6.12 as provisional constraints on 2026-12-21
 for M0–M2 only. They do not authorize weakening any existing security or data-integrity
-guarantee. M0–M2 were merged in PR #13. The owner approved M3 on 2026-12-23. M4 and later are
+guarantee. M0–M2 were merged in PR #13. The owner approved M3 on 2026-12-23; it was merged in
+PR #15. The owner approved M4 on 2026-12-29; it is implemented and not merged. M5 and later are
 not started.
 
 ### M0 — IndexedDB spike: findings (passed)
@@ -848,3 +849,86 @@ limit before M3 as well, and its assertions are unchanged.
   cause was not investigated.
 - **Earlier E2E run, interrupted:** the PC slept during it (30 min, then 11 h) and two editor tests
   failed around those gaps. Both pass in the full run above.
+
+### M4 — Revoked access and refused edits
+
+**What was built** (web client only; no backend, collab server, API, migration or dependency
+change; the collab server gained one test):
+
+1. **What counts as lost access.** Two things only:
+   - the collaboration server closing the page with `access-revoked`, `not-found` or
+     `document-deleted`;
+   - the API answering 404 with `DOCUMENT_NOT_FOUND` or `WORKSPACE_NOT_FOUND`.
+
+   No answer, any other error, a 404 without those codes, or an ended session deletes nothing.
+2. **Asking the server** (`lib/local/revalidate.ts`, `use-revalidation.ts`): at start, each time the
+   app is back online with its session confirmed, and when the API says a page or workspace is gone.
+   - Every page with a local copy is asked about, one tab at a time. One `WORKSPACE_NOT_FOUND`
+     covers all pages of that workspace.
+   - Open pages are left to their own connection.
+   - An answer is dropped if the session changed, or if the copy was stored to since.
+   - What could not be asked is retried after 30 s, doubling to 5 min.
+3. **Setting edits aside** (`LocalUserStore.refuse`): in one transaction the page's copy is deleted,
+   the user's own unsaved changes are kept apart, and which changes were refused is recorded.
+   - Kept: those changes, the user's text in page order, title, workspace, reason and time. The rest
+     of the page is **not** kept. This closes the M2 limit where whole pages stayed; older whole
+     copies are reduced when the server says the page is gone.
+   - When only some edits are refused, unrelated edits from another tab stay and are sent.
+   - If this device can't store them, they stay in the tab's memory for that user, with a warning
+     before the tab closes.
+4. **View only.** The server answers each write it drops with "not applied". That answer, with edits
+   waiting, is the refusal; no timer is involved. Edits the server already had are not refused.
+5. **Never sent again.** A session whose edits were refused never reconnects. Before every handshake
+   a session checks whether its unsaved edits were refused before, in any tab. That record outlives
+   the content, so it also holds after the user deleted it, and when access is given back.
+6. **Recovery panel** (`components/recovery/`): a notice in the app while anything is set aside, and
+   a panel to read, copy and (after confirming) delete it. The page itself shows refused edits in a
+   marked box instead of the editor, with "Open the current page". Text is shown as plain text.
+7. **Retention.**
+   - 30 days: other users' stores, only without unsynced changes. The 90-day rule was already
+     removed in M3. Set-aside edits count as unsynced: no age deletes them.
+   - Checking and marking a store for deletion are now one transaction. Before, a store its owner
+     had just opened or written to in another tab could be deleted.
+
+**Not done here:** decision 6.4's 30-day limit on showing an unverified copy. It matters once the
+app can start offline, so it belongs to M7, with `lastVerifiedAt`.
+
+**Limits:**
+
+- An offline device keeps a revoked page until it reconnects.
+- Deletions and formatting among refused edits are reported, not shown: without the page there is
+  nothing to show them on. Images and files are named, not kept.
+- The recovered text of a paragraph edited in the middle is a fragment: the text around it is not
+  kept.
+- If the record of refused edits can't be read (a failing disk), a second tab holding them could
+  still send them. The server then decides as for any edit.
+- If the device can store nothing at all, refused edits are lost when the tab closes despite the
+  warning.
+- A copy compacted before M4 without any acknowledgement can't tell the user's text from the page's:
+  all of it is then kept as theirs.
+- Another tab's edits typed on top of refused ones are set aside with them.
+
+**Tests added:** 57 web tests, 5 browser tests (`e2e/tests/refused-edits.spec.ts`) and 1 collab
+integration test (a stale client replaying old updates after revocation: refused, nothing stored).
+Breaking each of 18 safety rules in turn makes a test fail; two needed sharper tests first. No
+existing test was changed.
+
+**Suites** (Windows, Edge, 2026-12-29):
+
+| Suite | Result |
+|---|---|
+| Web (Vitest) | 485/485, 60 files; typecheck, ESLint, Prettier clean; production build ok |
+| Shared | 124/124 |
+| Backend (`./mvnw verify`) | 477/477, 0 skipped |
+| Collab unit | 419/419 |
+| Collab fan-out coverage gate | 419/419; 100 % of statements, branches, functions and lines |
+| Collab integration | 145/146, then 146/146 on a full rerun (see below) |
+| Load smoke | completed |
+| E2E | 97/97, 15.9 min, none skipped, failed or retried |
+
+**The integration failure in the first run** is a timing gap in a Phase 5 test (`fanout.test.ts`,
+"a schema-invalid update signed with the key", V6), in code M4 doesn't touch. The test counts the
+stored rows once instance A has saved, but instance B saves its own copy of the same valid text on
+its own timer, and that row can land after the count. Delaying B's timer in a throwaway copy of the
+test reproduces the failure; both rows then hold only the valid text, and the invalid content is not
+stored. The test is unchanged: fixing it is for the owner to decide.

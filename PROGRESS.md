@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-29 (Phase 6 M0–M2 merged in PR #13, a Phase 5 fan-out fix in PR #14; M3 implemented, awaiting review; Phase 5 status unchanged)_
+_Last updated: 2026-12-29 (Phase 6 M0–M2 merged in PR #13, a Phase 5 fan-out fix in PR #14; M3 merged in PR #15; M4 implemented, awaiting review; Phase 5 status unchanged)_
 
 ## Milestones
 | Phase | Status |
@@ -11,7 +11,7 @@ _Last updated: 2026-12-29 (Phase 6 M0–M2 merged in PR #13, a Phase 5 fan-out f
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
 | 4 Documents | ✅ Merged (PR #5, merge commit `b3d0979`, 2026-12-13), CI green; plan: `docs/PHASE_4_PLAN.md` (approved 2026-12-11) |
 | 5 Real-time collaboration | 🔄 Built, gate open: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2–M5 merged (PRs #7, #9); M6–M8 merged (PR #10); post-merge e2e fixes merged (PR #11); `main` CI #26 green. The gate stays open: Scenarios B, F, G blocked; Phase 5 decisions open. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
-| 6 Offline-first | 🔄 In progress: M0 spike, M1 local store and M2 editor persistence merged (PR #13, merge commit `4375f96`, 2026-12-23); `main` CI #35 green after PR #14. M3 approved by the owner on 2026-12-23. Plan: `docs/PHASE_6_PLAN_DRAFT.md` (DRAFT; decisions 6.1–6.12 approved as provisional constraints). Scenario C blocked |
+| 6 Offline-first | 🔄 In progress: M0 spike, M1 local store and M2 editor persistence merged (PR #13, merge commit `4375f96`, 2026-12-23); `main` CI #35 green after PR #14. M3 merged (PR #15, merge commit `1d18dbc`), `main` CI #37 green. M4 implemented on `phase-6-m0-m2`, not merged. Plan: `docs/PHASE_6_PLAN_DRAFT.md` (DRAFT; decisions 6.1–6.12 approved as provisional constraints). Scenario C blocked |
 | 7 History & comments | ⏳ Pending |
 | 8 Project management | ⏳ Pending |
 | 9 Notifications & search | ⏳ Pending |
@@ -1399,7 +1399,20 @@ too: its text is not in the repository.
   - After the fixes: web 392/392; e2e 86/86 in Edge (16.2 min, none skipped, retried or
     flaky); collab integration 141/141 on a quiet machine.
 
-### M3 — offline while the app is open, account isolation, session expiry (on `phase-6-m0-m2`, not merged)
+### M4 — revoked access and refused edits (on `phase-6-m0-m2`, not merged)
+- When the server confirms that a page is gone for a user (access removed, workspace left, page
+  deleted), its copy on the device is deleted. Network trouble or an ended session deletes nothing.
+- Edits the server won't take (access lost, view only, too large, content rules) are set aside: only
+  the user's own text, for that user only, never sent again, even if access returns.
+- A recovery panel shows them apart from any page, to copy or delete. No age deletes them.
+- Web client only: no backend, collab server, API, migration or dependency change.
+- Results, limits and review: plan §10 M4. Web 485/485, 60 files, backend 477/477, 0 skipped, collab unit
+  419/419, collab integration 145/146 then 146/146
+  (a timing gap in a Phase 5 test, explained there), E2E 97/97.
+- Outstanding, unchanged: the Phase 5 fix `fix/d-m5-2-catchup-starvation` (`8151056`, local only) is
+  neither merged nor part of this.
+
+### M3 — offline while the app is open, account isolation, session expiry (merged, PR #15)
 - Offline, the open page stays editable and stored on this device under the banner "Offline: not
   verified". Sharing, invitations, uploads and other server actions are disabled and explained.
   They return once the server is reachable **and** has confirmed the session.
@@ -1458,5 +1471,5 @@ Phase 1 implementation notes:
    - the `postcss` advisories in Next.
 
 ## Next steps
-- Phase 5: M0–M8 are merged (PRs #6, #7, #9, #10), and the post-merge regressions are fixed (PR #11). `main` CI run #26 (`c9585f3`) passed. The gate stays open: Scenarios B, F and G remain blocked (not defined in the repository), and the Phase 5 decisions above are the owner's. Phase 6: M0–M2 are merged (PR #13); M3 is implemented on `phase-6-m0-m2`, awaiting review; M4 is not started.
+- Phase 5: M0–M8 are merged (PRs #6, #7, #9, #10), and the post-merge regressions are fixed (PR #11). `main` CI run #26 (`c9585f3`) passed. The gate stays open: Scenarios B, F and G remain blocked (not defined in the repository), and the Phase 5 decisions above are the owner's. Phase 6: M0–M2 are merged (PR #13); M3 is merged (PR #15); M4 is implemented on `phase-6-m0-m2`, awaiting review; M5 is not started.
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.

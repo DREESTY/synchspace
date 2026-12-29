@@ -618,7 +618,7 @@ No server change: content still reaches the server only through the collaboratio
   - lost access deletes the copy, or sets it aside if it holds unacknowledged changes;
   - `too-large` and `invalid-content` set it aside.
 
-  A page set aside is never restored or re-sent. It counts as unsynced for the sign-out warning; reading it comes in M4.
+  A page set aside is never restored or re-sent. It counts as unsynced for the sign-out warning. M4 (below) keeps only the user's own edits and shows them.
 - **Leaving the page.** The leave-page prompt appears only while a waiting change is not stored on this device.
 
 The indicator now has two dimensions: `data-status` (the server, values above) and `data-local` (`off`, `none`, `saving`, `stored`, `failed`). The labels changed as follows:
@@ -639,6 +639,13 @@ The indicator now has two dimensions: `data-status` (the server, values above) a
 - **Identity.** The access token is bound to its user. Cookies are shared by all tabs, so a refresh answering for another account ends this tab's session. API answers, multi-step uploads, the query cache and each `CollabSession` are bound to the session they began in.
 - **Session end.** The app locks, the store closes after starting its last write, and unsynced edits are kept for their user: on the device, or in the tab's memory if they could not be stored. They sync after that user signs in again.
 - **Not yet:** starting or reloading the app offline (M7).
+
+**As built in Phase 6 M4 (revoked access, refused edits).**
+
+- **Lost access** is a terminal close from the collaboration server, or a 404 with `DOCUMENT_NOT_FOUND` or `WORKSPACE_NOT_FOUND` from the API. Nothing else deletes a copy. The client asks about every page it holds a copy of at start and whenever it is back online (`lib/local/revalidate.ts`).
+- **Refused edits** are those unsaved when access is lost, and those the server refuses (`too-large`, `invalid-content`, or a write dropped on a view-only connection, which Hocuspocus answers with `SyncStatus(false)`). In one transaction the page's copy is deleted and only the user's own unsaved edits are kept, for that user alone.
+- **They are never sent again.** The session holding them stops for good. The ids of refused changes stay recorded (`meta`, key `refused:<docId>`), and every session checks its unsaved edits against them before each handshake.
+- **Recovery.** A panel lists them as plain text, apart from any page, to copy or delete. They are never deleted by age; only their owner deletes them, there or by confirming a sign-out.
 
 Tokens are refreshed through `refreshSession()` before the provider sends one that expires within 90 s, and after an `unauthenticated` / `token-expired` refusal (counted once per socket; three in a row mean signed out). A connection whose handshake (authenticated and synced) hasn't finished within 15 s is dropped and retried: the provider would otherwise wait forever on a socket that opened but never answers.
 
