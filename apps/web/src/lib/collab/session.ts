@@ -3,8 +3,9 @@ import { isCaretCursor, reconnectDelayMs } from '@syncspace/shared';
 import { DOCUMENT_FRAGMENT } from '@syncspace/shared/editor';
 import * as Y from 'yjs';
 import { refreshSession, subscribe as onAuthBroadcast } from '../auth/session';
-import { getAccessToken, isExpiring } from '../auth/token-store';
+import { getAccessToken, isExpiring, onAccessTokenChange } from '../auth/token-store';
 import { DocPersistence, LOCAL_RESTORE_ORIGIN } from '../local/doc-persistence';
+import { heldEdits } from '../local/held-edits';
 import { localData } from '../local/local-data';
 import type { LocalUserStore } from '../local/user-store';
 import { AckTracker } from './ack-tracker';
@@ -100,6 +101,9 @@ export interface CollabSessionOptions {
   localStore?: Promise<LocalUserStore | null> | null;
 }
 
+/** Edits handed back to their user's session from this tab's memory: new changes, to be sent. */
+const HELD_ORIGIN = Symbol('syncspace:held-edits');
+
 const live = new Set<CollabSession>();
 
 /**
@@ -121,6 +125,9 @@ export function hasUnsavedChanges(): boolean {
  *   when the server asks, and after `unauthenticated`/`token-expired`: then the token is sent
  *   again on the same socket (the server closes one page, not the socket), and a session that
  *   cannot be refreshed stops as signed out.
+ * - **Identity (Phase 6 M3):** the session is one user's. When that user's session ends in this
+ *   browser, or another user's begins, it stops: it never connects with anyone else's token. Edits
+ *   the server hasn't confirmed are stored on this device first, or held in memory for their user.
  * - **Closing:** after `access-revoked`, `not-found` or `document-deleted` it stops for good (no
  *   silent reconnect); after `too-large` and `invalid-content` it stops too (resending would be refused again).
  *   Otherwise it reconnects with backoff, and at once when the browser comes back online.
@@ -169,7 +176,14 @@ export class CollabSession {
   private destroyed = false;
   private online = typeof navigator === 'undefined' ? true : navigator.onLine;
 
+  private readonly who: { userId: string; workspaceId: string; documentId: string };
+
   constructor(opts: CollabSessionOptions) {
+    this.who = {
+      userId: opts.userId,
+      workspaceId: opts.workspaceId,
+      documentId: opts.documentId,
+    };
     this.random = opts.random ?? Math.random;
     this.socket = new HocuspocusProviderWebsocket({
       url: opts.url ?? collabUrl(),
@@ -282,7 +296,10 @@ export class CollabSession {
     // A provider given its own socket doesn't attach by itself. With a local copy, attach once it
     // is applied: the sync exchange then sends the server only what it lacks.
     if (this.persistence) void this.restoreThenAttach(this.persistence);
-    else this.provider.attach();
+    else {
+      this.applyHeld();
+      this.provider.attach();
+    }
 
     if (typeof window !== 'undefined') {
       const goOnline = () => {
@@ -326,7 +343,22 @@ export class CollabSession {
       onAuthBroadcast((m) => {
         if (m.type === 'logout') this.stop({ signedOut: true });
       }),
+      onAccessTokenChange((t) => {
+        if (!t || !this.isMine(t.userId)) this.stop({ signedOut: true });
+      }),
     );
+  }
+
+  private isMine(userId: string | null | undefined): boolean {
+    return userId == null || userId === this.who.userId;
+  }
+
+  /** Edits of this page that outlived this user's previous session only in this tab's memory. */
+  private applyHeld(): void {
+    const update = heldEdits.take(this.who.userId, this.who.documentId);
+    if (!update) return;
+    Y.applyUpdate(this.doc, update, HELD_ORIGIN);
+    this.tracker.addPending([update]); // also when the device already had them stored
   }
 
   private async restoreThenAttach(persistence: DocPersistence): Promise<void> {
@@ -346,6 +378,7 @@ export class CollabSession {
       }
     } finally {
       clearTimeout(timer);
+      if (!this.destroyed && !this.stopped) this.applyHeld();
       attach();
       this.update();
     }
@@ -435,7 +468,9 @@ export class CollabSession {
         // Network trouble: try with what we have; a refusal brings us back here.
       }
     }
-    return getAccessToken()?.token ?? '';
+    const t = getAccessToken();
+    if (t && !this.isMine(t.userId)) this.stop({ signedOut: true });
+    return t && !this.stopped ? t.token : '';
   }
 
   private onRefused(reason: string): void {
@@ -534,6 +569,7 @@ export class CollabSession {
     invalidContent?: boolean;
   }) {
     if (why.closed) this.closed = why.closed;
+    if (why.signedOut && !this.stopped) this.keepUnconfirmed();
     if (why.signedOut) this.signedOut = true;
     if (why.tooLarge) this.tooLarge = true;
     if (why.invalidContent) this.invalidContent = true;
@@ -548,6 +584,21 @@ export class CollabSession {
     this.connected = false;
     this.socket.disconnect();
     this.update();
+  }
+
+  /**
+   * The session is over with changes the server hasn't confirmed: they stay in memory, for this
+   * user only, until this device has them stored. (The store may already be closing: its last
+   * write was started then, and its outcome is awaited here.)
+   */
+  private keepUnconfirmed(): void {
+    const update = this.tracker.pendingUpdate();
+    if (!update) return;
+    const { userId, workspaceId, documentId } = this.who;
+    const entry = heldEdits.hold(userId, workspaceId, documentId, update);
+    void this.persistence?.finalFlush().then((stored) => {
+      if (stored && this.persistence?.mode !== 'off') heldEdits.release(userId, entry);
+    });
   }
 
   private compute(): CollabSnapshot {

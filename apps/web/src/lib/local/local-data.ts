@@ -6,6 +6,7 @@ import {
   LocalStoreError,
   toLocalStoreError,
 } from './idb';
+import { heldEdits, type HeldEdits } from './held-edits';
 import { LocalUserStore, USER_DB_PREFIX, userDbName } from './user-store';
 
 /**
@@ -22,14 +23,14 @@ import { LocalUserStore, USER_DB_PREFIX, userDbName } from './user-store';
  *   open still in flight when the user changes is closed and never handed out.
  * - Sign-out deletes the user's store. When it holds unsynced changes it is deleted only if the
  *   user confirmed that (`discardUnsynced`); otherwise it is kept, closed, for its owner.
- * - Other users' stores are deleted after 30 days unopened, or after 90 days when they hold
- *   unsynced changes (decision 6.5). Only their state and per-page `unsynced` flags are read.
+ * - Other users' stores are deleted after 30 days unopened (decision 6.5), but never while they
+ *   hold unsynced changes: only their owner can decide that (owner, 2026-12-23). Only their state
+ *   and per-page `unsynced` flags are read.
  * - Errors are reported to `onError` and to the caller; none of them deletes anything.
  */
 
 const DAY = 86_400_000;
 export const RETAIN_UNOPENED_MS = 30 * DAY;
-export const RETAIN_UNSYNCED_MS = 90 * DAY;
 
 export type SignOutOutcome =
   /** Nothing was stored for this user. */
@@ -50,6 +51,8 @@ export type LocalDataDeps = {
   /** How long sign-out waits for other tabs to release the store before reporting `deleting`. */
   deleteWaitMs?: number;
   onError?: (error: LocalStoreError, operation: string) => void;
+  /** Edits kept in memory when their session ended (stored when their user's store opens). */
+  held?: HeldEdits;
 };
 
 type Current = {
@@ -172,6 +175,15 @@ export class LocalData {
       store.close();
       return null;
     }
+    try {
+      await this.deps.held?.storeInto(store);
+    } catch (e) {
+      this.report(e, 'store-held'); // still held in memory
+    }
+    if (gen !== this.generation) {
+      store.close();
+      return null;
+    }
     return store;
   }
 
@@ -258,7 +270,7 @@ export class LocalData {
 
   /**
    * Deletes stores that must go (decision 6.5): unfinished sign-out deletions, and other users'
-   * stores unopened for 30 days (90 when they hold unsynced changes). Needs
+   * stores unopened for 30 days without unsynced changes. Needs
    * `indexedDB.databases()`; without it nothing is swept. Resolves with the user ids deleted.
    */
   async sweep(currentUserId: string | null): Promise<string[]> {
@@ -290,7 +302,7 @@ export class LocalData {
         if (!store) continue;
         const st = await store.readState();
         const age = now - st.lastOpenedAt;
-        if (st.deleting || age > RETAIN_UNSYNCED_MS) remove = true;
+        if (st.deleting) remove = true;
         else if (age > RETAIN_UNOPENED_MS) remove = (await store.unsyncedCount()) === 0;
       } catch (e) {
         this.report(e, 'sweep');
@@ -314,6 +326,7 @@ export const localData = new LocalData({
   factory: defaultFactory,
   now: () => Date.now(),
   sessionPresent: () => csrfToken() !== null,
+  held: heldEdits,
   onError: (e, operation) => {
     // Kind and operation only: never content, ids or titles.
     console.warn(`local store: ${operation} failed (${e.kind})`);

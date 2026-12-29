@@ -18,6 +18,7 @@ vi.mock('../auth/token-store', () => ({
   getAccessToken: () => auth.token,
   isExpiring: (t: { expiresAt: number } | null, skew: number) =>
     !t || t.expiresAt - Date.now() < skew,
+  onAccessTokenChange: () => () => {},
 }));
 vi.mock('../auth/session', () => ({
   refreshSession: auth.refresh,

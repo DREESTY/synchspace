@@ -2,12 +2,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { listDatabases, openDatabase } from './idb';
-import {
-  LocalData,
-  RETAIN_UNOPENED_MS,
-  RETAIN_UNSYNCED_MS,
-  type LocalDataDeps,
-} from './local-data';
+import { LocalData, RETAIN_UNOPENED_MS, type LocalDataDeps } from './local-data';
 import { LocalUserStore, userDbName } from './user-store';
 
 let factory: IDBFactory;
@@ -254,14 +249,15 @@ describe('sign-out', () => {
 describe('retention sweep (decision 6.5)', () => {
   const DAY = 86_400_000;
 
-  it('deletes other users’ stores unopened for 30 days, keeping unsynced ones up to 90', async () => {
+  it('deletes other users’ stores unopened for 30 days, never ones with unsynced changes', async () => {
     await seed('recent', { unsynced: false, openedAt: clock - 29 * DAY });
     await seed('old-synced', { unsynced: false, openedAt: clock - RETAIN_UNOPENED_MS - 1 });
     await seed('old-unsynced', { unsynced: true, openedAt: clock - 89 * DAY });
-    await seed('ancient-unsynced', { unsynced: true, openedAt: clock - RETAIN_UNSYNCED_MS - 1 });
+    await seed('ancient-unsynced', { unsynced: true, openedAt: clock - 3650 * DAY });
     await seed('me', { unsynced: false, openedAt: clock - 365 * DAY });
     const deleted = await tab().sweep('me');
-    expect(deleted.sort()).toEqual(['ancient-unsynced', 'old-synced']);
+    expect(deleted).toEqual(['old-synced']);
+    expect(await stored('ancient-unsynced')).toBe(true); // only its owner may give it up
     expect(await stored('recent')).toBe(true);
     expect(await stored('old-unsynced')).toBe(true);
     expect(await stored('me')).toBe(true); // the signed-in user's own store is never swept

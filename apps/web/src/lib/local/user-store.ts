@@ -120,6 +120,7 @@ export type OpenUserStoreOptions = {
 
 export class LocalUserStore {
   private isClosed = false;
+  private readonly closing = new Set<() => void>();
 
   private constructor(
     private readonly db: IDBDatabase,
@@ -200,8 +201,20 @@ export class LocalUserStore {
     return this.isClosed;
   }
 
+  /**
+   * Runs `listener` when this tab closes the store, just before: writes it starts synchronously
+   * are part of the connection and still commit. Not called when the browser or another tab
+   * closed it (nothing can be written then).
+   */
+  onClosing(listener: () => void): () => void {
+    this.closing.add(listener);
+    return () => this.closing.delete(listener);
+  }
+
   close(): void {
     if (this.isClosed) return;
+    for (const l of [...this.closing]) l();
+    this.closing.clear();
     this.isClosed = true;
     this.db.close();
   }
