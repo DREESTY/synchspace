@@ -1,5 +1,7 @@
 import type { AttachmentView } from '../api/types';
+import { assertSession } from '../api/client';
 import { ApiError } from '../api/errors';
+import { sessionEpoch } from '../auth/token-store';
 import { putWithProgress } from '../storage/put';
 import { attachmentApi } from './api';
 import { UploadError } from './errors';
@@ -34,11 +36,13 @@ export async function uploadAttachment(
     { filename: file.name || 'file', contentType: type, size: file.size },
     opts.signal,
   );
+  const session = sessionEpoch();
   if (file.size > ticket.maxBytes) throw new UploadError('This file is too large.');
   await putWithProgress(ticket, file, (f) => opts.onProgress?.(f), opts.signal);
   let incompleteRetried = false;
   let busyRetries = 0;
   for (;;) {
+    assertSession(session); // the transfer can outlast it
     try {
       return await attachmentApi.confirm(ws, doc, ticket.uploadId, opts.signal);
     } catch (e) {

@@ -15,6 +15,7 @@ const auth = vi.hoisted(() => ({
 vi.mock('../auth/token-store', () => ({
   getAccessToken: () => auth.token,
   isExpiring: () => false,
+  onAccessTokenChange: () => () => {},
 }));
 vi.mock('../auth/session', () => ({
   refreshSession: vi.fn(),

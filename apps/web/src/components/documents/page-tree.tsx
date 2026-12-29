@@ -14,10 +14,12 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from 'react';
+import { blockedProps } from '@/components/ui/server-action';
 import { useToast } from '@/components/ui/toast';
 import type { DocumentSummary, WorkspaceDetail } from '@/lib/api/types';
 import { cn } from '@/lib/cn';
 import { documentErrorMessage } from '@/lib/documents/errors';
+import { useServerReady } from '@/lib/net/connectivity';
 import { useChildren, useDocument } from '@/lib/documents/hooks';
 import { canCreateTopLevel, canEdit, useMovePage, type MoveTarget } from '@/lib/documents/tree';
 import { DocIcon, PrivateMark, untitled } from './doc-icon';
@@ -63,6 +65,7 @@ export function PageTree({ ws }: { ws: WorkspaceDetail }) {
   const movePage = useMovePage(ws.id);
   const { toast } = useToast();
   const create = useCreatePage(ws);
+  const ready = useServerReady();
 
   // Open the way to the current page.
   const pathKey = active.data?.path.map((p) => p.id).join('/');
@@ -118,10 +121,11 @@ export function PageTree({ ws }: { ws: WorkspaceDetail }) {
           {canCreateTopLevel(ws.role) && (
             <button
               type="button"
-              onClick={() => create.create(null)}
+              onClick={() => ready && create.create(null)}
               disabled={create.pending}
               aria-label="New page"
-              className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              {...(ready ? {} : blockedProps)}
+              className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
             >
               <Plus className="size-4" aria-hidden="true" />
             </button>

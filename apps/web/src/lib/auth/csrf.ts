@@ -15,3 +15,14 @@ export function readCookie(
 export function csrfToken(): string | null {
   return readCookie(CSRF_COOKIE);
 }
+
+/**
+ * Removes the readable cookie from this browser, so no tab can restore the session: used when a
+ * sign-out could not reach the server, which normally clears both cookies. The HttpOnly refresh
+ * cookie can't be removed from here, but refreshing needs this one too.
+ */
+export function dropCsrfCookie(): void {
+  if (typeof document === 'undefined') return;
+  document.cookie = `${CSRF_COOKIE}=; Max-Age=0; path=/`;
+  if (csrfToken() !== null) document.cookie = `${CSRF_COOKIE}=; Max-Age=0; path=/; Secure`;
+}

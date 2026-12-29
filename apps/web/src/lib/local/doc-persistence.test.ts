@@ -45,7 +45,8 @@ const type = (doc: Y.Doc, text: string, origin: unknown = null) =>
 const ackOf = (doc: Y.Doc) => btoa(String.fromCharCode(...Y.encodeSnapshot(Y.snapshot(doc))));
 
 async function settled(p: DocPersistence) {
-  await vi.waitFor(() => expect(p.unstored).toBe(0));
+  // Polled often: the compaction test waits here 205 times.
+  await vi.waitFor(() => expect(p.unstored).toBe(0), { interval: 1 });
 }
 
 describe('storing as changes happen', () => {

@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-21 (Phase 6 M0–M2 built on branch `phase-6-m0-m2`, not pushed; Phase 5 status unchanged)_
+_Last updated: 2026-12-29 (Phase 6 M0–M2 merged in PR #13, a Phase 5 fan-out fix in PR #14; M3 implemented, awaiting review; Phase 5 status unchanged)_
 
 ## Milestones
 | Phase | Status |
@@ -11,7 +11,7 @@ _Last updated: 2026-12-21 (Phase 6 M0–M2 built on branch `phase-6-m0-m2`, not 
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
 | 4 Documents | ✅ Merged (PR #5, merge commit `b3d0979`, 2026-12-13), CI green; plan: `docs/PHASE_4_PLAN.md` (approved 2026-12-11) |
 | 5 Real-time collaboration | 🔄 Built, gate open: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2–M5 merged (PRs #7, #9); M6–M8 merged (PR #10); post-merge e2e fixes merged (PR #11); `main` CI #26 green. The gate stays open: Scenarios B, F, G blocked; Phase 5 decisions open. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
-| 6 Offline-first | 🔄 In progress on branch `phase-6-m0-m2` (local, not pushed): M0 spike, M1 local store and M2 editor persistence done; stopped for the owner's review before M3. Plan: `docs/PHASE_6_PLAN_DRAFT.md` (DRAFT; decisions 6.1–6.12 approved as provisional constraints for M0–M2). Scenario C blocked |
+| 6 Offline-first | 🔄 In progress: M0 spike, M1 local store and M2 editor persistence merged (PR #13, merge commit `4375f96`, 2026-12-23); `main` CI #35 green after PR #14. M3 approved by the owner on 2026-12-23. Plan: `docs/PHASE_6_PLAN_DRAFT.md` (DRAFT; decisions 6.1–6.12 approved as provisional constraints). Scenario C blocked |
 | 7 History & comments | ⏳ Pending |
 | 8 Project management | ⏳ Pending |
 | 9 Notifications & search | ⏳ Pending |
@@ -1325,14 +1325,17 @@ Nothing here is resolved; each item stays until a change fixes it or the owner c
 - Spring Boot 3.5 (past open-source support) vs 4.x (D7): recommended as a dedicated upgrade before Phase 11.
 - Hosting budget (Phase 11).
 
-## Phase 6 — Offline-first (in progress; branch `phase-6-m0-m2`, not pushed)
+## Phase 6 — Offline-first (in progress; M0–M2 merged, PR #13)
 
 The plan is `docs/PHASE_6_PLAN_DRAFT.md`, still a DRAFT. The owner approved decisions 6.1–6.12 as
-provisional constraints on 2026-12-21, for M0–M2 only. M3 and later are not started. Phase 5 is
-unchanged: its gate stays open, with Scenarios B, F and G blocked. Phase 6 Scenario C is blocked
+provisional constraints on 2026-12-21, for M0–M2, and M3 on 2026-12-23. M4 and later are not
+started. M0–M2 were merged in PR #13 (`4375f96`), with two collaboration-server fixes found by its
+CI runs: a write in progress counts as unsaved, and a dead Redis connection is always replaced. PR
+#14 (`7f07f08`) then fixed catch-up replies lost after repeated Redis disconnects. Phase 5 is
+otherwise unchanged: its gate stays open, with Scenarios B, F and G blocked. Phase 6 Scenario C is blocked
 too: its text is not in the repository.
 
-### M0 — IndexedDB spike (done)
+### M0 — IndexedDB spike (merged, PR #13)
 - `apps/web/src/lib/local/idb.ts` is the transaction layer. A write counts as done only on
   `complete`. Every failure is a typed `LocalStoreError`. A closed connection never recreates a
   database.
@@ -1344,7 +1347,7 @@ too: its text is not in the repository.
 - Findings and decisions: plan §10 M0. Our own store is confirmed (6.1). Edits are written with
   `strict` durability. Compaction is one transaction that deletes exactly the rows it read.
 
-### M1 — local store and user isolation (done)
+### M1 — local store and user isolation (merged, PR #13)
 - `lib/local/user-store.ts`: one IndexedDB database per user (`syncspace-local:<userId>`,
   schema v1, ordered migrations), with stores `meta` (owner, state), `docs` and `updates`.
   - Every open checks the owner record.
@@ -1360,7 +1363,7 @@ too: its text is not in the repository.
   - Sign-out deletes the store; unsynced changes are deleted only if the user confirmed.
   - An unfinished deletion is marked and finished later.
   - Retention per decision 6.5: other users' stores are deleted after 30 days unopened, or 90
-    days when they hold unsynced changes.
+    days when they hold unsynced changes (M3: never while they hold any).
 - `auth-context.tsx` and `user-menu.tsx`: sign-out asks first when there are unsynced changes on
   this device, and deletes them only on "Sign out anyway". A sign-out without that confirmation
   (switching account from an invitation) keeps the unsynced changes. Backend, API and
@@ -1375,7 +1378,7 @@ too: its text is not in the repository.
   Breaking each of 8 safety rules in turn makes tests fail (checked). Web 354/354, typecheck,
   lint and format pass.
 
-### M2 — the editor stores and recovers through the local store (done)
+### M2 — the editor stores and recovers through the local store (merged, PR #13)
 - `lib/local/doc-persistence.ts` links each open page to the user's store.
   - Updates are stored in order, in strict transactions. A change counts as stored only when its
     transaction completes.
@@ -1395,9 +1398,25 @@ too: its text is not in the repository.
   rerun. Details: plan §10 "Pre-review audit".
   - After the fixes: web 392/392; e2e 86/86 in Edge (16.2 min, none skipped, retried or
     flaky); collab integration 141/141 on a quiet machine.
+
+### M3 — offline while the app is open, account isolation, session expiry (on `phase-6-m0-m2`, not merged)
+- Offline, the open page stays editable and stored on this device under the banner "Offline: not
+  verified". Sharing, invitations, uploads and other server actions are disabled and explained.
+  They return once the server is reachable **and** has confirmed the session.
+- One tab is one user's: tokens, answers, uploads, caches and collaboration sessions are bound to
+  the user they began with. Another account signing in ends the previous user's tab.
+- A session that ends offline locks the app and keeps unsynced edits for their user, in the tab's
+  memory if the device could not store them. They sync after that user signs in again.
+- Other users' stores with unsynced changes are never deleted by age (owner's decision; was 90
+  days).
+- Web client only: no backend, collab, API, migration or dependency change.
+- Deferred to M7, not passed: starting or reloading the app offline.
+- Results, closed gaps and limits: plan §10 M3. Web 428/428, backend
+  477/477, collab unit 419/419 (one timing failure on the first run), collab integration 145/145,
+  E2E 92/92.
   - The M2 run's one collab failure was a timing budget exceeded while browser tests shared the
     machine. Quiet runs took 31.2–31.4 s, against 31 s in Phase 4.
-  - Backend and collab code are unchanged in Phase 6.
+  - Backend and collab code were unchanged by M0–M2 themselves.
 - Not built (later milestones): offline start, service worker, multi-tab sync, chunked catch-up,
   the panel for set-aside changes (M4).
 - Tests: 34 new web tests (web 388/388) and 7 new browser tests. Breaking each of 9 safety rules
@@ -1439,5 +1458,5 @@ Phase 1 implementation notes:
    - the `postcss` advisories in Next.
 
 ## Next steps
-- Phase 5: M0–M8 are merged (PRs #6, #7, #9, #10), and the post-merge regressions are fixed (PR #11). `main` CI run #26 (`c9585f3`) passed. The gate stays open: Scenarios B, F and G remain blocked (not defined in the repository), and the Phase 5 decisions above are the owner's. Phase 6 has not started; its plan is to be prepared and approved first.
+- Phase 5: M0–M8 are merged (PRs #6, #7, #9, #10), and the post-merge regressions are fixed (PR #11). `main` CI run #26 (`c9585f3`) passed. The gate stays open: Scenarios B, F and G remain blocked (not defined in the repository), and the Phase 5 decisions above are the owner's. Phase 6: M0–M2 are merged (PR #13); M3 is implemented on `phase-6-m0-m2`, awaiting review; M4 is not started.
 - The `phase-4-documents` branch is fully merged; it is kept until the owner decides to delete it.

@@ -4,6 +4,8 @@ import { ImagePlus, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import type { IconColor, WorkspaceDetail } from '@/lib/api/types';
+import { assertSession } from '@/lib/api/client';
+import { sessionEpoch } from '@/lib/auth/token-store';
 import { putWithProgress, workspaceApi } from '@/lib/workspaces/api';
 import { WorkspaceAvatar } from './avatars';
 
@@ -28,7 +30,9 @@ export async function uploadAvatar(
     contentType: file.type,
     size: file.size,
   });
+  const session = sessionEpoch();
   await putWithProgress(upload, file, onProgress);
+  assertSession(session); // the transfer can outlast it
   return workspaceApi.confirmAvatarUpload(workspaceId, upload.uploadId);
 }
 

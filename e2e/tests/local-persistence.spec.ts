@@ -1,4 +1,4 @@
-import { chromium, type BrowserContext, type Page, type WebSocketRoute } from '@playwright/test';
+import { chromium } from '@playwright/test';
 import { PASSWORD } from '../support/accounts';
 import { addMember, browserSignIn, createWorkspace, ok } from '../support/api';
 import {
@@ -12,6 +12,7 @@ import {
   status,
 } from '../support/documents';
 import { expect, test } from '../support/fixtures';
+import { backOnline, collabLink, localDbs, localDocIds } from '../support/offline';
 
 /**
  * Phase 6 M2: edits are stored on this device (IndexedDB) as they happen and come back after a
@@ -21,59 +22,6 @@ import { expect, test } from '../support/fixtures';
  */
 
 const raw = rawClients((fn) => test.afterEach(fn));
-
-/** Cuts and restores the page's connection to the collaboration server. */
-async function collabLink(ctx: BrowserContext) {
-  let cut = false;
-  const live = new Set<WebSocketRoute>();
-  await ctx.routeWebSocket(/ws:\/\/localhost:1234/, (ws) => {
-    if (cut) return void ws.close();
-    live.add(ws);
-    ws.connectToServer();
-  });
-  return {
-    async cut() {
-      cut = true;
-      for (const r of live) await r.close();
-      live.clear();
-    },
-    restore() {
-      cut = false;
-    },
-  };
-}
-
-/** The `online` event: the page reconnects at once instead of waiting for its backoff. */
-async function backOnline(page: Page) {
-  await page.context().setOffline(true);
-  await page.context().setOffline(false);
-}
-
-const localDbs = (page: Page) =>
-  page.evaluate(async () =>
-    (await indexedDB.databases())
-      .map((d) => d.name ?? '')
-      .filter((n) => n.startsWith('syncspace-local:'))
-      .sort(),
-  );
-
-/** The pages this user's local store holds (read directly, without creating anything). */
-const localDocIds = (page: Page, userId: string) =>
-  page.evaluate(async (name) => {
-    if (!(await indexedDB.databases()).some((d) => d.name === name)) return [];
-    return new Promise<string[]>((resolve, reject) => {
-      const r = indexedDB.open(name);
-      r.onerror = () => reject(r.error);
-      r.onsuccess = () => {
-        const db = r.result;
-        const g = db.transaction('docs').objectStore('docs').getAllKeys();
-        g.onsuccess = () => {
-          db.close();
-          resolve(g.result.map(String));
-        };
-      };
-    });
-  }, `syncspace-local:${userId}`);
 
 test('a reload while the collaboration server is unreachable brings unsynced edits back; they are saved once it is back', async ({
   page,

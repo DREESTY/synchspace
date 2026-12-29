@@ -7,7 +7,9 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useDocument } from '@/lib/documents/hooks';
 import { useWorkspace } from '@/lib/workspaces/hooks';
 import { Breadcrumbs, crumbsFor } from './breadcrumbs';
+import { ConnectionBanner } from './connection-banner';
 import { Notifications } from './notifications';
+import { OfflineLinks } from './offline-links';
 import { RequireAuth } from './require-auth';
 import { SidebarContent } from './sidebar';
 import { ThemeToggle } from './theme-toggle';
@@ -90,6 +92,8 @@ function ShellFrame({ children }: { children: ReactNode }) {
         <Notifications />
         <ThemeToggle />
       </header>
+      <OfflineLinks />
+      <ConnectionBanner />
       <main id="main" className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-8 lg:px-10">
         {children}
       </main>

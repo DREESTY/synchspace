@@ -18,6 +18,8 @@ import { isImageType } from '@/lib/attachments/files';
 import { addToList } from '@/lib/attachments/hooks';
 import { uploadAttachment } from '@/lib/attachments/upload';
 import { cn } from '@/lib/cn';
+import { getConnectivity } from '@/lib/net/connectivity';
+import { useToast } from '@/components/ui/toast';
 
 export interface UploadItem {
   key: number;
@@ -68,6 +70,7 @@ export function AttachmentsProvider({
   children: ReactNode;
 }) {
   const qc = useQueryClient();
+  const { toast } = useToast();
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   const nextKey = useRef(1);
   const controllers = useRef(new Map<number, AbortController>());
@@ -86,6 +89,14 @@ export function AttachmentsProvider({
 
   const uploadFiles = useCallback(
     (files: File[], onUploaded?: (a: AttachmentView) => void) => {
+      if (getConnectivity() !== 'online') {
+        toast({
+          tone: 'info',
+          title: "Files can't be uploaded offline",
+          description: 'Nothing was added. Try again once you are back online.',
+        });
+        return;
+      }
       for (const file of files) {
         const key = nextKey.current++;
         const controller = new AbortController();
@@ -120,7 +131,7 @@ export function AttachmentsProvider({
           .finally(() => controllers.current.delete(key));
       }
     },
-    [workspaceId, documentId, patch, qc],
+    [workspaceId, documentId, patch, qc, toast],
   );
 
   const dismiss = useCallback((key: number) => {

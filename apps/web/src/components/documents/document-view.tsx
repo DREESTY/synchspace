@@ -9,14 +9,16 @@ import { useCallback, useEffect, useState } from 'react';
 import { AttachmentsPanel } from '@/components/attachments/attachments-panel';
 import { AttachmentsProvider } from '@/components/attachments/attachments-context';
 import { Badge } from '@/components/ui/badge';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { buttonVariants } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
+import { ServerButton } from '@/components/ui/server-action';
 import { useCurrentWorkspace } from '@/components/workspace/workspace-gate';
 import { ApiError } from '@/lib/api/errors';
 import { documentErrorMessage } from '@/lib/documents/errors';
 import { docKeys, useChildren, useDocument, useRecordVisit } from '@/lib/documents/hooks';
 import { canEdit } from '@/lib/documents/tree';
+import { getConnectivity } from '@/lib/net/connectivity';
 import { formatDateTime } from '@/lib/workspaces/model';
 import { DocIcon, PrivateMark, untitled } from './doc-icon';
 import { pageHref, useCreatePage } from './page-dialogs';
@@ -69,7 +71,7 @@ export function DocumentView({ documentId }: { documentId: string }) {
 
   const loaded = doc.data?.id;
   useEffect(() => {
-    if (loaded) visit.mutate(loaded);
+    if (loaded && getConnectivity() === 'online') visit.mutate(loaded);
     // Once per page opened.
   }, [loaded]);
 
@@ -85,7 +87,11 @@ export function DocumentView({ documentId }: { documentId: string }) {
     );
 
   // (After a lost access the last data stays: React Query keeps it when a refetch fails.)
-  if (!doc.data || (doc.error && !lost)) {
+  // Only an answer about this page takes it away. Failing to reach the server says nothing about
+  // it, and must not close the editor with changes in it (Phase 6 M3).
+  const refused =
+    doc.error instanceof ApiError && doc.error.status >= 400 && doc.error.status < 500;
+  if (!doc.data || (refused && !lost)) {
     const notFound = doc.error instanceof ApiError && doc.error.status === 404;
     return (
       <EmptyState
@@ -137,9 +143,9 @@ export function DocumentView({ documentId }: { documentId: string }) {
         </div>
         {!lost && (
           <div className="flex shrink-0 items-center gap-2">
-            <Button variant="secondary" size="sm" onClick={() => setSharing(true)}>
+            <ServerButton variant="secondary" size="sm" onClick={() => setSharing(true)}>
               <Share2 aria-hidden="true" /> Share
-            </Button>
+            </ServerButton>
             <PageMenu
               ws={ws}
               page={d}
@@ -165,14 +171,14 @@ export function DocumentView({ documentId }: { documentId: string }) {
               Sub-pages
             </h2>
             {canEdit(d.access) && (
-              <Button
+              <ServerButton
                 variant="ghost"
                 size="sm"
                 onClick={() => create.create(d.id)}
                 loading={create.pending}
               >
                 <FilePlus aria-hidden="true" /> Add sub-page
-              </Button>
+              </ServerButton>
             )}
           </div>
           {kids.length === 0 ? (

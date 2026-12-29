@@ -11,6 +11,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { FullPageSpinner } from '@/components/ui/spinner';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
 import { ApiError } from '@/lib/api/errors';
 import type { InvitationPreview } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth/auth-context';
@@ -273,15 +274,15 @@ export function InviteAcceptance() {
         <div className="mt-6 space-y-3">
           <p className="text-center text-xs text-muted-foreground">Signed in as {user?.email}</p>
           <div className="flex flex-col gap-2 sm:flex-row-reverse">
-            <Button
+            <ServerButton
               className="flex-1"
               loading={accept.isPending}
               disabled={busy}
               onClick={() => accept.mutate()}
             >
               Accept invitation
-            </Button>
-            <Button
+            </ServerButton>
+            <ServerButton
               variant="secondary"
               className="flex-1"
               loading={reject.isPending}
@@ -289,7 +290,7 @@ export function InviteAcceptance() {
               onClick={() => reject.mutate()}
             >
               Decline
-            </Button>
+            </ServerButton>
           </div>
           {mismatch && <SignInWithOther />}
         </div>

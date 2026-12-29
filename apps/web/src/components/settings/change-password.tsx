@@ -5,10 +5,10 @@ import { changePasswordSchema, type ChangePasswordInput } from '@syncspace/share
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Alert } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { PasswordInput } from '@/components/ui/password-input';
 import { PasswordStrength } from '@/components/ui/password-strength';
+import { ServerButton } from '@/components/ui/server-action';
 import { api } from '@/lib/api/client';
 import { errorMessage } from '@/lib/api/errors';
 import { setAccessToken } from '@/lib/auth/token-store';
@@ -77,9 +77,9 @@ export function ChangePassword({ onChanged }: { onChanged?: () => void }) {
         <Field label="Confirm new password" error={errors.confirmPassword?.message}>
           <PasswordInput autoComplete="new-password" {...register('confirmPassword')} />
         </Field>
-        <Button type="submit" loading={isSubmitting}>
+        <ServerButton type="submit" loading={isSubmitting}>
           Update password
-        </Button>
+        </ServerButton>
       </form>
     </Section>
   );

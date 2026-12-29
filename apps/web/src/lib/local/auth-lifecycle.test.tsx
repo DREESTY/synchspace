@@ -10,6 +10,7 @@ import * as Y from 'yjs';
 // First: registers the next/navigation mock before any component module loads it.
 import { renderWithAuth } from '@/test/render';
 import { UserMenu } from '@/components/app/user-menu';
+import { ToastProvider } from '@/components/ui/toast';
 import { useAuth } from '@/lib/auth/auth-context';
 import { broadcast } from '@/lib/auth/session';
 import { clearAccessToken } from '@/lib/auth/token-store';
@@ -36,6 +37,7 @@ let factory: IDBFactory;
 beforeEach(() => {
   factory = new IDBFactory();
   vi.stubGlobal('indexedDB', factory);
+  clearAccessToken(); // a new page starts without the previous test's token
   localData.close();
   document.cookie = 'ss_csrf=c; path=/';
 });
@@ -65,10 +67,10 @@ async function signedInWithStore(user: typeof userA, unsynced: boolean) {
     return json(200, sessionFor(user));
   });
   renderWithAuth(
-    <>
+    <ToastProvider>
       <Probe />
       <UserMenu />
-    </>,
+    </ToastProvider>,
   );
   await screen.findByText(`signed in as ${user.id}`);
   const store = (await localData.storeFor(user.id, { create: true }))!;

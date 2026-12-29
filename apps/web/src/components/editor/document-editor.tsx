@@ -295,7 +295,7 @@ function BoundEditor({
           {snap.pending
             ? snap.local === 'stored'
               ? `, so ${snap.pending} change${snap.pending === 1 ? '' : 's'} couldn't be saved yet. ${snap.pending === 1 ? 'It is' : 'They are'} stored on this device and sent after you sign in again`
-              : `, so ${snap.pending} change${snap.pending === 1 ? '' : 's'} couldn't be saved. ${snap.pending === 1 ? 'It is' : 'They are'} lost when you leave this page`
+              : `, so ${snap.pending} change${snap.pending === 1 ? '' : 's'} couldn't be saved. ${snap.pending === 1 ? 'It exists' : 'They exist'} only in this tab: keep it open`
             : ''}
           .{' '}
           <Link href="/login" className="font-medium underline">

@@ -1,21 +1,41 @@
 'use client';
 
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from './api/errors';
 import { useAuth } from './auth/auth-context';
+import { onAccessTokenChange } from './auth/token-store';
+import { getConnectivity, subscribeConnectivity } from './net/connectivity';
 
 /** Retry only what can succeed on retry: network failures and server errors, never 4xx. */
 export function shouldRetry(failureCount: number, err: unknown): boolean {
   if (failureCount >= 2) return false;
-  return !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
+  if (!(err instanceof ApiError)) return true;
+  if (err.code === 'SESSION_CHANGED' || err.code === 'OFFLINE') return false;
+  return err.status === 0 || err.status >= 500;
 }
+
+// Queries wait while the app is offline or not verified yet, not merely while the browser has no
+// network (Phase 6 M3); what is cached stays on screen.
+onlineManager.setEventListener((setOnline) =>
+  subscribeConnectivity(() => setOnline(getConnectivity() === 'online')),
+);
+
+/** Pages opened earlier stay readable through a long outage (memory only, one user's). */
+const KEEP_CACHED_MS = 24 * 60 * 60_000;
 
 export function makeQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
-      queries: { retry: shouldRetry, staleTime: 30_000, refetchOnWindowFocus: true },
-      mutations: { retry: false },
+      queries: {
+        retry: shouldRetry,
+        staleTime: 30_000,
+        gcTime: KEEP_CACHED_MS,
+        refetchOnWindowFocus: true,
+      },
+      // Never parked until the network returns: by then someone else may be signed in. Offline,
+      // the API client refuses them at once and says why.
+      mutations: { retry: false, networkMode: 'always' },
     },
   });
 }
@@ -31,6 +51,27 @@ export function QueryProvider({ children, client }: { children: ReactNode; clien
   // The last signed-in user; `null` until someone has been. Restoring a session (or recovering
   // from a failed restore) and a first sign-in are not user changes.
   const previous = useRef<string | null>(null);
+  // The moment the session ends or changes user, before anything renders for the next one: every
+  // cached answer is emptied and requests under way are abandoned.
+  useEffect(() => {
+    let last: string | null = null;
+    return onAccessTokenChange((t) => {
+      if (!t || (last !== null && t.userId !== last)) {
+        qc.getMutationCache().clear();
+        for (const q of qc.getQueryCache().getAll()) q.reset();
+      }
+      last = t?.userId ?? null;
+    });
+  }, [qc]);
+  // Back online and verified: what is on screen may have changed, access included.
+  useEffect(() => {
+    let was = getConnectivity();
+    return subscribeConnectivity(() => {
+      const now = getConnectivity();
+      if (now === 'online' && was !== 'online') void qc.invalidateQueries();
+      was = now;
+    });
+  }, [qc]);
   useEffect(() => {
     if (status === 'loading' || status === 'error') return;
     // Sign-out or another account: drop the previous user's data. `resetQueries` empties every

@@ -82,6 +82,7 @@ export class DocPersistence {
   private acking = false;
   private rowsSinceCompact = 0;
   private destroyed = false;
+  private final: Promise<boolean> | null = null;
   private readonly ready: Promise<void>;
 
   constructor(
@@ -93,6 +94,7 @@ export class DocPersistence {
       (s) => {
         if (this.destroyed) return;
         this.store = s;
+        s?.onClosing(() => void this.finalFlush());
         this.storeMode = s ? 'active' : 'off';
         if (!s) {
           this.queue = [];
@@ -234,6 +236,43 @@ export class DocPersistence {
     }
     if (this.storeMode === 'active' && this.queue.length > 0) void this.flush();
     else if (this.storeMode === 'active') void this.maybeCompact();
+  }
+
+  /**
+   * The session is ending and the store is about to close: starts writing everything still queued,
+   * now, in one transaction (a failed write waiting for its retry included). Resolves whether
+   * every change made here is stored. Idempotent.
+   */
+  finalFlush(): Promise<boolean> {
+    this.final ??= this.flushAll();
+    return this.final;
+  }
+
+  private async flushAll(): Promise<boolean> {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    const store = this.store;
+    if (!store) return this.unstoredLocal === 0;
+    const batch = this.queue;
+    this.queue = [];
+    if (batch.length > 0) {
+      const local = batch.filter((q) => q.local).length;
+      try {
+        // Nothing may be awaited before this call: the store closes right after we return.
+        await store.appendUpdate(
+          this.opts.docId,
+          this.opts.workspaceId,
+          Y.mergeUpdates(batch.map((q) => q.update)),
+          local > 0,
+        );
+        this.unstoredLocal -= local;
+      } catch (e) {
+        this.report(e, 'write');
+        this.queue = [...batch, ...this.queue];
+      }
+    }
+    while (this.writing) await new Promise<void>((r) => this.idle.push(r));
+    return this.unstoredLocal === 0;
   }
 
   private async maybeCompact(): Promise<void> {

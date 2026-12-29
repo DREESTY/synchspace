@@ -14,6 +14,7 @@ import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
 import { ApiError } from '@/lib/api/errors';
 import type { InvitableRole } from '@/lib/api/types';
 import { invitationApi } from '@/lib/workspaces/api';
@@ -124,9 +125,9 @@ export function InviteDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={invite.isPending}>
             Cancel
           </Button>
-          <Button type="submit" loading={invite.isPending}>
+          <ServerButton type="submit" loading={invite.isPending}>
             Send invitation
-          </Button>
+          </ServerButton>
         </div>
       </form>
     </Dialog>

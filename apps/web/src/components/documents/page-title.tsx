@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { blockedProps } from '@/components/ui/server-action';
 import { useToast } from '@/components/ui/toast';
 import type { DocumentDetail, WorkspaceDetail } from '@/lib/api/types';
 import { documentErrorMessage } from '@/lib/documents/errors';
 import { useUpdateDocument } from '@/lib/documents/hooks';
+import { useServerReady } from '@/lib/net/connectivity';
 
 /**
  * The page title, edited in place by people who can edit the page. It is page metadata (REST, M2,
@@ -16,6 +18,7 @@ export function PageTitle({ ws, page }: { ws: WorkspaceDetail; page: DocumentDet
   const [value, setValue] = useState(page.title);
   const update = useUpdateDocument(ws.id);
   const { toast } = useToast();
+  const ready = useServerReady();
   const editing = useRef(false);
   const cancelled = useRef(false);
 
@@ -50,6 +53,8 @@ export function PageTitle({ ws, page }: { ws: WorkspaceDetail; page: DocumentDet
   return (
     <input
       aria-label="Page title"
+      readOnly={!ready} // the title is saved by the server only, unlike the page's text
+      {...(ready ? {} : blockedProps)}
       value={value}
       maxLength={200}
       placeholder="Untitled"

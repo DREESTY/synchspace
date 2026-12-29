@@ -24,6 +24,20 @@ export class ApiError extends Error {
     );
   }
 
+  /** Refused here, without asking: the app is offline (Phase 6 M3). */
+  static offline(): ApiError {
+    return new ApiError(
+      0,
+      'OFFLINE',
+      "You're offline. This needs a connection to the server: try again once you're back online.",
+    );
+  }
+
+  /** The session ended or changed user while the request was on its way: its answer is dropped. */
+  static sessionChanged(): ApiError {
+    return new ApiError(0, 'SESSION_CHANGED', 'Your session changed before this finished.');
+  }
+
   static async fromResponse(res: Response): Promise<ApiError> {
     let body: Record<string, unknown> = {};
     try {
@@ -79,6 +93,8 @@ export function errorMessage(err: unknown): string {
     case 'INVALID_CREDENTIALS':
       return 'Incorrect email or password.';
     case 'NETWORK_ERROR':
+    case 'OFFLINE':
+    case 'SESSION_CHANGED':
       return err.detail;
     default:
       return err.status >= 500 ? 'Something went wrong on our side. Please try again.' : err.detail;

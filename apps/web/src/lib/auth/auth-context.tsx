@@ -12,14 +12,33 @@ import {
   type ReactNode,
 } from 'react';
 import { api } from '../api/client';
+import { ApiError } from '../api/errors';
+import { heldEdits } from '../local/held-edits';
 import { localData } from '../local/local-data';
+import { getConnectivity, watchConnectivity } from '../net/connectivity';
+import { forgetVisited } from '../net/visited';
 import { clearPendingEmail } from '../pending-email';
-import { broadcast, logout as endSession, refreshSession, subscribe } from './session';
-import { getAccessToken, onAccessTokenChange, setAccessToken } from './token-store';
+import { csrfToken } from './csrf';
+import {
+  broadcast,
+  logout as endSession,
+  refreshSession,
+  subscribe,
+  withRefreshLock,
+} from './session';
+import {
+  clearAccessToken,
+  getAccessToken,
+  onAccessTokenChange,
+  setAccessToken,
+} from './token-store';
 
 export type AuthStatus = 'loading' | 'authenticated' | 'anonymous' | 'error';
-/** Why an authenticated session ended (null: never signed in during this page's life). */
-export type EndReason = 'logout' | 'expired' | null;
+/**
+ * Why an authenticated session ended (null: never signed in during this page's life). `switched`:
+ * another account signed in in this browser.
+ */
+export type EndReason = 'logout' | 'expired' | 'switched' | null;
 
 interface AuthContextValue {
   status: AuthStatus;
@@ -59,12 +78,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localData.setSignedIn(res?.user.id ?? null); // before anything of this user renders
     setUser(res?.user ?? null);
     setStatus(res ? 'authenticated' : 'anonymous');
+    if (res) setEndReason(null);
   }, []);
 
   const restore = useCallback(() => {
     setStatus((s) => (s === 'authenticated' ? s : 'loading'));
-    refreshSession().then(apply, () => setStatus((s) => (s === 'authenticated' ? s : 'error')));
+    refreshSession().then(apply, (e: unknown) => {
+      // Overtaken by a sign-in or sign-out, which has already said what the status is.
+      if (e instanceof ApiError && e.code === 'SESSION_CHANGED') return;
+      setStatus((s) => (s === 'loading' ? 'error' : s));
+    });
   }, [apply]);
+
+  // Offline and back (Phase 6 M3): the app counts as online again only once the server has said
+  // who is signed in. The session can also end while offline, when its cookie expires.
+  useEffect(
+    () =>
+      watchConnectivity({
+        verify: () => refreshSession().then(apply),
+        whileOffline: () => {
+          if (csrfToken() === null) clearAccessToken();
+        },
+      }),
+    [apply],
+  );
 
   // Page load / reload: the access token is gone, the HttpOnly refresh cookie is not.
   useEffect(() => {
@@ -74,14 +111,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Keep the token fresh while the app is open; drop to anonymous if it is cleared.
   useEffect(
     () =>
-      onAccessTokenChange((t) => {
+      onAccessTokenChange((t, loss) => {
         clearTimeout(timer.current);
         if (!t) {
           // Whatever ended the session, this tab stops using the local store now.
           localData.setSignedIn(null);
           localData.close();
+          forgetVisited();
           // Lost the session without an explicit sign-out (revoked, expired, reuse detected…).
-          if (hadSession.current) setEndReason((r) => r ?? 'expired');
+          if (hadSession.current) setEndReason((r) => r ?? loss ?? 'expired');
           hadSession.current = false;
           setStatus('anonymous');
           setUser(null);
@@ -89,6 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         const delay = Math.max(5_000, t.expiresAt - Date.now() - REFRESH_AHEAD_MS);
         timer.current = setTimeout(() => {
+          if (getConnectivity() !== 'online') return; // reconnecting renews it first
           refreshSession().catch(() => {
             /* transient: the next API call retries */
           });
@@ -102,13 +141,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () =>
       subscribe((m) => {
         if (m.type === 'logout') {
+          const signedOut = userRef.current?.id;
+          setEndReason('logout');
           localData.setSignedIn(null);
           localData.close(); // the signing-out tab deletes it; this one lets go at once
-          setEndReason('logout');
+          clearAccessToken();
+          if (m.discard && signedOut) heldEdits.discard(signedOut);
           setUser(null);
           setStatus('anonymous');
-        } else if (m.type === 'login' && !getAccessToken()) {
-          restore();
+        } else if (m.type === 'login') {
+          const mine = getAccessToken()?.userId;
+          if (!getAccessToken()) restore();
+          // Another account: its cookies replaced this tab's, so this session is over here.
+          else if (mine && m.userId && m.userId !== mine) clearAccessToken('switched');
         }
       }),
     [restore],
@@ -126,15 +171,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [userId]);
 
   const login = useCallback(async (input: LoginInput) => {
-    const res = await api<AuthResponse>('/api/v1/auth/login', { body: input, auth: false });
+    // Never while a refresh is under way: whichever answered last would own the cookies.
+    const res = await withRefreshLock(() =>
+      api<AuthResponse>('/api/v1/auth/login', { body: input, auth: false }),
+    );
+    const previous = getAccessToken()?.userId;
+    if (previous && previous !== res.user.id) clearAccessToken('switched');
     setEndReason(null);
     hadSession.current = true;
     clearPendingEmail();
     localData.setSignedIn(res.user.id);
-    setAccessToken(res.accessToken, res.expiresAt);
+    setAccessToken(res.accessToken, res.expiresAt, res.user.id);
     setUser(res.user);
     setStatus('authenticated');
-    broadcast({ type: 'login' });
+    broadcast({ type: 'login', userId: res.user.id });
     return res.user;
   }, []);
 
@@ -143,11 +193,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setEndReason('logout'); // before the token is cleared, so this isn't reported as "expired"
     localData.setSignedIn(null);
     localData.close(); // no local writes from this tab from here on
+    const discard = opts?.discardUnsynced ?? false;
     try {
-      await endSession();
+      await endSession({ discard });
     } finally {
       if (signedOut) {
-        await localData.signOut(signedOut, { discardUnsynced: opts?.discardUnsynced ?? false });
+        await localData.signOut(signedOut, { discardUnsynced: discard });
+        if (discard) heldEdits.discard(signedOut);
       }
       setUser(null);
       setStatus('anonymous');

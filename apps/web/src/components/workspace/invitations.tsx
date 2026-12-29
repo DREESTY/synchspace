@@ -8,10 +8,11 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
+import { Menu, MenuContent, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import { PageHeader } from '@/components/ui/page-header';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton, ServerMenuItem } from '@/components/ui/server-action';
 import type { InvitableRole, Invitation, InvitationStatus } from '@/lib/api/types';
 import { cn } from '@/lib/cn';
 import { invitationApi } from '@/lib/workspaces/api';
@@ -129,9 +130,9 @@ function InvitationsList() {
         title="Invitations"
         description="Invitation links are single-use, tied to the invited address, and expire."
         actions={
-          <Button onClick={() => setInviteOpen(true)}>
+          <ServerButton onClick={() => setInviteOpen(true)}>
             <UserPlus aria-hidden="true" /> Invite people
-          </Button>
+          </ServerButton>
         }
       />
       <div
@@ -179,9 +180,9 @@ function InvitationsList() {
           title={status === 'PENDING' ? 'No pending invitations' : 'Nothing here'}
           action={
             status === 'PENDING' ? (
-              <Button size="sm" onClick={() => setInviteOpen(true)}>
+              <ServerButton size="sm" onClick={() => setInviteOpen(true)}>
                 <UserPlus aria-hidden="true" /> Invite people
-              </Button>
+              </ServerButton>
             ) : undefined
           }
         >
@@ -225,28 +226,28 @@ function InvitationsList() {
                       )}
                     </MenuTrigger>
                     <MenuContent>
-                      <MenuItem icon={<Send />} onSelect={() => resend.mutate(inv)}>
+                      <ServerMenuItem icon={<Send />} onSelect={() => resend.mutate(inv)}>
                         Resend invitation
-                      </MenuItem>
+                      </ServerMenuItem>
                       <MenuSeparator />
-                      <MenuItem
+                      <ServerMenuItem
                         tone="danger"
                         icon={<XCircle />}
                         onSelect={() => setRevokeTarget(inv)}
                       >
                         Revoke
-                      </MenuItem>
+                      </ServerMenuItem>
                     </MenuContent>
                   </Menu>
                 ) : inv.canManage && inv.status === 'EXPIRED' ? (
-                  <Button
+                  <ServerButton
                     size="sm"
                     variant="secondary"
                     loading={busyId === inv.id}
                     onClick={() => again.mutate(inv)}
                   >
                     Invite again
-                  </Button>
+                  </ServerButton>
                 ) : (
                   <span className="size-8" aria-hidden="true" />
                 )}

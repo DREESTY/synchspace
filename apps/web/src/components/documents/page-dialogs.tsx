@@ -11,6 +11,7 @@ import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
 import type { DocumentSummary, WorkspaceDetail } from '@/lib/api/types';
 import { cn } from '@/lib/cn';
 import { documentErrorMessage } from '@/lib/documents/errors';
@@ -252,9 +253,9 @@ export function SaveAsTemplateDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={save.isPending}>
             Cancel
           </Button>
-          <Button type="submit" form="save-template" loading={save.isPending}>
+          <ServerButton type="submit" form="save-template" loading={save.isPending}>
             Save template
-          </Button>
+          </ServerButton>
         </>
       }
     >
@@ -322,9 +323,9 @@ export function RenameDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={update.isPending}>
             Cancel
           </Button>
-          <Button type="submit" form="rename-page" loading={update.isPending}>
+          <ServerButton type="submit" form="rename-page" loading={update.isPending}>
             Save
-          </Button>
+          </ServerButton>
         </>
       }
     >
@@ -436,7 +437,7 @@ export function MoveDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={move.isPending}>
             Cancel
           </Button>
-          <Button
+          <ServerButton
             disabled={!target || target.id === current}
             loading={move.isPending}
             onClick={() =>
@@ -448,7 +449,7 @@ export function MoveDialog({
             }
           >
             Move here
-          </Button>
+          </ServerButton>
         </>
       }
     >

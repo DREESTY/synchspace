@@ -66,6 +66,11 @@ export class AckTracker {
     return cleared;
   }
 
+  /** Everything not yet acknowledged, as one update; null when nothing is. */
+  pendingUpdate(): Uint8Array | null {
+    return this.pending.length === 0 ? null : Y.mergeUpdates(this.pending);
+  }
+
   /** Local changes not yet acknowledged as committed. */
   get count(): number {
     return this.pending.length;

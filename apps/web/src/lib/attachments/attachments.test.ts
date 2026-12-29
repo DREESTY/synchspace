@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { json, problem } from '@/test/fetch-mock';
 import { body, method, mockApi } from '@/test/workspace';
 import { ApiError } from '../api/errors';
+import { clearAccessToken, setAccessToken } from '../auth/token-store';
 import { attachmentErrorMessage, UploadError } from './errors';
 import { acceptedTypeOf, formatBytes } from './files';
 import { uploadAttachment } from './upload';
@@ -193,6 +194,21 @@ describe('uploadAttachment', () => {
     await expect(p).resolves.toEqual(VIEW);
     expect(confirms).toBe(3);
     vi.useRealTimers();
+  });
+
+  it('is not confirmed as another user when the session changed during the transfer', async () => {
+    const later = new Date(Date.now() + 900_000).toISOString();
+    setAccessToken('at-a', later, 'a');
+    const calls = mockApi((url) =>
+      url.pathname.endsWith('/uploads') ? json(200, TICKET) : json(201, VIEW),
+    );
+    const onProgress = () => setAccessToken('at-b', later, 'b'); // someone else signs in
+    await expect(uploadAttachment(WS, DOC, png(), { onProgress })).rejects.toMatchObject({
+      code: 'SESSION_CHANGED',
+    });
+    expect(FakeXhr.last).not.toBeNull();
+    expect(calls.some((c) => c.url.endsWith('/confirm'))).toBe(false);
+    clearAccessToken();
   });
 
   it('gives up after a few busy answers and says so', async () => {

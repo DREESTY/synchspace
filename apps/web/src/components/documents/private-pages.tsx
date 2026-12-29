@@ -12,6 +12,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { Select } from '@/components/ui/select';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
+import { ServerButton } from '@/components/ui/server-action';
 import { useCurrentWorkspace } from '@/components/workspace/workspace-gate';
 import type { PrivateDocumentItem, WorkspaceDetail } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth/auth-context';
@@ -107,22 +108,22 @@ export function PrivatePages() {
                 </td>
                 <td className="px-4 py-2.5">
                   <div className="flex justify-end gap-1">
-                    <Button
+                    <ServerButton
                       variant="ghost"
                       size="sm"
                       aria-label={`Transfer ${untitled(p.title)}`}
                       onClick={() => setTransfer(p)}
                     >
                       <UserRoundCog aria-hidden="true" /> Transfer
-                    </Button>
-                    <Button
+                    </ServerButton>
+                    <ServerButton
                       variant="ghost"
                       size="sm"
                       aria-label={`Move ${untitled(p.title)} to the trash`}
                       onClick={() => setTrash(p)}
                     >
                       <Trash2 aria-hidden="true" />
-                    </Button>
+                    </ServerButton>
                   </div>
                 </td>
               </tr>
@@ -191,7 +192,7 @@ function TransferDialog({
           <Button variant="ghost" onClick={onClose} disabled={transfer.isPending}>
             Cancel
           </Button>
-          <Button
+          <ServerButton
             disabled={!to}
             loading={transfer.isPending}
             onClick={() =>
@@ -207,7 +208,7 @@ function TransferDialog({
             }
           >
             Transfer
-          </Button>
+          </ServerButton>
         </>
       }
     >

@@ -13,9 +13,10 @@ import {
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { Badge } from '@/components/ui/badge';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { buttonVariants } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ServerButton } from '@/components/ui/server-action';
 import { cn } from '@/lib/cn';
 import { workspaceErrorMessage } from '@/lib/workspaces/errors';
 import { useAudit, useInvitations, useMembers } from '@/lib/workspaces/hooks';
@@ -94,9 +95,9 @@ export function WorkspaceOverview() {
           </p>
         </div>
         {canInvite && (
-          <Button onClick={() => setInviteOpen(true)} className="shrink-0">
+          <ServerButton onClick={() => setInviteOpen(true)} className="shrink-0">
             <UserPlus aria-hidden="true" /> Invite people
-          </Button>
+          </ServerButton>
         )}
       </div>
 
