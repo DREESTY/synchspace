@@ -900,10 +900,8 @@ app can start offline, so it belongs to M7, with `lastVerifiedAt`.
   nothing to show them on. Images and files are named, not kept.
 - The recovered text of a paragraph edited in the middle is a fragment: the text around it is not
   kept.
-- **Security/reliability limitation, open:** if the record of refused edits can't be read (a failing
-  disk), a second tab holding them could still send them. The server then decides as for any edit, so
-  no permission is bypassed, but if edit access was given back they reach the page. A fail-closed
-  fix is proposed separately and needs the owner's approval.
+- If the record of refused edits can't be read (a failing disk), unsaved edits wait unsent instead of
+  syncing: see "Fail closed" below.
 - If the device can store nothing at all, refused edits are lost when the tab closes despite the
   warning.
 - A copy compacted before M4 without any acknowledgement can't tell the user's text from the page's:
@@ -941,3 +939,24 @@ The page's copy could then be deleted without asking again; unsaved edits were s
 test's fake clock never reached the store, which hid this locally. Now the keys of the stored rows
 are compared: the database never uses one twice, so no clock or size matters. Tests cover the same
 millisecond, a clock set back, equal size, and two tabs at once. Web tests afterwards: 491/491.
+
+**Fail closed when the record can't be read** (approved by the owner on 2026-12-30; a separate change
+after M4). Until then an unreadable record counted as "nothing was refused", so another tab could
+send refused edits once edit access was back. Now:
+
+- Before every handshake, unsaved edits are sent only if the record was read and doesn't hold them. An
+  error, no answer within 3 s, or a store that was closed and can't be opened again is not a yes.
+- The read is tried 3 times. Then the page disconnects, turns read-only and says so, with the text to
+  copy. It tries again every 15 s, when back online, and on request, and goes on by itself once the
+  record can be read. There is no "send anyway".
+- The user can set the edits aside instead (reason `unverified`) and open the current page. If they
+  can't be stored either, they stay in the tab and the page opens without this device's copy.
+- Edits kept in the tab from an ended session wait for the store too. Before, they were sent unchecked
+  when the store took more than 5 s to open.
+- Not held back: pages without unsaved edits; devices that store nothing; and, while the store can't
+  be opened, edits that provably never reached it (typed in this session, or in one that ended with
+  every write failing), because no other tab can have had them. The browser suite found that last
+  case: without it, a full disk and an expired session would have broken the M3 guarantee that such
+  edits sync after signing in again.
+
+The cost: on a device whose storage fails, unsaved edits wait for the user.

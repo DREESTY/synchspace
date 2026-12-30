@@ -7,7 +7,18 @@ import type { LocalUserStore } from './user-store';
  * who made them, and are only ever handed back to that user's own store or session. Nothing shows
  * them meanwhile; the browser asks before the tab closes.
  */
-type Entry = { workspaceId: string; docId: string; update: Uint8Array };
+export type Entry = {
+  workspaceId: string;
+  docId: string;
+  update: Uint8Array;
+  /**
+   * Known never to have been stored on this device: no other tab can have had these edits, so
+   * none can have had them refused. False until that is certain.
+   */
+  onlyHere: boolean;
+  /** The earlier edits merged into these, if any, are `onlyHere` too. */
+  readonly rest: Entry | undefined;
+};
 
 export class HeldEdits {
   private readonly byUser = new Map<string, Map<string, Entry>>();
@@ -45,10 +56,22 @@ export class HeldEdits {
       workspaceId,
       docId,
       update: prev ? Y.mergeUpdates([prev.update, update]) : update,
+      onlyHere: false,
+      rest: prev,
     };
     docs.set(docId, entry);
     this.changed();
     return entry;
+  }
+
+  /** Writing this entry's edits failed, and none of them had been stored before. */
+  neverStored(entry: Entry): void {
+    entry.onlyHere = entry.rest?.onlyHere ?? true;
+  }
+
+  /** What is held for this page, without taking it. */
+  peek(userId: string, docId: string): Entry | undefined {
+    return this.byUser.get(userId)?.get(docId);
   }
 
   /** Lets go of exactly this entry (a newer one for the same page stays). */
@@ -76,7 +99,14 @@ export class HeldEdits {
   /** Moves this store's own user's edits into it; what can't be written stays held. */
   async storeInto(store: LocalUserStore): Promise<void> {
     for (const entry of [...(this.byUser.get(store.userId)?.values() ?? [])]) {
-      await store.appendUpdate(entry.docId, entry.workspaceId, entry.update, true);
+      const before = entry.onlyHere;
+      entry.onlyHere = false; // while it is being written, and once it is
+      try {
+        await store.appendUpdate(entry.docId, entry.workspaceId, entry.update, true);
+      } catch (e) {
+        entry.onlyHere = before; // nothing was written
+        throw e;
+      }
       this.release(store.userId, entry);
     }
   }

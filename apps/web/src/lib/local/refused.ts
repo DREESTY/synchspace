@@ -14,6 +14,8 @@ export type RefusalReason =
   | 'too-large'
   | 'invalid-content'
   | 'read-only'
+  /** Not refused by the server: whether they had been could not be checked, so they weren't sent. */
+  | 'unverified'
   /** This device's copy could not be read back (nothing was refused). */
   | 'unreadable';
 

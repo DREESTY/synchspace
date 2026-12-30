@@ -14,6 +14,8 @@ export const REFUSAL_TEXT: Record<RefusalReason, string> = {
   'too-large': 'The server refused these edits: they put the page over its size limit.',
   'invalid-content': 'The server refused these edits: they hold something it can’t store safely.',
   'read-only': 'Your access changed to view only before these edits reached the server.',
+  unverified:
+    'This device couldn’t check whether these edits had been refused before, so they were not sent.',
   unreadable:
     'This device’s copy of the page was damaged. What could be read of your edits is here.',
 };
