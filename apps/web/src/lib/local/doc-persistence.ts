@@ -1,6 +1,6 @@
 import * as Y from 'yjs';
 import { LocalStoreError, toLocalStoreError, type LocalStoreErrorKind } from './idb';
-import type { RefusalReason } from './refused';
+import { contains, editsOf, type RefusalReason, union } from './refused';
 import type { LocalUserStore } from './user-store';
 
 /** The origin of updates restored from this device's store (never stored again, never "new"). */
@@ -422,22 +422,37 @@ export class DocPersistence {
   }
 
   /**
-   * Whether these unsaved changes were refused before, in any tab. `madeHere`: all of them were
-   * made in this session, or restored from this store by it.
+   * None of these changes ever reached this device's storage, nor can any more: they are all
+   * still queued here, and the store is gone. Anything less certain is false.
+   */
+  neverStored(update: Uint8Array): boolean {
+    if (this.writing || (this.store && !this.store.closed)) return false;
+    try {
+      const queued = this.queue.filter((q) => q.local).map((q) => editsOf(q.update));
+      return contains(union(queued), editsOf(update));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Whether these unsaved changes were refused before, in any tab. `onlyHere`: no other tab can
+   * have had them if this store never opened here, as they were made in this session, or in an
+   * earlier one that never stored them.
    */
   async refusedBefore(
     pending: Uint8Array,
     since: number,
-    madeHere: boolean,
+    onlyHere: boolean,
   ): Promise<RefusalCheck> {
     const store = this.store;
     if (!store) {
       // This device stores nothing, so it has no record either.
       if (this.storeMode === 'off') return null;
       // Not open (yet): nothing was restored from it and nothing written to it, so no other tab
-      // can have had changes made here. Those needn't wait for a store that may never open;
-      // changes from an earlier session must.
-      return madeHere ? null : 'unknown';
+      // can have had changes that exist only here. Those needn't wait for a store that may never open;
+      // changes an earlier session may have stored must.
+      return onlyHere ? null : 'unknown';
     }
     const read = async (): Promise<RefusalCheck> => {
       let from: LocalUserStore | null = store;

@@ -10,7 +10,7 @@ import {
   LOCAL_RESTORE_ORIGIN,
   type RefusalCheck,
 } from '../local/doc-persistence';
-import { heldEdits } from '../local/held-edits';
+import { type Entry as HeldEntry, heldEdits } from '../local/held-edits';
 import { localData } from '../local/local-data';
 import { recover, type RecoveredContent, type RefusalReason } from '../local/refused';
 import { announceSetAside } from '../local/set-aside';
@@ -211,8 +211,8 @@ export class CollabSession {
   private unverified: RecoveredContent | undefined;
   private recheckTimer: ReturnType<typeof setTimeout> | undefined;
   private rechecking = false;
-  /** Some edits here come from an earlier session of this tab. */
-  private inherited = false;
+  /** Edits here that come from an earlier session of this tab. */
+  private inherited: HeldEntry | undefined;
   /** Counts handshakes, so one still checking gives way to a newer one. */
   private handshake = 0;
   private readonly startedAt = Date.now();
@@ -438,10 +438,12 @@ export class CollabSession {
 
   /** Edits of this page that outlived this user's previous session only in this tab's memory. */
   private applyHeld(): void {
-    const update = heldEdits.take(this.who.userId, this.who.documentId);
+    const { userId, documentId } = this.who;
+    const entry = heldEdits.peek(userId, documentId);
+    const update = heldEdits.take(userId, documentId);
     if (!update) return;
     Y.applyUpdate(this.doc, update, HELD_ORIGIN);
-    this.inherited = true;
+    this.inherited = entry;
     this.tracker.addPending([update]); // also when the device already had them stored
     this.mayOwe = true;
   }
@@ -612,12 +614,17 @@ export class CollabSession {
     try {
       return (
         tabSetAside.refusedBefore(userId, documentId, pending, this.startedAt) ??
-        (await this.persistence?.refusedBefore(pending, this.startedAt, !this.inherited)) ??
+        (await this.persistence?.refusedBefore(pending, this.startedAt, this.onlyHere())) ??
         null
       );
     } catch {
       return 'unknown';
     }
+  }
+
+  /** No other tab can have had the unsaved edits here, unless this session stored them. */
+  private onlyHere(): boolean {
+    return this.inherited?.onlyHere ?? true;
   }
 
   private stopRefused(reason: RefusalReason): void {
@@ -851,6 +858,8 @@ export class CollabSession {
     const entry = heldEdits.hold(userId, workspaceId, documentId, update);
     void this.persistence?.finalFlush().then((stored) => {
       if (stored && this.persistence?.mode !== 'off') heldEdits.release(userId, entry);
+      else if (this.onlyHere() && this.persistence?.neverStored(update))
+        heldEdits.neverStored(entry);
     });
   }
 

@@ -286,6 +286,55 @@ describe('the store is not open', () => {
     await vi.waitFor(() => expect(tokens()).toBe(1));
   });
 
+  describe('after a session that ended with a full disk', () => {
+    const full = new LocalStoreError('quota', 'full');
+    const line = (s: CollabSession, text: string) => {
+      const p = new Y.XmlElement('paragraph');
+      p.push([new Y.XmlText(text)]);
+      s.doc.getXmlFragment(DOCUMENT_FRAGMENT).push([p]);
+    };
+    /** The session ends as at an expiry: it stops, then this tab's store closes. */
+    async function expire(s: CollabSession) {
+      (s as unknown as { stop(w: object): void }).stop({ signedOut: true });
+      store.close();
+      await new Promise((r) => setTimeout(r, 20));
+      s.destroy();
+      Wire.sent = [];
+    }
+    const cannotOpen = () => {
+      const p = Promise.reject<LocalUserStore | null>(full);
+      p.catch(() => {});
+      return p;
+    };
+
+    it('edits this device never stored are sent: no other tab can have had them', async () => {
+      const s = open();
+      await vi.waitFor(() => expect(s.getSnapshot().local).toBe('none'));
+      vi.spyOn(store, 'appendUpdate').mockRejectedValue(full);
+      line(s, 'Only in memory');
+      await vi.waitFor(() => expect(s.getSnapshot().local).toBe('failed'));
+      await expire(s);
+      expect(heldEdits.any()).toBe(true);
+      const again = open(cannotOpen()); // signed in again, the disk is still full
+      await vi.waitFor(() => expect(tokens()).toBe(1));
+      expect(textOf(again)).toContain('Only in memory');
+      expect(status(again)).toBe('connecting');
+    });
+
+    it('with some of them stored before, they wait', async () => {
+      const s = open();
+      line(s, 'Stored');
+      await vi.waitFor(() => expect(s.getSnapshot().local).toBe('stored'));
+      vi.spyOn(store, 'appendUpdate').mockRejectedValue(full);
+      line(s, 'Not stored');
+      await vi.waitFor(() => expect(s.getSnapshot().local).toBe('failed'));
+      await expire(s);
+      const again = open(cannotOpen());
+      await until(again, 'unverified');
+      expect(Wire.sent).toEqual([]);
+    });
+  });
+
   it('a store closed under the page is opened again to check', async () => {
     await keep('Mine');
     const { DocPersistence } = await import('../local/doc-persistence');

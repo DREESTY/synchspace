@@ -70,4 +70,31 @@ describe('HeldEdits', () => {
     expect(textOf(h.take('b', 'd')!)).toBe('for b');
     store.close();
   });
+
+  it('counts edits as never stored only while that is certain', async () => {
+    const h = new HeldEdits();
+    const store = (await LocalUserStore.open({
+      factory: new IDBFactory(),
+      userId: 'a',
+      create: () => true,
+    }))!;
+    const one = h.hold('a', 'w', 'd', edit('one'));
+    expect(one.onlyHere).toBe(false); // not known yet
+    const two = h.hold('a', 'w', 'd', edit('two'));
+    h.neverStored(two);
+    expect(two.onlyHere).toBe(false); // `one`, merged into it, may have been
+    h.neverStored(one);
+    h.neverStored(two);
+    expect(two.onlyHere).toBe(true);
+
+    const write = vi.spyOn(store, 'appendUpdate').mockRejectedValueOnce(new Error('full'));
+    await expect(h.storeInto(store)).rejects.toThrow('full');
+    expect(two.onlyHere).toBe(true);
+    write.mockRestore();
+    const storing = h.storeInto(store);
+    expect(h.peek('a', 'd')!.onlyHere).toBe(false); // from the moment it is being written
+    await storing;
+    expect(two.onlyHere).toBe(false);
+    expect(h.any()).toBe(false);
+  });
 });
