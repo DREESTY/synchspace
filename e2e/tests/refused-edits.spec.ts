@@ -217,6 +217,69 @@ test('narrowed to view only while offline: the edits are refused, shown apart fr
   await page.context().close();
 });
 
+test('this device can’t read which edits were refused: nothing is sent until it can, or they are set aside', async ({
+  page,
+  newPerson,
+}) => {
+  const owner = await newPerson('Olivia Owner');
+  const ws = await createWorkspace(owner.api);
+  const doc = await createDocument(owner.api, ws.id, { title: 'Minutes' });
+  const o = await raw(owner.api, ws.id, doc.id);
+  // Reading the record of refused edits fails while `unreadable` is set, as on a failing disk.
+  await page.addInitScript(() => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (key) {
+      if (
+        (window as unknown as { unreadable?: boolean }).unreadable &&
+        String(key).startsWith('refused:')
+      )
+        throw new DOMException('disk', 'UnknownError');
+      return get.call(this, key);
+    };
+  });
+  const unreadable = (on: boolean) =>
+    page.evaluate((v) => void ((window as unknown as { unreadable: boolean }).unreadable = v), on);
+  const net = await network(page.context());
+  await browserSignIn(page, owner.email, `/w/${ws.slug}/d/${doc.id}`);
+  await saved(page);
+  await body(page).click();
+  await page.keyboard.type('Before.');
+  await saved(page);
+
+  const warning = page.getByRole('alert').filter({ hasText: 'haven’t been sent' });
+  const goUnread = async (text: string) => {
+    await net.off();
+    await typeOffline(page, text);
+    await unreadable(true);
+    await net.on();
+    await expect(warning).toContainText(text.trim(), { timeout: 30_000 });
+    await expect(status(page)).toHaveAttribute('data-status', 'unverified');
+    await expect(body(page)).toHaveAttribute('aria-readonly', 'true');
+  };
+
+  await goUnread(' First.');
+  await warning.getByRole('button', { name: 'Try again' }).click();
+  await page.waitForTimeout(1_000);
+  await expect(warning).toBeVisible();
+  expect(o.paragraphs()).toEqual(['Before.']); // the server got nothing
+  await unreadable(false);
+  await warning.getByRole('button', { name: 'Try again' }).click();
+  await saved(page);
+  await expect.poll(() => o.paragraphs()).toEqual(['Before. First.']);
+
+  await goUnread(' Second.');
+  await unreadable(false);
+  await warning.getByRole('button', { name: 'Set these edits aside' }).click();
+  const section = page.getByRole('region', { name: "Edits that couldn't be saved" });
+  await expect(section).toContainText('set aside on this device');
+  await section.getByRole('button', { name: 'Open the current page' }).click();
+  await saved(page);
+  await expect(body(page)).toHaveText('Before. First.');
+  expect(o.paragraphs()).toEqual(['Before. First.']);
+  const item = (await review(page)).getByRole('listitem', { name: 'Minutes' });
+  await expect(item).toContainText('Second.');
+});
+
 test('an edit over the size limit: set aside, private to its user across accounts, copied, then deleted', async ({
   page,
   newPerson,
