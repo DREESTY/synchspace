@@ -382,8 +382,9 @@ reported first (Phase 4 and 5 practice).
 The owner approved this plan and decisions 6.1–6.12 as provisional constraints on 2026-12-21
 for M0–M2 only. They do not authorize weakening any existing security or data-integrity
 guarantee. M0–M2 were merged in PR #13. The owner approved M3 on 2026-12-23; it was merged in
-PR #15. The owner approved M4 on 2026-12-29; it is implemented and not merged. M5 and later are
-not started.
+PR #15. The owner approved M4 on 2026-12-29; it was merged in PR #16, and its fail-closed follow-up in
+PR #17. The owner approved M5 on 2026-12-30; it is implemented and not merged. M6 and later are not
+started.
 
 ### M0 — IndexedDB spike: findings (passed)
 
@@ -960,3 +961,82 @@ send refused edits once edit access was back. Now:
   edits sync after signing in again.
 
 The cost: on a device whose storage fails, unsaved edits wait for the user.
+
+### M5 — Several tabs (implemented, not merged)
+
+**What was built:** `lib/local/tab-sync.ts` (new), with changes in `user-store.ts`,
+`doc-persistence.ts`, `held-edits.ts`, `refused.ts`, `revalidate.ts`, `lib/collab/session.ts` and
+`ack-tracker.ts`. No dependency, API, server or database schema change (IndexedDB stays at v1).
+
+**Changed from the plan: tabs share edits through the store, not through the channel.** The plan had a
+BroadcastChannel carry the Yjs updates. An edit could then reach another tab without being on the
+device, which would break what M4's fail-closed check relies on: an edit that was never stored exists
+in its own tab only. Now a tab commits an edit, says only "changed", and the others read the new rows,
+the acknowledgement and the record of refused edits in one transaction. No content is on the channel,
+and a tab only ever takes an edit that is safely stored and wasn't refused.
+
+**How tabs work together:**
+
+- **Offline tabs** show each other's edits at once. Everyone who shows an unsaved edit owes it to the
+  server, so it stays "unsaved" in each tab until an acknowledgement contains it.
+- **Connected tabs** still get edits from the server. A connected tab takes an offline tab's edit at once
+  and sends it. An edit its own tab is sending is left to it for 5 s; still unconfirmed then, that
+  tab crashed or stalled, and another one takes it over.
+- **Acknowledgements** reach the other tabs through the store. An older one never replaces a newer one.
+- **An update is applied once:** rows the page already contains are skipped, and one whose
+  predecessors are missing waits for them.
+- **View-only tabs,** and tabs that haven't loaded the page yet, take no unsaved edits.
+- **Missed messages** (a frozen background tab) are made up for when the tab is shown again or loses
+  its connection.
+
+**Copies that are gone.** Each page's copy has a number, raised when it is deleted or set aside. A tab
+that still has the page open can't add to the old copy: from then on it stores only its user's own
+unsaved edits, without the page, until they are saved. Refused edits can't be stored again. Cleanup
+after a 404 skips a page open in another tab; each open page holds a shared Web Lock, which the browser
+releases when a tab closes or crashes.
+
+**Refusals with several tabs.** A tab knows its own edits from those it took over:
+
+- Access lost or view only: everything it sent was refused, and all of it is set aside.
+- Too large or invalid content: only its own edits are, unless there were none or, for size, another
+  tab's edit is the larger one. Then that one is, and this tab goes on in a new session without it.
+- A tab finding that only edits it took over were refused starts over without them. Its own stay, except
+  those typed on top of refused ones. If that can't be done safely, everything is set aside.
+
+**Found and fixed while building it:**
+
+- An edit committed after a sign-out in another tab had decided to delete the store was lost with it.
+  Such a write is now refused, and the edit stays in the tab for its user.
+- The first version set another tab's good edits aside along with a refused one. An M4 test caught it.
+- After an outage, two tabs reconnecting at once were both refused for one tab's oversized paste.
+
+**Limits:**
+
+- Edits refused for their content may have been sent together with another tab's. That tab's own are then
+  sent once more, by themselves, for the server to judge. Set-aside edits are never sent again.
+- Without IndexedDB, or when a write fails, offline tabs don't see each other's edits. They still
+  converge through the server.
+- An edit left by a crashed tab is saved by another tab only if that one has the page open; otherwise
+  when the page is next opened, as before.
+- Starting over loses the undo history and the cursor position in that tab.
+- A page the server says is gone keeps its copy while another tab shows it. It is asked again after 30 s,
+  and then at growing intervals.
+- Without Web Locks, cleanup can delete the copy of a page open elsewhere; unsaved edits are still kept.
+- A tab still running the version before M5 doesn't follow these rules until it is reloaded.
+
+**Tests added:** 52 web tests (among them seeded random histories with 2 to 4 starting tabs, and 1 000
+concurrent writes from 4 tabs) and 7 browser tests (`e2e/tests/tabs.spec.ts`: real tabs, Web Locks and a
+real tab crash). Breaking each of 25 safety rules in turn makes a test fail; two tests had to be
+sharpened first. One of those checks exposed a bug, fixed: messages from other tabs kept postponing the
+takeover of a crashed tab's edit. No existing test was changed.
+
+**Suites** (Windows, Edge, 2026-12-30):
+
+| Suite | Result |
+|---|---|
+| Web (Vitest) | 559/559, 64 files; typecheck, ESLint, Prettier clean; production build ok |
+| Shared | 124/124 |
+| Backend (`./mvnw verify`) | 477/477, 0 skipped |
+| Collab unit and fan-out coverage gate | 419/419, gate passed |
+| Collab integration | 146/146 |
+| E2E | 105/105, 20.2 min, none skipped, failed or retried |
