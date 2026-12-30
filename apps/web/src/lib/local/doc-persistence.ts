@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 import { LocalStoreError, toLocalStoreError, type LocalStoreErrorKind } from './idb';
+import type { RefusalReason } from './refused';
 import type { LocalUserStore } from './user-store';
 
 /** The origin of updates restored from this device's store (never stored again, never "new"). */
@@ -31,9 +32,27 @@ export type RestoreResult = {
 
 type Queued = { update: Uint8Array; local: boolean };
 
+/** What became of a page's unsaved changes when the server refused them (Phase 6 M4). */
+export type Kept =
+  /** Set aside on this device for their owner (now, or when they were refused before). */
+  | 'stored'
+  /** There were none: only the copy was deleted. */
+  | 'none'
+  /** This device could not keep them: they exist only in this tab. */
+  | 'failed';
+
+/**
+ * Pages of this tab whose copy is being put away: a page reopened at once must not read the copy
+ * before that is done, or it would send what was just refused.
+ */
+const puttingAway = new Map<string, Promise<unknown>>();
+
 export type DocPersistenceOptions = {
   docId: string;
   workspaceId: string;
+  /** Whose page it is, and its title, stored with the copy to recognise it by. */
+  userId?: string;
+  title?: string | null;
   /** The user's store, or null when there is none (then the page behaves as before Phase 6). */
   store: Promise<LocalUserStore | null>;
   /** The provider: updates it applies are the server's, not changes made here. */
@@ -151,6 +170,7 @@ export class DocPersistence {
   async restore(canApply: () => boolean = () => true): Promise<RestoreResult> {
     const none: RestoreResult = { restored: false, unacknowledged: [], corruptRows: 0 };
     await this.ready;
+    await puttingAway.get(this.pageKey);
     const store = this.store;
     if (!store || this.destroyed) return none;
     try {
@@ -207,7 +227,13 @@ export class DocPersistence {
     try {
       const update =
         batch.length === 1 ? batch[0]!.update : Y.mergeUpdates(batch.map((q) => q.update));
-      await store.appendUpdate(this.opts.docId, this.opts.workspaceId, update, local);
+      await store.appendUpdate(
+        this.opts.docId,
+        this.opts.workspaceId,
+        update,
+        local,
+        this.opts.title,
+      );
       this.unstoredLocal -= localCount;
       this.rowsSinceCompact++;
       if (this.storeMode === 'failed' && !this.destroyed) {
@@ -264,6 +290,7 @@ export class DocPersistence {
           this.opts.workspaceId,
           Y.mergeUpdates(batch.map((q) => q.update)),
           local > 0,
+          this.opts.title,
         );
         this.unstoredLocal -= local;
       } catch (e) {
@@ -309,63 +336,95 @@ export class DocPersistence {
     if (this.pendingAck !== null) void this.writeAck();
   }
 
-  /** The server refused this page's changes for good: set its stored copy aside (6.6). */
-  /**
-   * The server will never take this page's changes (too large, content rules, decision 6.6): its
-   * stored copy, with what is still queued, is set aside, so it is not sent again on the next
-   * load; the next load starts from the server. Kept for its owner (counted by the sign-out
-   * warning, retained up to 90 days). Stops storing.
-   */
-  async setAside(): Promise<void> {
-    const store = await this.retire();
-    try {
-      await store?.setAside(this.opts.docId);
-    } catch (e) {
-      this.report(e, 'set-aside');
-    }
-    this.opts.onChange();
+  /** The server will never take this page's changes (too large, content rules, view only). */
+  setAside(reason: RefusalReason = 'invalid-content', pending?: Uint8Array | null): Promise<Kept> {
+    return this.putAway(reason, pending ?? null, true);
+  }
+
+  /** Access to the page ended (revoked, deleted, not found). */
+  forget(reason: RefusalReason = 'access-revoked', pending?: Uint8Array | null): Promise<Kept> {
+    return this.putAway(reason, pending ?? null, false);
   }
 
   /**
-   * Access to the page ended (revoked, deleted, not found): its stored copy is deleted, unless
-   * it holds changes the server never acknowledged. Those are set aside instead, never deleted
-   * silently and never sent again (plan §3.5; the panel to read them comes in M4). Stops storing.
+   * Stops storing, deletes the page's copy and sets the user's own unsaved changes aside: the
+   * stored ones, the ones still queued here and `pending` (what the session knows is unsaved).
+   * They are never deleted silently and never sent again (plan §3.5, M4).
    */
-  async forget(): Promise<void> {
-    const store = await this.retire();
-    try {
-      const r = await store?.deleteDoc(this.opts.docId, { discardUnsynced: false });
-      if (r === 'kept-unsynced') await store?.setAside(this.opts.docId);
-    } catch (e) {
-      this.report(e, 'forget');
-    }
-    this.opts.onChange();
-  }
-
-  /** Stops storing new updates; stores what is queued (one attempt) and returns the store. */
-  private async retire(): Promise<LocalUserStore | null> {
-    await this.ready;
+  private putAway(
+    reason: RefusalReason,
+    pending: Uint8Array | null,
+    stillThere: boolean,
+  ): Promise<Kept> {
+    // At once: the document may be destroyed, and more typed, while the store is busy.
     this.storeMode = 'off';
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
+    const page = Y.encodeStateAsUpdate(this.doc);
+    const work = this.refuse(reason, pending, page, stillThere).finally(() => {
+      if (puttingAway.get(this.pageKey) === work) puttingAway.delete(this.pageKey);
+    });
+    puttingAway.set(this.pageKey, work);
+    return work;
+  }
+
+  private async refuse(
+    reason: RefusalReason,
+    pending: Uint8Array | null,
+    page: Uint8Array,
+    stillThere: boolean,
+  ): Promise<Kept> {
+    // The store itself, not `this.store`: the page may have closed before the store was open.
+    const store = await this.opts.store.catch(() => null);
+    this.storeMode = 'off';
     while (this.writing) await new Promise<void>((r) => this.idle.push(r));
-    const store = this.store;
-    const batch = this.queue;
+    const queued = this.queue.filter((q) => q.local).map((q) => q.update);
     this.queue = [];
     this.unstoredLocal = 0;
-    if (store && batch.length > 0) {
+    const own = [...queued, ...(pending ? [pending] : [])];
+    let kept: Kept = own.length > 0 ? 'failed' : 'none';
+    if (store) {
+      const { docId, workspaceId, title } = this.opts;
       try {
-        await store.appendUpdate(
-          this.opts.docId,
-          this.opts.workspaceId,
-          Y.mergeUpdates(batch.map((q) => q.update)),
-          batch.some((q) => q.local),
-        );
+        const outcome = await store.refuse(docId, {
+          reason,
+          workspaceId,
+          title: title ?? null,
+          pending: own.length > 0 ? Y.mergeUpdates(own) : null,
+          page,
+          onlyPending: stillThere && pending !== null,
+        });
+        kept = outcome === 'none' ? 'none' : 'stored';
       } catch (e) {
-        this.report(e, 'write');
+        this.report(e, 'refuse');
+        // The copy could not be sorted into what is the user's and what isn't: keep it whole
+        // rather than leave it to be sent again.
+        try {
+          if ((await store.setAside(docId, reason)) && own.length === 0) kept = 'stored';
+        } catch (e2) {
+          this.report(e2, 'set-aside');
+        }
       }
     }
-    return store;
+    this.opts.onChange();
+    return kept;
+  }
+
+  /** Why these unsaved changes must not be sent (refused before, in any tab); else null. */
+  async refusedBefore(pending: Uint8Array, since: number): Promise<RefusalReason | null> {
+    // Not open (yet): nothing was restored from it, so these edits were made in this session.
+    // Connecting must not wait for a store that may never open.
+    if (!this.store) return null;
+    try {
+      return await this.store.refusedBefore(this.opts.docId, pending, since);
+    } catch (e) {
+      this.report(e, 'refused-before');
+      return null;
+    }
+  }
+
+  private get pageKey(): string {
+    return `${this.opts.userId ?? ''}/${this.opts.docId}`;
   }
 
   /** Stops listening. Writes already started finish; nothing queued after this is stored. */

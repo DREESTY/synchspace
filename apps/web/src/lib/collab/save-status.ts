@@ -99,6 +99,8 @@ export function describeStatus(
   why?: CannotSaveReason,
   local: LocalStatus = 'off',
   localError?: string | null,
+  /** Where edits that will never be saved are kept (Phase 6 M4). */
+  kept?: 'saving' | 'device' | 'tab',
 ): { label: string; detail: string } {
   const changes = `${pending} change${pending === 1 ? '' : 's'}`;
   const waiting =
@@ -167,7 +169,11 @@ export function describeStatus(
       };
     case 'cannot-save': {
       const lost = pending
-        ? `${changes} couldn't be saved and won't be. Copy anything you need before leaving this page.`
+        ? `${changes} couldn't be saved and won't be. ${
+            kept === 'device'
+              ? 'They are set aside on this device for you to copy.'
+              : 'Copy anything you need before leaving this page.'
+          }`
         : 'Changes here are not saved.';
       if (why === 'too-large')
         return { label: 'Not saved', detail: `The page is over its size limit. ${lost}` };

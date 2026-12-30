@@ -4,7 +4,10 @@ import * as D from '@radix-ui/react-dialog';
 import { Menu as MenuIcon, X } from 'lucide-react';
 import { useParams, usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
+import { SetAside } from '@/components/recovery/set-aside-panel';
+import { useAuth } from '@/lib/auth/auth-context';
 import { useDocument } from '@/lib/documents/hooks';
+import { useRevalidation } from '@/lib/local/use-revalidation';
 import { useWorkspace } from '@/lib/workspaces/hooks';
 import { Breadcrumbs, crumbsFor } from './breadcrumbs';
 import { ConnectionBanner } from './connection-banner';
@@ -35,6 +38,8 @@ function ShellFrame({ children }: { children: ReactNode }) {
   const docId = /^\/w\/[^/]+\/d\/([^/]+)/.exec(pathname)?.[1];
   // Shared with the page itself (same query), so this costs no extra request.
   const doc = useDocument(workspace?.id, docId);
+  const { user } = useAuth();
+  useRevalidation(user?.id ?? null);
   const [drawer, setDrawer] = useState(false);
   useEffect(() => setDrawer(false), [pathname]);
 
@@ -94,6 +99,7 @@ function ShellFrame({ children }: { children: ReactNode }) {
       </header>
       <OfflineLinks />
       <ConnectionBanner />
+      <SetAside />
       <main id="main" className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-8 lg:px-10">
         {children}
       </main>

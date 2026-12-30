@@ -46,6 +46,7 @@ export function SaveIndicator({
   why,
   local = 'off',
   localError = null,
+  kept,
 }: {
   status: SaveStatus;
   pending: number;
@@ -53,8 +54,9 @@ export function SaveIndicator({
   why?: CannotSaveReason | undefined;
   local?: LocalStatus;
   localError?: string | null;
+  kept?: 'saving' | 'device' | 'tab' | undefined;
 }) {
-  const { label, detail } = describeStatus(status, pending, closed, why, local, localError);
+  const { label, detail } = describeStatus(status, pending, closed, why, local, localError, kept);
   const storageFailed = label === 'Storage failed';
   const Icon = storageFailed ? AlertTriangle : ICON[status];
   const spinning = status === 'connecting' || status === 'saving' || status === 'reconnecting';

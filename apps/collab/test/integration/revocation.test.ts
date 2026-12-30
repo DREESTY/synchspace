@@ -223,6 +223,56 @@ describe('revocation', () => {
     });
   });
 
+  it('a stale client replaying its old updates after revocation is refused, and nothing is stored (Phase 6 M4)', async () => {
+    const f = await fixture();
+    const s = await start();
+    await subscribed();
+    const owner = await join(s, f, 'EDIT');
+    const stale = await join(s, f, 'EDIT');
+    stale.type('before ');
+    await stale.waitPersisted();
+    // Its device goes offline; edits are made there, and access is withdrawn meanwhile.
+    await stale.disconnect();
+    stale.type('offline ', 7);
+    const replay = Y.encodeStateAsUpdate(stale.doc);
+    backend.setAccess(userOf(stale), f.documentId, null);
+    await publish({
+      scope: 'GRANT',
+      workspaceId: f.workspaceId,
+      documentId: f.documentId,
+      userId: userOf(stale),
+    });
+
+    // Back with everything it has, sent in every way the protocol knows, without waiting for
+    // permission: refused, before and after.
+    const back = new TestClient(s.url, stale.name, stale.token, stale.doc);
+    clients.push(back);
+    await back.connect();
+    expect(back.state).toBe('denied');
+    expect(back.deniedReason).toBe('not-found'); // what a new connection is told of any page it may not read
+    back.sendSyncStep2(replay);
+    back.sendUpdate(replay);
+    await sleep(300);
+    expect(serverText(s, f)).toBe('before ');
+    expect(owner.text()).toBe('before ');
+
+    // Read access only: connected, the replay is answered "not applied", twice.
+    backend.setAccess(userOf(stale), f.documentId, 'VIEW');
+    const viewer = new TestClient(s.url, stale.name, stale.token, new Y.Doc());
+    clients.push(viewer);
+    await viewer.connect();
+    expect(viewer.scope).toBe('readonly');
+    viewer.syncStatus.length = 0;
+    viewer.sendSyncStep2(replay);
+    viewer.sendUpdate(replay);
+    await waitFor(() => viewer.syncStatus.length >= 2, 2_000, 'both answered');
+    expect(viewer.syncStatus).toEqual([false, false]);
+
+    owner.type('!', owner.text().length);
+    await owner.waitPersisted();
+    expect(await storedText(f.documentId)).toBe('before !');
+  });
+
   it('scopes each kind of event to the connections it can affect', async () => {
     const f = await fixture();
     const g = await fixture(); // another workspace

@@ -18,6 +18,7 @@ import { ApiError } from '@/lib/api/errors';
 import { documentErrorMessage } from '@/lib/documents/errors';
 import { docKeys, useChildren, useDocument, useRecordVisit } from '@/lib/documents/hooks';
 import { canEdit } from '@/lib/documents/tree';
+import { requestRevalidation } from '@/lib/local/use-revalidation';
 import { getConnectivity } from '@/lib/net/connectivity';
 import { formatDateTime } from '@/lib/workspaces/model';
 import { DocIcon, PrivateMark, untitled } from './doc-icon';
@@ -68,6 +69,18 @@ export function DocumentView({ documentId }: { documentId: string }) {
     setLostId(documentId);
     void qc.invalidateQueries({ queryKey: docKeys.all(ws.id) });
   }, [qc, ws.id, documentId]);
+
+  // Gone, says the server: this device's copy goes too, and what the cache still holds of it once
+  // it is off screen.
+  const gone = doc.error instanceof ApiError && doc.error.status === 404;
+  useEffect(() => {
+    if (!gone) return;
+    requestRevalidation();
+    return () =>
+      queueMicrotask(() =>
+        qc.removeQueries({ queryKey: docKeys.detail(ws.id, documentId), type: 'inactive' }),
+      );
+  }, [gone, qc, ws.id, documentId]);
 
   const loaded = doc.data?.id;
   useEffect(() => {
@@ -160,7 +173,13 @@ export function DocumentView({ documentId }: { documentId: string }) {
       </header>
 
       <AttachmentsProvider workspaceId={ws.id} documentId={d.id} canEdit={editable}>
-        <DocumentEditor ws={ws} documentId={d.id} access={d.access} onLostAccess={onLostAccess} />
+        <DocumentEditor
+          ws={ws}
+          documentId={d.id}
+          access={d.access}
+          title={d.title}
+          onLostAccess={onLostAccess}
+        />
         {!lost && <AttachmentsPanel />}
       </AttachmentsProvider>
 

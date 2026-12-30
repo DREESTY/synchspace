@@ -10,6 +10,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { ApiError } from '@/lib/api/errors';
 import type { WorkspaceDetail } from '@/lib/api/types';
+import { requestRevalidation } from '@/lib/local/use-revalidation';
 import { workspaceErrorMessage } from '@/lib/workspaces/errors';
 import { keys, useSwitchWorkspace, useWorkspace, useWorkspaces } from '@/lib/workspaces/hooks';
 
@@ -68,6 +69,11 @@ export function NoAccess() {
 export function WorkspaceGate({ slug, children }: { slug: string; children: ReactNode }) {
   const { data, error, isPending, refetch, isRefetching } = useWorkspace(slug);
   const list = useWorkspaces();
+  // Not a member any more, or gone: so are this device's copies of its pages.
+  const gone = error instanceof ApiError && error.status === 404;
+  useEffect(() => {
+    if (gone) requestRevalidation();
+  }, [gone]);
   const switchTo = useSwitchWorkspace();
   const qc = useQueryClient();
   const recorded = useRef<string | null>(null);
