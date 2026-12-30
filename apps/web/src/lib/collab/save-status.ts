@@ -11,6 +11,7 @@ export type SaveStatus =
   | 'offline' // the browser reports no network
   | 'reconnecting' // was connected, the connection dropped; retrying
   | 'error' // connected, but changes have waited too long; still retrying
+  | 'unverified' // not connected: changes here may have been refused before, and that can't be read
   | 'cannot-save' // some changes here will never be saved (too large, or view-only now)
   | 'lost-access' // the server closed the page for us (access revoked, deleted)
   | 'signed-out'; // the session ended; the server won't take changes until sign-in
@@ -67,22 +68,30 @@ export interface StatusInput {
    * something no honest editor writes, so resending it would be refused again.
    */
   invalidContent?: boolean;
+  /**
+   * Whether the changes waiting here were refused before could not be read on this device: they
+   * are not sent until it can.
+   */
+  unverified?: boolean;
   /** The server treats the loaded connection as read-only (VIEW, COMMENT, or downgraded). */
   readOnly: boolean;
 }
 
 /** Why changes can't be saved, when the status is `cannot-save`. */
-export type CannotSaveReason = 'too-large' | 'invalid-content' | 'read-only';
+export type CannotSaveReason = 'too-large' | 'invalid-content' | 'read-only' | 'unverified';
 
 /** Statuses in which unsaved changes may still reach the server (keep the tab open). */
 export function canStillSave(status: SaveStatus): boolean {
-  return ['connecting', 'saving', 'offline', 'reconnecting', 'error'].includes(status);
+  return ['connecting', 'saving', 'offline', 'reconnecting', 'error', 'unverified'].includes(
+    status,
+  );
 }
 
 export function deriveStatus(i: StatusInput): SaveStatus {
   if (i.closed) return 'lost-access';
   if (i.signedOut) return 'signed-out';
   if (i.tooLarge || i.invalidContent) return 'cannot-save';
+  if (i.unverified) return 'unverified';
   // Writes of a read-only connection are dropped: waiting changes will not be saved.
   if (i.readOnly && i.pending > 0) return 'cannot-save';
   if (!i.online) return 'offline';
@@ -167,6 +176,13 @@ export function describeStatus(
           ? `${changes} not saved to the server yet. Still retrying; ${local === 'stored' ? 'they are stored on this device.' : 'keep this tab open.'}`
           : 'Something went wrong while saving.',
       };
+    case 'unverified':
+      return {
+        label: 'Not sent',
+        detail: `This device can't check whether ${changes} made here had been refused before, so nothing is sent. ${
+          local === 'stored' ? 'They are stored on this device.' : 'Keep this tab open.'
+        }`,
+      };
     case 'cannot-save': {
       const lost = pending
         ? `${changes} couldn't be saved and won't be. ${
@@ -181,6 +197,11 @@ export function describeStatus(
         return {
           label: 'Not saved',
           detail: `The server refused a change it can't store safely. Reload the page to keep editing. ${lost}`,
+        };
+      if (why === 'unverified')
+        return {
+          label: 'Not saved',
+          detail: `It couldn't be checked whether these edits had been refused before. ${lost}`,
         };
       return { label: 'Not saved', detail: `Your access changed to view only. ${lost}` };
     }

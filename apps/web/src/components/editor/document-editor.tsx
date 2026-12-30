@@ -62,17 +62,21 @@ export default function DocumentEditor({
   const [session, setSession] = useState<CollabSession | null>(null);
   // A session whose edits were refused never connects again: the page starts anew in another.
   const [round, setRound] = useState(0);
+  const withoutCopy = useRef(false);
   const titleRef = useRef(title);
   titleRef.current = title;
 
   useEffect(() => {
     if (!userId) return;
+    const withoutLocalCopy = withoutCopy.current;
+    withoutCopy.current = false;
     const s = new CollabSession({
       workspaceId: ws.id,
       documentId,
       userId,
       color: colorFor(userId),
       ...(titleRef.current ? { title: titleRef.current } : {}),
+      ...(withoutLocalCopy ? { withoutLocalCopy } : {}),
       ...(connection?.url ? { url: connection.url } : {}),
       ...(connection?.WebSocketPolyfill ? { WebSocketPolyfill: connection.WebSocketPolyfill } : {}),
     });
@@ -93,7 +97,10 @@ export default function DocumentEditor({
       ws={ws}
       userId={userId}
       access={access}
-      onStartAgain={() => setRound((n) => n + 1)}
+      onStartAgain={(opts) => {
+        withoutCopy.current = opts?.withoutLocalCopy ?? false;
+        setRound((n) => n + 1);
+      }}
       {...(onLostAccess ? { onLostAccess } : {})}
     />
   );
@@ -110,6 +117,7 @@ const NO_SNAPSHOT: CollabSnapshot = {
   localError: null,
   restored: false,
   refused: undefined,
+  unverified: undefined,
 };
 
 function BoundEditor({
@@ -124,7 +132,7 @@ function BoundEditor({
   ws: WorkspaceDetail;
   userId: string;
   access: DocumentAccess;
-  onStartAgain: () => void;
+  onStartAgain: (opts?: { withoutLocalCopy: boolean }) => void;
   onLostAccess?: () => void;
 }) {
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot, () => NO_SNAPSHOT);
@@ -247,6 +255,12 @@ function BoundEditor({
   const people = useCollaborators(session.provider, session.doc.clientID);
 
   const refused = snap.refused;
+  // Edits that could be neither checked nor put away may still be on this device: the page then
+  // opens without this device's copy, or it would find them again.
+  const startAgain = () =>
+    onStartAgain({
+      withoutLocalCopy: refused?.reason === 'unverified' && refused.kept === 'tab',
+    });
   if (closed) {
     return (
       <>
@@ -304,7 +318,7 @@ function BoundEditor({
         </div>
         {refused && <RecoveredEdits content={refused.content} />}
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" onClick={onStartAgain} disabled={refused?.kept === 'saving'}>
+          <Button size="sm" onClick={startAgain} disabled={refused?.kept === 'saving'}>
             Open the current page
           </Button>
           {refused && (
@@ -340,7 +354,25 @@ function BoundEditor({
         />
       </div>
 
-      {snap.loaded && snap.readOnly && snap.status !== 'signed-out' && (
+      {snap.unverified && (
+        <div role="alert" className="mb-4 space-y-2.5">
+          <p className="text-sm font-medium text-danger">Your unsaved edits haven’t been sent</p>
+          <p className="text-sm text-muted-foreground">
+            This device can’t read whether they had been refused before. The page stays disconnected
+            and read-only until it can, and keeps trying. Copy your text if you need it now.
+          </p>
+          <RecoveredEdits content={snap.unverified} />
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => void session.recheck()}>
+              Try again
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => session.setAsideUnverified()}>
+              Set these edits aside
+            </Button>
+          </div>
+        </div>
+      )}
+      {snap.loaded && snap.readOnly && !snap.unverified && snap.status !== 'signed-out' && (
         <ReadOnlyNotice access={access} />
       )}
       {snap.status === 'signed-out' && (

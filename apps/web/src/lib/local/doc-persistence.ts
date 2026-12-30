@@ -30,6 +30,15 @@ export type RestoreResult = {
   corruptRows: number;
 };
 
+/**
+ * Whether unsaved changes may be sent: `null`, they were never refused; a reason, they were;
+ * `unknown`, that could not be read, so they must not be sent.
+ */
+export type RefusalCheck = RefusalReason | 'unknown' | null;
+
+/** Reading the record of refused changes may take this long before it counts as unreadable. */
+export const REFUSAL_CHECK_TIMEOUT_MS = 3_000;
+
 type Queued = { update: Uint8Array; local: boolean };
 
 /** What became of a page's unsaved changes when the server refused them (Phase 6 M4). */
@@ -55,6 +64,8 @@ export type DocPersistenceOptions = {
   title?: string | null;
   /** The user's store, or null when there is none (then the page behaves as before Phase 6). */
   store: Promise<LocalUserStore | null>;
+  /** The user's store opened again, to read what was refused once `store` has been closed. */
+  reopen?: () => Promise<LocalUserStore | null>;
   /** The provider: updates it applies are the server's, not changes made here. */
   remoteOrigin: unknown;
   onChange: () => void;
@@ -410,16 +421,40 @@ export class DocPersistence {
     return kept;
   }
 
-  /** Why these unsaved changes must not be sent (refused before, in any tab); else null. */
-  async refusedBefore(pending: Uint8Array, since: number): Promise<RefusalReason | null> {
-    // Not open (yet): nothing was restored from it, so these edits were made in this session.
-    // Connecting must not wait for a store that may never open.
-    if (!this.store) return null;
+  /**
+   * Whether these unsaved changes were refused before, in any tab. `madeHere`: all of them were
+   * made in this session, or restored from this store by it.
+   */
+  async refusedBefore(
+    pending: Uint8Array,
+    since: number,
+    madeHere: boolean,
+  ): Promise<RefusalCheck> {
+    const store = this.store;
+    if (!store) {
+      // This device stores nothing, so it has no record either.
+      if (this.storeMode === 'off') return null;
+      // Not open (yet): nothing was restored from it and nothing written to it, so no other tab
+      // can have had changes made here. Those needn't wait for a store that may never open;
+      // changes from an earlier session must.
+      return madeHere ? null : 'unknown';
+    }
+    const read = async (): Promise<RefusalCheck> => {
+      let from: LocalUserStore | null = store;
+      if (store.closed) from = (await this.opts.reopen?.()) ?? null;
+      return from ? from.refusedBefore(this.opts.docId, pending, since) : 'unknown';
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<RefusalCheck>((resolve) => {
+      timer = setTimeout(() => resolve('unknown'), REFUSAL_CHECK_TIMEOUT_MS);
+    });
     try {
-      return await this.store.refusedBefore(this.opts.docId, pending, since);
+      return await Promise.race([read(), late]);
     } catch (e) {
       this.report(e, 'refused-before');
-      return null;
+      return 'unknown';
+    } finally {
+      clearTimeout(timer);
     }
   }
 
