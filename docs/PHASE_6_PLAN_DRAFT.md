@@ -16,23 +16,23 @@ owner · **[Blocked]** needs information the repository does not have.
 
 ## 1. Current state, verified in the code
 
-| Area                          | What the code does today                                                                                                                                                                                                                                                                                                  | Where                                                                      |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Document state in the browser | One `Y.Doc` per open page, in memory only, created by `CollabSession`; destroyed when the page goes away (after pending changes are confirmed, `release()`)                                                                                                                                                               | `apps/web/src/lib/collab/session.ts`                                       |
-| "Saved"                       | `AckTracker` keeps this tab's own Yjs updates until a server `persisted` snapshot contains them (`Y.snapshotContainsUpdate`); `deriveStatus` shows `saved` only then. Updates applied by the provider are not counted                                                                                                     | `ack-tracker.ts`, `save-status.ts`                                         |
-| Unsaved-change protection     | `beforeunload` prompt and a sign-out confirmation (`hasUnsavedChanges`) while changes are pending; nothing survives a refresh, crash or tab close                                                                                                                                                                         | `session.ts`, `components/app/user-menu.tsx`                               |
-| Statuses                      | connecting · saving · saved · offline · reconnecting · error ("Not saved") · cannot-save · lost-access · signed-out                                                                                                                                                                                                       | `save-status.ts`                                                           |
-| Reconnect                     | jittered backoff 1–30 s, at once (with jitter) on `online`; handshake deadline 15 s per step; same-socket retry of `unavailable`                                                                                                                                                                                          | `session.ts` (Phase 4 M6, Phase 5 M6)                                      |
-| Auth                          | access token in module memory only; HttpOnly `ss_rt` refresh cookie (path `/api/v1/auth`) and readable `ss_csrf`, **both session cookies unless "remember me"** (`AuthCookies.java`); refreshes serialised across tabs with Web Locks; sign-in and sign-out broadcast to other tabs (`BroadcastChannel 'syncspace-auth'`) | `lib/auth/*`, backend `AuthCookies`                                        |
-| Page load while offline       | `AuthProvider` must reach `/auth/refresh`; on a network error the status is `error` and `RequireAuth` shows "We couldn't reach SyncSpace". **No route renders offline**; Next serves every route (no service worker)                                                                                                      | `auth-context.tsx`, `require-auth.tsx`                                     |
-| REST cache                    | TanStack Query, memory only, cleared when the user changes or signs out (`QueryProvider`)                                                                                                                                                                                                                                 | `lib/query.tsx`                                                            |
-| Browser storage               | theme, pending e-mail, invite token. **No IndexedDB, no document content, no service worker, no manifest**                                                                                                                                                                                                                | `lib/theme.ts`, `lib/pending-email.ts`, `lib/workspaces/invite-token.ts`   |
-| Routes                        | `/w/[slug]/d/[docId]` is a dynamic server route whose HTML holds no page data (title and content load client-side with access checks)                                                                                                                                                                                     | `app/w/[slug]/d/[docId]/page.tsx`                                          |
-| Server checks on every write  | authenticated session (backend `authorize`), write lease re-check, 1 MiB message limit (`COLLAB_MAX_UPDATE_BYTES`, `too-large` is terminal for the page), stored-size limit, content validation (`validateUpdate`), read-only connections' writes dropped                                                                 | `apps/collab/src/extensions/access-control.ts`, `persistence/extension.ts` |
-| Duplicates                    | Re-sent updates the server already has change nothing: no store, no broadcast; a new connection is sent the committed snapshot at once (`connected` → `durable`), so a lost acknowledgement is recovered                                                                                                                  | `persistence/extension.ts`; tested in M9 `consistency`                     |
-| Access answers                | `GET /workspaces/{id}/documents/{docId}`: one identical 404 for missing, other-workspace, unreadable and (for non-restorers) trashed pages; workspace loss → 404 `WORKSPACE_NOT_FOUND`                                                                                                                                    | API_DOCUMENTATION "Documents"                                              |
-| Attachments                   | presigned GET URLs valid 60 s, `Cache-Control: no-store`                                                                                                                                                                                                                                                                  | API_DOCUMENTATION "Attachments"                                            |
-| Installed versions            | `yjs` 13.6.33 (lib0 0.2.120), `@hocuspocus/provider` 4.10.0 (**no cross-tab BroadcastChannel**), TipTap 3.35.2, Next 15.5.29 (`next build`, webpack)                                                                                                                                                                      | `apps/web/package.json`, provider `dist`                                   |
+| Area | What the code does today | Where |
+|---|---|---|
+| Document state in the browser | One `Y.Doc` per open page, in memory only, created by `CollabSession`; destroyed when the page goes away (after pending changes are confirmed, `release()`) | `apps/web/src/lib/collab/session.ts` |
+| "Saved" | `AckTracker` keeps this tab's own Yjs updates until a server `persisted` snapshot contains them (`Y.snapshotContainsUpdate`); `deriveStatus` shows `saved` only then. Updates applied by the provider are not counted | `ack-tracker.ts`, `save-status.ts` |
+| Unsaved-change protection | `beforeunload` prompt and a sign-out confirmation (`hasUnsavedChanges`) while changes are pending; nothing survives a refresh, crash or tab close | `session.ts`, `components/app/user-menu.tsx` |
+| Statuses | connecting · saving · saved · offline · reconnecting · error ("Not saved") · cannot-save · lost-access · signed-out | `save-status.ts` |
+| Reconnect | jittered backoff 1–30 s, at once (with jitter) on `online`; handshake deadline 15 s per step; same-socket retry of `unavailable` | `session.ts` (Phase 4 M6, Phase 5 M6) |
+| Auth | access token in module memory only; HttpOnly `ss_rt` refresh cookie (path `/api/v1/auth`) and readable `ss_csrf`, **both session cookies unless "remember me"** (`AuthCookies.java`); refreshes serialised across tabs with Web Locks; sign-in and sign-out broadcast to other tabs (`BroadcastChannel 'syncspace-auth'`) | `lib/auth/*`, backend `AuthCookies` |
+| Page load while offline | `AuthProvider` must reach `/auth/refresh`; on a network error the status is `error` and `RequireAuth` shows "We couldn't reach SyncSpace". **No route renders offline**; Next serves every route (no service worker) | `auth-context.tsx`, `require-auth.tsx` |
+| REST cache | TanStack Query, memory only, cleared when the user changes or signs out (`QueryProvider`) | `lib/query.tsx` |
+| Browser storage | theme, pending e-mail, invite token. **No IndexedDB, no document content, no service worker, no manifest** | `lib/theme.ts`, `lib/pending-email.ts`, `lib/workspaces/invite-token.ts` |
+| Routes | `/w/[slug]/d/[docId]` is a dynamic server route whose HTML holds no page data (title and content load client-side with access checks) | `app/w/[slug]/d/[docId]/page.tsx` |
+| Server checks on every write | authenticated session (backend `authorize`), write lease re-check, 1 MiB message limit (`COLLAB_MAX_UPDATE_BYTES`, `too-large` is terminal for the page), stored-size limit, content validation (`validateUpdate`), read-only connections' writes dropped | `apps/collab/src/extensions/access-control.ts`, `persistence/extension.ts` |
+| Duplicates | Re-sent updates the server already has change nothing: no store, no broadcast; a new connection is sent the committed snapshot at once (`connected` → `durable`), so a lost acknowledgement is recovered | `persistence/extension.ts`; tested in M9 `consistency` |
+| Access answers | `GET /workspaces/{id}/documents/{docId}`: one identical 404 for missing, other-workspace, unreadable and (for non-restorers) trashed pages; workspace loss → 404 `WORKSPACE_NOT_FOUND` | API_DOCUMENTATION "Documents" |
+| Attachments | presigned GET URLs valid 60 s, `Cache-Control: no-store` | API_DOCUMENTATION "Attachments" |
+| Installed versions | `yjs` 13.6.33 (lib0 0.2.120), `@hocuspocus/provider` 4.10.0 (**no cross-tab BroadcastChannel**), TipTap 3.35.2, Next 15.5.29 (`next build`, webpack) | `apps/web/package.json`, provider `dist` |
 
 Documentation drift found: ARCHITECTURE §5 lists the target statuses and the y-indexeddb +
 Dexie + Serwist choice as decisions; nothing of it exists yet (as §5 itself says). No other
@@ -41,7 +41,6 @@ drift affecting Phase 6.
 ## 2. Scope
 
 ### 2.1 Essential (the Phase 6 gate depends on these)
-
 1. Durable local persistence of every Yjs update made or received in an open page.
 2. Recovery after refresh, tab close, crash and browser restart: unsynced edits come back and
    are sent when the server can take them.
@@ -58,7 +57,6 @@ drift affecting Phase 6.
    needs a service worker and an offline mode of the auth gate.
 
 ### 2.2 Optional enhancements (not needed for the gate) [Proposed: defer]
-
 - Offline page creation through a REST outbox (ARCHITECTURE §5 "stretch").
 - Offline rename, move or other REST mutations (all stay disabled offline).
 - Attachments and images available offline.
@@ -85,7 +83,7 @@ Service worker: app shell and visited routes only; never API, auth, socket or co
    - `updates`: key `[docId, seq]`, value a Yjs update (append-only, one confirmed transaction
      per write);
    - `docs`: per page `{docId, workspaceId, lastAck (snapshot of the last persisted
-acknowledgement), lastVerifiedAt, state: active | quarantined, bytes, openedAt}`;
+     acknowledgement), lastVerifiedAt, state: active | quarantined, bytes, openedAt}`;
    - `meta`: user summary for the offline shell, workspace and page-tree cache, schema version.
 2. **Local-first load.** `CollabSession` opens the page's local state before the provider
    connects; the editor renders it at once; the provider then runs the normal Yjs sync, so the
@@ -130,7 +128,6 @@ and 5. No milestone may leave content readable across users: isolation and sign-
 with the first milestone that writes content (M1).
 
 ### M0 — Spike and decisions (no product code)
-
 - **Objective:** settle §9's decisions with evidence.
 - **Scope, on a throwaway branch (not merged):**
   - an own IndexedDB store vs y-indexeddb (decision 6.1): write confirmation, `QuotaExceededError`
@@ -144,7 +141,6 @@ with the first milestone that writes content (M1).
 - **Risks:** a spike that proves y-indexeddb safe enough changes M1's module, not the plan.
 
 ### M1 — Local store foundation and per-user isolation
-
 - **Objective:** a local store with confirmed writes, typed errors and strict per-user scoping;
   sign-out clearing. Not yet used by the editor.
 - **Files (new):** `apps/web/src/lib/local/db.ts` (open, schema v1, upgrade, close on version
@@ -167,14 +163,13 @@ with the first milestone that writes content (M1).
 - **Risks:** IndexedDB behaviour differs between browsers (§8).
 
 ### M2 — Durable editing and recovery
-
 - **Objective:** every update in an open page is stored locally; refresh, tab close and crash
   recover unsynced edits; truthful statuses.
 - **Files:** `lib/collab/session.ts` (open local state before `provider.attach()`, append every
   update, close and delete on terminal closes), `lib/collab/ack-tracker.ts` (seed from the
   stored state and `docs.lastAck`; ignore updates replayed from the store; persist each
   acknowledgement snapshot), `lib/collab/save-status.ts` (new states), `components/editor/
-save-indicator.tsx`, `components/editor/document-editor.tsx` (render local state first; a
+  save-indicator.tsx`, `components/editor/document-editor.tsx` (render local state first; a
   "Restored N unsynced changes" notice), `components/documents/document-view.tsx`.
 - **Statuses added:** `stored-locally` ("Offline · stored on this device, not synced"),
   `sync-pending` (restored changes waiting for the server), `syncing`, `local-unavailable`
@@ -196,7 +191,6 @@ save-indicator.tsx`, `components/editor/document-editor.tsx` (render local state
 - **Depends on:** M1.
 
 ### M3 — Offline start, identity, account switching and session expiry
-
 - **Objective:** open the app and previously opened pages without a network (with the service
   worker of M7 for a cold start; until then, after an outage begins in an open app), with strict
   identity rules.
@@ -227,11 +221,10 @@ save-indicator.tsx`, `components/editor/document-editor.tsx` (render local state
   device and the OS account (§6.1).
 
 ### M4 — Revocation, deletion, workspace isolation and refused edits
-
 - **Objective:** local copies never outlive access; refused edits are never silently re-sent.
 - **Files:** `lib/local/revalidate.ts` (new: on start and reconnect, `GET` each cached page; 404
   or `WORKSPACE_NOT_FOUND` → delete or quarantine), `lib/local/quarantine.ts` (new), `lib/collab/
-session.ts` (terminal closes and `cannot-save` → quarantine), `components/editor/` (refused
+  session.ts` (terminal closes and `cannot-save` → quarantine), `components/editor/` (refused
   edits panel: show the text, copy, dismiss), `lib/query.tsx` (cached tree entries removed on
   404).
 - **Tests:**
@@ -254,7 +247,6 @@ session.ts` (terminal closes and `cannot-save` → quarantine), `components/edit
   decision 6.4).
 
 ### M5 — Multiple tabs
-
 - **Objective:** several tabs on one page, online or offline, never lose or corrupt state and
   converge.
 - **Files:** `lib/local/tab-relay.ts` (new: BroadcastChannel per user and page, relays Yjs updates
@@ -267,10 +259,9 @@ session.ts` (terminal closes and `cannot-save` → quarantine), `components/edit
 - **Depends on:** M2.
 
 ### M6 — Reconnection, long offline periods and large diffs
-
 - **Objective:** reconnecting after long offline sessions is correct and bounded.
 - **Files:** `lib/collab/session.ts`; collab tests only (`apps/collab/test/integration/
-offline-sync.test.ts`, new); no server change expected.
+  offline-sync.test.ts`, new); no server change expected.
 - **Work:** measure the sync message size after long offline edits; a diff over 1 MiB is refused
   as `too-large` today (terminal): show it as "too large to sync" with the quarantine flow, or
   split it client-side (decision 6.6); expired token on reconnect (refresh, else "sign in to
@@ -281,7 +272,6 @@ offline-sync.test.ts`, new); no server change expected.
 - **Depends on:** M2, M4.
 
 ### M7 — Service worker (offline start and reload)
-
 - **Objective:** reload and cold start while offline for pages opened before.
 - **Files:** service worker source (`apps/web/src/sw.ts` or `public/sw.js`, per decision 6.2), its
   registration in `app/layout.tsx` (production builds only), `next.config.ts` (headers:
@@ -299,7 +289,6 @@ offline-sync.test.ts`, new); no server change expected.
 - **Risks:** App Router offline navigation details (M0 spike); stale code after deploy.
 
 ### M8 — QA, security review and gate
-
 - Full regression (backend, collab, web, shared, e2e, load smoke), the §7 end-to-end plan, an
   independent adversarial review of §6, docs: ARCHITECTURE §5 as built, README (browser support,
   local data), PROGRESS, DATABASE (no change).
@@ -308,33 +297,33 @@ offline-sync.test.ts`, new); no server change expected.
 
 ## 5. Dependencies and migrations
 
-| Item                             | Finding                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Recommendation                                                                                                                                                                                                    |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `y-indexeddb` 9.0.12             | peer `yjs ^13.0.0`: compatible with 13.6.33; last published Nov 2023. Its source (master) stores each update in a transaction whose promise is not awaited or caught, so **write failures (quota) are invisible and no write is ever confirmed**; compaction reads and finds the last key in two separate transactions and deletes by key range, so **two tabs can plausibly lose updates** (analysis to confirm in M0); `clearData()` resolves before the database is deleted; no cross-tab sync | Don't use for Phase 6's guarantees; an own store (~300 lines on IndexedDB) gives confirmed writes, error handling and safe multi-tab compaction [Proposed, decision 6.1]. Departs from ARCHITECTURE §8 decision 6 |
-| `dexie` 4.4.7                    | maintained, no runtime dependencies                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Not necessary: three object stores with simple keys don't need it. Reconsider if the outbox (optional) is built [Proposed]                                                                                        |
-| Serwist (`@serwist/next` 9.6.0)  | peer `next >=14`; pulls build-time packages (`@serwist/build`, webpack plugin, glob, zod, browserslist, `@serwist/cli` peer)                                                                                                                                                                                                                                                                                                                                                                      | A hand-written worker (no dependency) is enough for M7's rules; Serwist if the owner prefers a maintained toolkit [Proposed, decision 6.2]                                                                        |
-| `fake-indexeddb` (devDependency) | needed to unit-test IndexedDB code in Vitest/jsdom                                                                                                                                                                                                                                                                                                                                                                                                                                                | Approve as a dev-only dependency [Proposed, decision 6.7]                                                                                                                                                         |
-| Backend API                      | `GET …/documents/{docId}` already answers revalidation; create is already idempotent                                                                                                                                                                                                                                                                                                                                                                                                              | **No backend change needed** for the essential scope                                                                                                                                                              |
-| Database                         | nothing server-side stores per-device state                                                                                                                                                                                                                                                                                                                                                                                                                                                       | **No migration**                                                                                                                                                                                                  |
-| Collab server                    | protocol, limits and checks unchanged                                                                                                                                                                                                                                                                                                                                                                                                                                                             | **No change** expected; tests added only                                                                                                                                                                          |
+| Item | Finding | Recommendation |
+|---|---|---|
+| `y-indexeddb` 9.0.12 | peer `yjs ^13.0.0`: compatible with 13.6.33; last published Nov 2023. Its source (master) stores each update in a transaction whose promise is not awaited or caught, so **write failures (quota) are invisible and no write is ever confirmed**; compaction reads and finds the last key in two separate transactions and deletes by key range, so **two tabs can plausibly lose updates** (analysis to confirm in M0); `clearData()` resolves before the database is deleted; no cross-tab sync | Don't use for Phase 6's guarantees; an own store (~300 lines on IndexedDB) gives confirmed writes, error handling and safe multi-tab compaction [Proposed, decision 6.1]. Departs from ARCHITECTURE §8 decision 6 |
+| `dexie` 4.4.7 | maintained, no runtime dependencies | Not necessary: three object stores with simple keys don't need it. Reconsider if the outbox (optional) is built [Proposed] |
+| Serwist (`@serwist/next` 9.6.0) | peer `next >=14`; pulls build-time packages (`@serwist/build`, webpack plugin, glob, zod, browserslist, `@serwist/cli` peer) | A hand-written worker (no dependency) is enough for M7's rules; Serwist if the owner prefers a maintained toolkit [Proposed, decision 6.2] |
+| `fake-indexeddb` (devDependency) | needed to unit-test IndexedDB code in Vitest/jsdom | Approve as a dev-only dependency [Proposed, decision 6.7] |
+| Backend API | `GET …/documents/{docId}` already answers revalidation; create is already idempotent | **No backend change needed** for the essential scope |
+| Database | nothing server-side stores per-device state | **No migration** |
+| Collab server | protocol, limits and checks unchanged | **No change** expected; tests added only |
 
 ## 6. Security and data-integrity threats
 
-| #    | Threat                                                                        | Mitigation                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Tests                                                                          |
-| ---- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| 6.1  | Another user of the same browser profile reads cached pages                   | One database per user; opened only for the authenticated user online, or offline for the last user while `ss_csrf` exists; sign-out deletes it (awaited); other users' stores never listed or opened; aged stores deleted (6.5). **Limit:** IndexedDB is per origin, not per user: anyone with the OS account and devtools can read it, as with any web app's local data                                                                                                     | M1, M3 unit and e2e (`indexedDB.databases()` after switching)                  |
-| 6.2  | Sign-out or account switch exposes previous content                           | Deletion before the sign-out completes; React Query cache cleared (existing); service-worker route cache cleared; other tabs close the store on the broadcast                                                                                                                                                                                                                                                                                                                | M1, M3, M7 e2e                                                                 |
-| 6.3  | Revoked or deleted pages regain access through local data                     | Local copies deleted on terminal closes and on revalidation 404s; refused edits quarantined and never re-sent; the server authorizes every connection and write anyway. **Inherent limit:** a device offline since the revocation still shows its copy until it reconnects (decision 6.4: optional maximum offline age)                                                                                                                                                      | M4 e2e and integration                                                         |
-| 6.4  | Local updates bypass authorization or validation                              | They reach the server only through the Hocuspocus sync on an authenticated connection: write lease, size limits and `validateUpdate` apply as to any client (verified in `access-control.ts`); nothing is applied server-side from any other path                                                                                                                                                                                                                            | M6 integration (tampered local store: invalid content refused, nothing stored) |
-| 6.5  | Replayed updates cause duplicate effects                                      | Yjs updates are idempotent; the server stores nothing for known updates and re-acknowledges on connect (verified); relay, store and server duplicates are harmless                                                                                                                                                                                                                                                                                                           | M5, M6 (replay twice → one stored state, identical snapshots)                  |
-| 6.6  | False "Saved" offline                                                         | "Saved" requires a server acknowledgement snapshot covering the whole local state; locally stored is a separate status; a failed local write is never "stored"                                                                                                                                                                                                                                                                                                               | M2 property test                                                               |
-| 6.7  | Attribution confusion (one user's offline edits synced under another account) | Stores keyed by user id; a session refuses a store whose owner isn't the authenticated user                                                                                                                                                                                                                                                                                                                                                                                  | M1 unit, M3 e2e                                                                |
-| 6.8  | Storage corruption, quota exhaustion, partial writes, eviction                | One transaction per write (atomic); compaction in one transaction under a Web Lock; per-record decode errors quarantine one page; quota error → `local-unavailable` with in-tab protection; `persist()` requested; detection of a store evicted by the browser ("local copies were cleared")                                                                                                                                                                                 | M1, M2, M5                                                                     |
-| 6.9  | Local data at rest (stolen disk, shared machine)                              | **Encryption assessed, not proposed:** the key must be usable offline by the same origin, so it would sit on the same device (a non-extractable WebCrypto key in IndexedDB): no protection against XSS or anyone running the browser profile; partial protection against raw-disk forensics, which OS disk encryption already gives. A server-held key would defeat offline start. Recommend documented reliance on OS disk encryption plus sign-out deletion (decision 6.9) | —                                                                              |
-| 6.10 | Tabs overwrite each other                                                     | Append-only writes; CRDT merge; compaction deletes only the keys it read                                                                                                                                                                                                                                                                                                                                                                                                     | M5                                                                             |
-| 6.11 | Service worker serves private data or stale auth                              | Never caches `/api/*`, auth, socket, attachments, `no-store`; HTML holds no page data                                                                                                                                                                                                                                                                                                                                                                                        | M7                                                                             |
-| 6.12 | XSS reads local content                                                       | Same exposure as the open editor today; a CSP is proposed separately (decision 6.10)                                                                                                                                                                                                                                                                                                                                                                                         | —                                                                              |
-| 6.13 | Admin reads private content                                                   | Unchanged: content reaches a device only through the user's own authorized sync; nothing is shared across users                                                                                                                                                                                                                                                                                                                                                              | M4                                                                             |
+| # | Threat | Mitigation | Tests |
+|---|---|---|---|
+| 6.1 | Another user of the same browser profile reads cached pages | One database per user; opened only for the authenticated user online, or offline for the last user while `ss_csrf` exists; sign-out deletes it (awaited); other users' stores never listed or opened; aged stores deleted (6.5). **Limit:** IndexedDB is per origin, not per user: anyone with the OS account and devtools can read it, as with any web app's local data | M1, M3 unit and e2e (`indexedDB.databases()` after switching) |
+| 6.2 | Sign-out or account switch exposes previous content | Deletion before the sign-out completes; React Query cache cleared (existing); service-worker route cache cleared; other tabs close the store on the broadcast | M1, M3, M7 e2e |
+| 6.3 | Revoked or deleted pages regain access through local data | Local copies deleted on terminal closes and on revalidation 404s; refused edits quarantined and never re-sent; the server authorizes every connection and write anyway. **Inherent limit:** a device offline since the revocation still shows its copy until it reconnects (decision 6.4: optional maximum offline age) | M4 e2e and integration |
+| 6.4 | Local updates bypass authorization or validation | They reach the server only through the Hocuspocus sync on an authenticated connection: write lease, size limits and `validateUpdate` apply as to any client (verified in `access-control.ts`); nothing is applied server-side from any other path | M6 integration (tampered local store: invalid content refused, nothing stored) |
+| 6.5 | Replayed updates cause duplicate effects | Yjs updates are idempotent; the server stores nothing for known updates and re-acknowledges on connect (verified); relay, store and server duplicates are harmless | M5, M6 (replay twice → one stored state, identical snapshots) |
+| 6.6 | False "Saved" offline | "Saved" requires a server acknowledgement snapshot covering the whole local state; locally stored is a separate status; a failed local write is never "stored" | M2 property test |
+| 6.7 | Attribution confusion (one user's offline edits synced under another account) | Stores keyed by user id; a session refuses a store whose owner isn't the authenticated user | M1 unit, M3 e2e |
+| 6.8 | Storage corruption, quota exhaustion, partial writes, eviction | One transaction per write (atomic); compaction in one transaction under a Web Lock; per-record decode errors quarantine one page; quota error → `local-unavailable` with in-tab protection; `persist()` requested; detection of a store evicted by the browser ("local copies were cleared") | M1, M2, M5 |
+| 6.9 | Local data at rest (stolen disk, shared machine) | **Encryption assessed, not proposed:** the key must be usable offline by the same origin, so it would sit on the same device (a non-extractable WebCrypto key in IndexedDB): no protection against XSS or anyone running the browser profile; partial protection against raw-disk forensics, which OS disk encryption already gives. A server-held key would defeat offline start. Recommend documented reliance on OS disk encryption plus sign-out deletion (decision 6.9) | — |
+| 6.10 | Tabs overwrite each other | Append-only writes; CRDT merge; compaction deletes only the keys it read | M5 |
+| 6.11 | Service worker serves private data or stale auth | Never caches `/api/*`, auth, socket, attachments, `no-store`; HTML holds no page data | M7 |
+| 6.12 | XSS reads local content | Same exposure as the open editor today; a CSP is proposed separately (decision 6.10) | — |
+| 6.13 | Admin reads private content | Unchanged: content reaches a device only through the user's own authorized sync; nothing is shared across users | M4 |
 
 ## 7. End-to-end test plan (Playwright, Edge and Chromium; production builds)
 
@@ -359,7 +348,6 @@ offline-sync.test.ts`, new); no server change expected.
 11. **Regression:** the full existing suite, multi-instance specs included, stays green.
 
 ## 8. Browser support and storage limits (to confirm in M0)
-
 - IndexedDB, BroadcastChannel, Web Locks and service workers are available in current Chrome,
   Edge, Firefox and Safari; Safari support for Web Locks and BroadcastChannel is recent (15.4+).
 - Quotas are per origin and browser-specific (large on Chromium; smaller groups on Firefox;
@@ -371,20 +359,20 @@ offline-sync.test.ts`, new); no server change expected.
 
 ## 9. Decisions for the owner
 
-| #    | Decision                                                                           | Recommendation                                                                                          |
-| ---- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| 6.1  | Local Yjs store: own IndexedDB module, or y-indexeddb (ARCHITECTURE §8 decision 6) | **Own module**, after the M0 spike confirms the y-indexeddb findings; amends decision 6                 |
-| 6.2  | Service worker: hand-written, Serwist, or deferred                                 | **Hand-written, in M7**; essential for offline reload and restart                                       |
-| 6.3  | Dexie                                                                              | **Not now**; reconsider with the outbox                                                                 |
-| 6.4  | Maximum offline age for an unverified local copy (hidden until revalidated)        | **30 days**                                                                                             |
-| 6.5  | Other users' stores on a device: deleted after N days unopened                     | **30 days**; never one with unsynced edits before its owner signs in, unless 90 days                    |
-| 6.6  | Offline diffs over 1 MiB                                                           | **Quarantine flow** ("too large to sync"); client-side splitting optional later; no server limit change |
-| 6.7  | `fake-indexeddb` as a devDependency                                                | **Approve**                                                                                             |
-| 6.8  | E2E time budget (job at ~19.5 of 30 min)                                           | **Split the e2e job** (single- and multi-instance) or raise the timeout before M7                       |
-| 6.9  | Local encryption at rest                                                           | **No**; document reliance on OS disk encryption and sign-out deletion                                   |
-| 6.10 | Content Security Policy                                                            | Separate change (Phase 10) unless wanted now                                                            |
-| 6.11 | Scenario C                                                                         | **[Blocked]**: recover the brief or amend the gate                                                      |
-| 6.12 | Optional enhancements (§2.2)                                                       | **Defer** all; offline page creation first if any                                                       |
+| # | Decision | Recommendation |
+|---|---|---|
+| 6.1 | Local Yjs store: own IndexedDB module, or y-indexeddb (ARCHITECTURE §8 decision 6) | **Own module**, after the M0 spike confirms the y-indexeddb findings; amends decision 6 |
+| 6.2 | Service worker: hand-written, Serwist, or deferred | **Hand-written, in M7**; essential for offline reload and restart |
+| 6.3 | Dexie | **Not now**; reconsider with the outbox |
+| 6.4 | Maximum offline age for an unverified local copy (hidden until revalidated) | **30 days** |
+| 6.5 | Other users' stores on a device: deleted after N days unopened | **30 days**; never one with unsynced edits before its owner signs in, unless 90 days |
+| 6.6 | Offline diffs over 1 MiB | **Quarantine flow** ("too large to sync"); client-side splitting optional later; no server limit change |
+| 6.7 | `fake-indexeddb` as a devDependency | **Approve** |
+| 6.8 | E2E time budget (job at ~19.5 of 30 min) | **Split the e2e job** (single- and multi-instance) or raise the timeout before M7 |
+| 6.9 | Local encryption at rest | **No**; document reliance on OS disk encryption and sign-out deletion |
+| 6.10 | Content Security Policy | Separate change (Phase 10) unless wanted now |
+| 6.11 | Scenario C | **[Blocked]**: recover the brief or amend the gate |
+| 6.12 | Optional enhancements (§2.2) | **Defer** all; offline page creation first if any |
 
 Nothing here needs a migration or backend change; if one becomes necessary, work stops and is
 reported first (Phase 4 and 5 practice).
@@ -419,21 +407,21 @@ It is tested two ways:
 
 **Results.** The final full run passed 12/12. Two earlier full runs of the first 11 tests also passed, after the fixes described below.
 
-| Question                                                                                                         | Finding                                                                                                                                                                                                                                                                                                                                                                                          |
-| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Completion semantics                                                                                             | A request succeeding does not mean stored: a later failing request in the same transaction undoes it (unit test). Only `complete` counts                                                                                                                                                                                                                                                         |
-| Atomicity (update + its metadata)                                                                                | One transaction writes both. After a crash, after a quota failure, and after an abort, the two stores always matched: both parts or neither (unit and browser)                                                                                                                                                                                                                                   |
-| Browser crash (CDP `Browser.crash`, 400 writes in flight)                                                        | Every write confirmed before the crash survived, with `relaxed` and `strict` durability. Some unconfirmed writes also survived; that is harmless, because the app counts them as not stored and Yjs ignores duplicates. Tab (renderer) crash: all confirmed writes kept                                                                                                                          |
-| Crash during compaction (19 MB merged in one transaction; crashes at 0, 40, 150 ms and right after confirmation) | Either all the old rows or only the merged row survived, never both and never neither. A compaction confirmed before the crash is what survived. In these runs the timed crashes all landed before the compaction committed: the old rows survived                                                                                                                                               |
-| Quota (CDP quota override, 3 MB)                                                                                 | Reported as `quota` (`QuotaExceededError`) on the failing transaction. Everything confirmed earlier was intact, and nothing of the failed write remained. Freeing space made writes work again. Chromium compresses stored values, so tests and estimates must use incompressible data                                                                                                           |
-| Two tabs appending while both compact                                                                            | No write lost (600 of 600), no duplicates. Overlapping readwrite transactions run one at a time, so a compaction that reads, merges and deletes **exactly the keys it read, in one transaction** is safe without a lock. y-indexeddb's two-transaction compaction is the unsafe pattern this avoids                                                                                              |
-| Deletion and sign-out                                                                                            | Deleting the database makes other tabs' connections close first (`blocked` never fired with our connections). A raw connection that ignores `versionchange` blocks deletion until it closes; this is reported. A late write from a closed connection fails `closed` and **recreates nothing**                                                                                                    |
-| Browser clears site data while the page is open (CDP `Storage.clearDataForOrigin`)                               | Our connection got an unexpected close. Later writes fail `closed`; the database is gone and is not recreated                                                                                                                                                                                                                                                                                    |
-| Partial or failed upgrade                                                                                        | An upgrade that throws leaves the old version and its data untouched. Older code meeting a newer database gets `version`                                                                                                                                                                                                                                                                         |
-| Durability cost (Edge, 300-byte writes, sequential, median of 3 after warm-up)                                   | `relaxed` 0.8–2.5 ms per transaction, `strict` 1.4–4.2 ms (four runs; a first run without warm-up, 18 and 3.6 ms, is discarded)                                                                                                                                                                                                                                                                  |
-| Load cost (1 000 rows)                                                                                           | 1 MB in 38–85 ms, 5 MB in 87–238 ms, 20 MB in 389–734 ms (five runs)                                                                                                                                                                                                                                                                                                                             |
-| Yjs 13.6.33                                                                                                      | Stored updates restore an identical document. Re-applying stored, merged or server state emits nothing. `Y.mergeUpdates` is valid compaction. `Y.snapshotContainsUpdate` against the last server acknowledgement tells confirmed from pending, including on merged state                                                                                                                         |
-| Hocuspocus provider 4.10.0 and server                                                                            | A restored document syncs through the state-vector exchange (sync step 1/2) the provider runs on connect. Pending offline edits reach the server as the client's **sync step 2**, which the collab server handles exactly like an update (`wire.ts` `isDocumentWrite`: lease re-check, 1 MiB limit, `validateUpdate`; dropped for read-only connections). Local data cannot bypass server checks |
+| Question | Finding |
+|---|---|
+| Completion semantics | A request succeeding does not mean stored: a later failing request in the same transaction undoes it (unit test). Only `complete` counts |
+| Atomicity (update + its metadata) | One transaction writes both. After a crash, after a quota failure, and after an abort, the two stores always matched: both parts or neither (unit and browser) |
+| Browser crash (CDP `Browser.crash`, 400 writes in flight) | Every write confirmed before the crash survived, with `relaxed` and `strict` durability. Some unconfirmed writes also survived; that is harmless, because the app counts them as not stored and Yjs ignores duplicates. Tab (renderer) crash: all confirmed writes kept |
+| Crash during compaction (19 MB merged in one transaction; crashes at 0, 40, 150 ms and right after confirmation) | Either all the old rows or only the merged row survived, never both and never neither. A compaction confirmed before the crash is what survived. In these runs the timed crashes all landed before the compaction committed: the old rows survived |
+| Quota (CDP quota override, 3 MB) | Reported as `quota` (`QuotaExceededError`) on the failing transaction. Everything confirmed earlier was intact, and nothing of the failed write remained. Freeing space made writes work again. Chromium compresses stored values, so tests and estimates must use incompressible data |
+| Two tabs appending while both compact | No write lost (600 of 600), no duplicates. Overlapping readwrite transactions run one at a time, so a compaction that reads, merges and deletes **exactly the keys it read, in one transaction** is safe without a lock. y-indexeddb's two-transaction compaction is the unsafe pattern this avoids |
+| Deletion and sign-out | Deleting the database makes other tabs' connections close first (`blocked` never fired with our connections). A raw connection that ignores `versionchange` blocks deletion until it closes; this is reported. A late write from a closed connection fails `closed` and **recreates nothing** |
+| Browser clears site data while the page is open (CDP `Storage.clearDataForOrigin`) | Our connection got an unexpected close. Later writes fail `closed`; the database is gone and is not recreated |
+| Partial or failed upgrade | An upgrade that throws leaves the old version and its data untouched. Older code meeting a newer database gets `version` |
+| Durability cost (Edge, 300-byte writes, sequential, median of 3 after warm-up) | `relaxed` 0.8–2.5 ms per transaction, `strict` 1.4–4.2 ms (four runs; a first run without warm-up, 18 and 3.6 ms, is discarded) |
+| Load cost (1 000 rows) | 1 MB in 38–85 ms, 5 MB in 87–238 ms, 20 MB in 389–734 ms (five runs) |
+| Yjs 13.6.33 | Stored updates restore an identical document. Re-applying stored, merged or server state emits nothing. `Y.mergeUpdates` is valid compaction. `Y.snapshotContainsUpdate` against the last server acknowledgement tells confirmed from pending, including on merged state |
+| Hocuspocus provider 4.10.0 and server | A restored document syncs through the state-vector exchange (sync step 1/2) the provider runs on connect. Pending offline edits reach the server as the client's **sync step 2**, which the collab server handles exactly like an update (`wire.ts` `isDocumentWrite`: lease re-check, 1 MiB limit, `validateUpdate`; dropped for read-only connections). Local data cannot bypass server checks |
 
 **Spike fixes and additions:**
 
@@ -489,11 +477,11 @@ The spike ran on Chromium-based Edge only: Firefox and Safari were not tested he
 **Database design** (one database per user, `syncspace-local:<userId>`, version 1, migrations
 in an ordered list that is never edited):
 
-| Store     | Key               | Holds                                                                                                                                                |
-| --------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `meta`    | `key`             | `owner {userId, createdAt}`, checked on every open; `state {lastOpenedAt, deleting}`                                                                 |
-| `docs`    | `docId`           | `{workspaceId, ack (base64 v1 snapshot of the last persisted acknowledgement), ackAt, unsynced, rows, bytes, createdAt, updatedAt, openedAt, state}` |
-| `updates` | auto, index `doc` | `{docId, update (Yjs update bytes), local, at}`                                                                                                      |
+| Store | Key | Holds |
+|---|---|---|
+| `meta` | `key` | `owner {userId, createdAt}`, checked on every open; `state {lastOpenedAt, deleting}` |
+| `docs` | `docId` | `{workspaceId, ack (base64 v1 snapshot of the last persisted acknowledgement), ackAt, unsynced, rows, bytes, createdAt, updatedAt, openedAt, state}` |
+| `updates` | auto, index `doc` | `{docId, update (Yjs update bytes), local, at}` |
 
 **Isolation guarantees, as built:**
 
@@ -508,7 +496,6 @@ in an ordered list that is never edited):
 
    After closing, every operation fails `closed`. Since the pre-review audit, the store layer
    also refuses to open any user but the signed-in one (see "Pre-review audit").
-
 3. **Creation is guarded.** A store is created only for the authenticated user while `ss_csrf`
    exists, re-checked inside the creating upgrade, and only if this tab's generation has not
    changed. A late or stale open after a sign-out cannot recreate a store. An aborted creation
@@ -543,12 +530,12 @@ in an ordered list that is never edited):
 
 **Tests:** 69 in `apps/web/src/lib/local`, all on fake-indexeddb:
 
-| File                      | Tests | Covers                                                                                                                                                                                                                                                                                                       |
-| ------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `idb.test.ts`             | 20    | the transaction layer                                                                                                                                                                                                                                                                                        |
-| `user-store.test.ts`      | 22    | creation refused, owner checks, round trip, acknowledgements (incl. deletions and a concurrent append), quota failure leaves nothing, corrupt rows, closed handles, deletion from another tab, compaction, two tabs, page deletion, state, upgrades (step, failure, newer version, old connection)           |
-| `local-data.test.ts`      | 18    | cookie-guarded creation, account switching, in-flight open closed on switch, unavailable IndexedDB, forged owner, sign-out (idempotent, unsynced kept/discarded, other tabs closed and their late writes failing, no recreation after sign-out, blocked deletion, marked store, unreadable store), retention |
-| `auth-lifecycle.test.tsx` | 9     | the real AuthProvider and UserMenu: menu sign-out with and without unsynced changes, cancel, unconfirmed sign-out, broadcast sign-out, session end, account switch, retention at sign-in                                                                                                                     |
+| File | Tests | Covers |
+|---|---|---|
+| `idb.test.ts` | 20 | the transaction layer |
+| `user-store.test.ts` | 22 | creation refused, owner checks, round trip, acknowledgements (incl. deletions and a concurrent append), quota failure leaves nothing, corrupt rows, closed handles, deletion from another tab, compaction, two tabs, page deletion, state, upgrades (step, failure, newer version, old connection) |
+| `local-data.test.ts` | 18 | cookie-guarded creation, account switching, in-flight open closed on switch, unavailable IndexedDB, forged owner, sign-out (idempotent, unsynced kept/discarded, other tabs closed and their late writes failing, no recreation after sign-out, blocked deletion, marked store, unreadable store), retention |
+| `auth-lifecycle.test.tsx` | 9 | the real AuthProvider and UserMenu: menu sign-out with and without unsynced changes, cancel, unconfirmed sign-out, broadcast sign-out, session end, account switch, retention at sign-in |
 
 Mutation check: removing any one of the creation guard, the unsynced check at sign-out, the
 synchronous close, the owner check, the acknowledgement recompute, the unsynced check on page
@@ -594,7 +581,6 @@ Full web suite: 354/354. Typecheck, ESLint and Prettier pass.
    next load. The restored content shows read-only until the server's copy arrives. The page
    itself is reached only after the backend's document API has authorized it in this load: M2
    has no offline start.
-
 3. **Acknowledgements.** Each `persisted` acknowledgement is recorded with the page; the latest
    one wins. `unsynced` is recomputed (M1).
 4. **When the server ends the page:**
@@ -608,7 +594,6 @@ Full web suite: 354/354. Typecheck, ESLint and Prettier pass.
 
    Pages set aside count as unsynced, so the sign-out warning sees them. They are kept up to 90
    days (6.5). Reading them is M4.
-
 5. **Leaving the page.** The "leave page?" prompt appears only while some waiting change is not
    stored on this device. Without IndexedDB, or after a failed write, it behaves as before.
 
@@ -617,15 +602,15 @@ Full web suite: 354/354. Typecheck, ESLint and Prettier pass.
 - `data-status` (server, unchanged values, so existing tests and behaviour hold);
 - `data-local`: `off` (no IndexedDB), `none` (nothing waiting), `saving`, `stored`, `failed`.
 
-| Requirement           | Shown                                                                                                                                   |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Saving locally        | "Offline · saving on this device…" / "Reconnecting · saving on this device…" (`data-local="saving"`)                                    |
+| Requirement | Shown |
+|---|---|
+| Saving locally | "Offline · saving on this device…" / "Reconnecting · saving on this device…" (`data-local="saving"`) |
 | Stored on this device | "Offline · stored on this device", "Reconnecting · stored on this device", "Connecting · stored on this device" (`data-local="stored"`) |
-| Syncing with server   | "Syncing…" (was "Saving…")                                                                                                              |
-| Saved to server       | "Saved": only when every change is covered by a `persisted` acknowledgement, whatever the device says                                   |
-| Offline               | "Offline …"                                                                                                                             |
-| Storage failed        | "Storage failed" (danger tone); detail says why (for example "storage on this device is full") and to keep the tab open                 |
-| Sync failed           | "Sync failed" (was "Not saved"); detail says whether the changes are stored on this device                                              |
+| Syncing with server | "Syncing…" (was "Saving…") |
+| Saved to server | "Saved": only when every change is covered by a `persisted` acknowledgement, whatever the device says |
+| Offline | "Offline …" |
+| Storage failed | "Storage failed" (danger tone); detail says why (for example "storage on this device is full") and to keep the tab open |
+| Sync failed | "Sync failed" (was "Not saved"); detail says whether the changes are stored on this device |
 
 **Security and data-integrity review (M2):**
 
@@ -665,13 +650,13 @@ Full web suite: 354/354. Typecheck, ESLint and Prettier pass.
 
 **Tests (M2):** 34 new web tests, all on fake-indexeddb, and 7 new browser tests.
 
-| File                                  | Tests          | Covers                                                                                                                                                                                                                                                                                                                                                                                        |
-| ------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `doc-persistence.test.ts`             | 16             | storing (local vs server updates, updates before the store opens, no store, store failing to open, compaction), write failure kept and retried, closed store not retried, restore (own origin, unacknowledged changes, all saved, nothing stored, too late, read failure), lost access (saved copy deleted; unsynced set aside, queued changes included), refusal set aside, acknowledgements |
-| `session-local.test.ts`               | 13             | the real `CollabSession`: stored is never saved, saved only after acknowledgement, storage failure shown, no IndexedDB as before, restore before attaching with changes pending, saved page restores clean, slow copy skipped and kept, lost access (deleted / set aside), too large set aside, signed out kept, leave-page prompt                                                            |
-| `save-status.test.ts`                 | +4             | `deriveLocal`; "Saved" never derived from the device                                                                                                                                                                                                                                                                                                                                          |
-| `editor.test.tsx`                     | +1 (1 changed) | indicator labels and `data-local`; "Saving…" became "Syncing…"                                                                                                                                                                                                                                                                                                                                |
-| `e2e/tests/local-persistence.spec.ts` | 7              | reload with the collaboration server cut (edits restored, read-only until the server answers, then saved once); tab closed and reopened; browser restart (persistent profile, remember-me); sign-out deletes the store and the next account sees none of it; sign-out with unsynced edits asks first; storage failure shown and the server still saves; lost access deletes the copy          |
+| File | Tests | Covers |
+|---|---|---|
+| `doc-persistence.test.ts` | 16 | storing (local vs server updates, updates before the store opens, no store, store failing to open, compaction), write failure kept and retried, closed store not retried, restore (own origin, unacknowledged changes, all saved, nothing stored, too late, read failure), lost access (saved copy deleted; unsynced set aside, queued changes included), refusal set aside, acknowledgements |
+| `session-local.test.ts` | 13 | the real `CollabSession`: stored is never saved, saved only after acknowledgement, storage failure shown, no IndexedDB as before, restore before attaching with changes pending, saved page restores clean, slow copy skipped and kept, lost access (deleted / set aside), too large set aside, signed out kept, leave-page prompt |
+| `save-status.test.ts` | +4 | `deriveLocal`; "Saved" never derived from the device |
+| `editor.test.tsx` | +1 (1 changed) | indicator labels and `data-local`; "Saving…" became "Syncing…" |
+| `e2e/tests/local-persistence.spec.ts` | 7 | reload with the collaboration server cut (edits restored, read-only until the server answers, then saved once); tab closed and reopened; browser restart (persistent profile, remember-me); sign-out deletes the store and the next account sees none of it; sign-out with unsynced edits asks first; storage failure shown and the server still saves; lost access deletes the copy |
 
 The storage-failure browser test injects `QuotaExceededError` into the object store's writes:
 Chromium did not refuse small writes under an overridden quota. The real quota was reached in the
@@ -691,15 +676,15 @@ Mutation check: breaking any one of these 9 rules makes tests fail:
 
 **Full suites at the end of M2 (2026-12-21, this machine, Edge 160):**
 
-| Suite                                                 | Result                                                                                                                                                                                                                                                            |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Web (Vitest)                                          | 388/388, 50 files; typecheck clean; production build ok                                                                                                                                                                                                           |
-| ESLint, Prettier, e2e typecheck                       | clean                                                                                                                                                                                                                                                             |
-| Backend `mvnw verify`                                 | 480/480, 0 skipped                                                                                                                                                                                                                                                |
-| Collab unit                                           | 408/408; typecheck clean; coverage gate passed (100 % statements 1680/1680, branches 929/929, functions, lines)                                                                                                                                                   |
-| Collab integration                                    | 140/141 in the full run. The failure was "2,000 small updates keep the stored log bounded by compaction": 65.2 s against its 60 s budget, while browser tests ran on the same machine. Rerun alone: 3/3 for that file (37.1 s). No collab code changed in Phase 6 |
-| Collab load smoke                                     | passed: all 19 scenarios ran; the 12 that check convergence converged; none reported missing or unacknowledged edits                                                                                                                                              |
-| E2E (Playwright, Edge, full suite, production builds) | 86/86 (79 existing + 7 new), none skipped, retried or flaky, 20.5 min                                                                                                                                                                                             |
+| Suite | Result |
+|---|---|
+| Web (Vitest) | 388/388, 50 files; typecheck clean; production build ok |
+| ESLint, Prettier, e2e typecheck | clean |
+| Backend `mvnw verify` | 480/480, 0 skipped |
+| Collab unit | 408/408; typecheck clean; coverage gate passed (100 % statements 1680/1680, branches 929/929, functions, lines) |
+| Collab integration | 140/141 in the full run. The failure was "2,000 small updates keep the stored log bounded by compaction": 65.2 s against its 60 s budget, while browser tests ran on the same machine. Rerun alone: 3/3 for that file (37.1 s). No collab code changed in Phase 6 |
+| Collab load smoke | passed: all 19 scenarios ran; the 12 that check convergence converged; none reported missing or unacknowledged edits |
+| E2E (Playwright, Edge, full suite, production builds) | 86/86 (79 existing + 7 new), none skipped, retried or flaky, 20.5 min |
 
 ### Pre-review audit (before the PR)
 
@@ -721,7 +706,6 @@ is identical to the approved planning branch (`93c165f`). The branch is based on
    - Another user signing in closes the open store at once.
 
    Two new tests.
-
 2. **Unreadable stored rows** (plan §4 M2 failure scenario: "store corrupt for one page → that
    page loads from the server, local copy quarantined"). Restore applied the readable rows and
    skipped the rest, which could show a page missing changes; compaction then stalled on it. Now
@@ -775,18 +759,17 @@ is identical to the approved planning branch (`93c165f`). The branch is based on
   - Three more runs of the file alone: 31.3 s, 31.2 s and 31.3 s, each 3/3.
 
   Times on a quiet machine match the Phase 4 baseline (31 s), with about 29 s of margin.
-
 - **Status.** The initial failure stands as recorded in §10 M2. This test's budget has little
   margin on a shared machine. Widening it is not proposed here (it would weaken a test).
 
 **Suites after the audit fixes (2026-12-21, Edge 160):**
 
-| Suite                                      | Result                                                                                                                       |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| Web (Vitest)                               | 392/392, 50 files (4 new: identity 2, unreadable rows 1, property 1); typecheck, ESLint, Prettier clean; production build ok |
-| E2E (full suite, fresh web build)          | 86/86, 16.2 min, none skipped, retried or flaky                                                                              |
-| Collab integration (full, quiet machine)   | 141/141                                                                                                                      |
-| Backend, collab unit, coverage, load smoke | not rerun: no backend, collab or shared code changed since the M2 run (480/480; 408/408; 100 %; passed)                      |
+| Suite | Result |
+|---|---|
+| Web (Vitest) | 392/392, 50 files (4 new: identity 2, unreadable rows 1, property 1); typecheck, ESLint, Prettier clean; production build ok |
+| E2E (full suite, fresh web build) | 86/86, 16.2 min, none skipped, retried or flaky |
+| Collab integration (full, quiet machine) | 141/141 |
+| Backend, collab unit, coverage, load smoke | not rerun: no backend, collab or shared code changed since the M2 run (480/480; 408/408; 100 %; passed) |
 
 ### M3 — Offline while the app is open, identity, account switching, session expiry
 
@@ -852,14 +835,14 @@ limit before M3 as well, and its assertions are unchanged.
 
 **Suites** (Windows, Edge, 2026-12-23 to 2026-12-29):
 
-| Suite                             | Result                                                                    |
-| --------------------------------- | ------------------------------------------------------------------------- |
-| Web (Vitest)                      | 428/428, 55 files; typecheck, ESLint, Prettier clean; production build ok |
-| Shared                            | 124/124                                                                   |
-| Backend (`./mvnw verify`)         | 477/477, none skipped                                                     |
-| Collab unit                       | 418/419, then 419/419 on the rerun and 419/419 in the coverage gate       |
-| Collab integration                | 145/145; load smoke completed                                             |
-| E2E (full suite, fresh web build) | 92/92, 15.1 min, none skipped or retried                                  |
+| Suite | Result |
+|---|---|
+| Web (Vitest) | 428/428, 55 files; typecheck, ESLint, Prettier clean; production build ok |
+| Shared | 124/124 |
+| Backend (`./mvnw verify`) | 477/477, none skipped |
+| Collab unit | 418/419, then 419/419 on the rerun and 419/419 in the coverage gate |
+| Collab integration | 145/145; load smoke completed |
+| E2E (full suite, fresh web build) | 92/92, 15.1 min, none skipped or retried |
 
 - **Collab unit failure:** `recovery.test.ts` E6 expected two instances to still differ after a short
   wait, but they had already converged. M3 changes no collab code. It looks timing-related; the
@@ -878,7 +861,6 @@ change; the collab server gained one test):
    - the API answering 404 with `DOCUMENT_NOT_FOUND` or `WORKSPACE_NOT_FOUND`.
 
    No answer, any other error, a 404 without those codes, or an ended session deletes nothing.
-
 2. **Asking the server** (`lib/local/revalidate.ts`, `use-revalidation.ts`): at start, each time the
    app is back online with its session confirmed, and when the API says a page or workspace is gone.
    - Every page with a local copy is asked about, one tab at a time. One `WORKSPACE_NOT_FOUND`
@@ -933,16 +915,16 @@ existing test was changed.
 
 **Suites** (Windows, Edge, 2026-12-29):
 
-| Suite                        | Result                                                                    |
-| ---------------------------- | ------------------------------------------------------------------------- |
-| Web (Vitest)                 | 485/485, 60 files; typecheck, ESLint, Prettier clean; production build ok |
-| Shared                       | 124/124                                                                   |
-| Backend (`./mvnw verify`)    | 477/477, 0 skipped                                                        |
-| Collab unit                  | 419/419                                                                   |
-| Collab fan-out coverage gate | 419/419; 100 % of statements, branches, functions and lines               |
-| Collab integration           | 145/146, then 146/146 on a full rerun (see below)                         |
-| Load smoke                   | completed                                                                 |
-| E2E                          | 97/97, 15.9 min, none skipped, failed or retried                          |
+| Suite | Result |
+|---|---|
+| Web (Vitest) | 485/485, 60 files; typecheck, ESLint, Prettier clean; production build ok |
+| Shared | 124/124 |
+| Backend (`./mvnw verify`) | 477/477, 0 skipped |
+| Collab unit | 419/419 |
+| Collab fan-out coverage gate | 419/419; 100 % of statements, branches, functions and lines |
+| Collab integration | 145/146, then 146/146 on a full rerun (see below) |
+| Load smoke | completed |
+| E2E | 97/97, 15.9 min, none skipped, failed or retried |
 
 **The integration failure in the first run** is a timing gap in a Phase 5 test (`fanout.test.ts`,
 "a schema-invalid update signed with the key", V6), in code M4 doesn't touch. The test counts the
