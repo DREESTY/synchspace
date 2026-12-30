@@ -118,6 +118,7 @@ const NO_SNAPSHOT: CollabSnapshot = {
   restored: false,
   refused: undefined,
   unverified: undefined,
+  superseded: false,
 };
 
 function BoundEditor({
@@ -136,6 +137,13 @@ function BoundEditor({
   onLostAccess?: () => void;
 }) {
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot, () => NO_SNAPSHOT);
+  // Another tab's edits were refused: the page goes on without them, in a new session.
+  const { superseded } = snap;
+  const goOn = useRef(onStartAgain);
+  goOn.current = onStartAgain;
+  useEffect(() => {
+    if (superseded) goOn.current();
+  }, [superseded]);
   const [linkOpen, setLinkOpen] = useState(false);
   const surface = useRef<HTMLDivElement>(null);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);

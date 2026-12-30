@@ -11,10 +11,12 @@ import {
   type RefusalCheck,
 } from '../local/doc-persistence';
 import { type Entry as HeldEntry, heldEdits } from '../local/held-edits';
+import type { LocalStoreError } from '../local/idb';
 import { localData } from '../local/local-data';
 import { recover, type RecoveredContent, type RefusalReason } from '../local/refused';
 import { announceSetAside } from '../local/set-aside';
 import { tabSetAside } from '../local/tab-set-aside';
+import { TabSync } from '../local/tab-sync';
 import type { LocalUserStore } from '../local/user-store';
 import { AckTracker } from './ack-tracker';
 import { guardRootContent, ROOT_CLEANUP } from './root-guard';
@@ -100,6 +102,8 @@ export interface CollabSnapshot {
    * page doesn't connect, so they aren't sent.
    */
   unverified: RecoveredContent | undefined;
+  /** This session ended, and everything typed in it is stored: the page goes on in a new one. */
+  superseded: boolean;
 }
 
 export interface RefusedEdits {
@@ -178,6 +182,8 @@ export function isPageOpen(documentId: string): boolean {
  *   checked before every handshake. The page starts afresh, from the server, in a new session.
  *   When it can't be checked (the record can't be read), the page doesn't connect: the edits stay
  *   here, unsent, until it can or their owner sets them aside.
+ * - **Other tabs (Phase 6 M5):** see `TabSync`. What this tab takes over from another one, it owes
+ *   the server like its own edits.
  * - **Read-only:** from the server's answer (`readonly` scope, `access` messages), not from what
  *   the page thinks the user may do; the server drops a read-only connection's writes anyway.
  *
@@ -190,6 +196,8 @@ export class CollabSession {
   private readonly tracker: AckTracker;
   /** This page's copy on this device; null where nothing is stored (no IndexedDB). */
   private readonly persistence: DocPersistence | null;
+  /** The other tabs that have this page open; null where nothing is stored to share. */
+  private readonly tabs: TabSync | null;
   private restored = false;
   private readonly listeners = new Set<() => void>();
   private readonly cleanups: Array<() => void> = [];
@@ -217,6 +225,7 @@ export class CollabSession {
   private handshake = 0;
   private readonly startedAt = Date.now();
   private stopped = false;
+  private superseded = false;
   private forceRefresh = false;
   private authFailures = 0;
   /** One refusal arrives up to three times (auth answer, CLOSE message, socket close). */
@@ -291,6 +300,7 @@ export class CollabSession {
         if (status !== 'connected') {
           this.connected = false;
           this.update();
+          this.tabs?.look(); // the server's changes now come through the other tabs, if any
         }
       },
       onClose: ({ event }) => {
@@ -344,6 +354,10 @@ export class CollabSession {
     this.tracker = new AckTracker(this.doc, this.provider, () => this.update(), Date.now, [
       LOCAL_RESTORE_ORIGIN,
     ]);
+    const localError = (e: LocalStoreError, operation: string) => {
+      // Kind and operation only: never content or ids.
+      console.warn(`local copy: ${operation} failed (${e.kind})`);
+    };
     const localStore = opts.withoutLocalCopy
       ? null
       : opts.localStore !== undefined
@@ -363,10 +377,31 @@ export class CollabSession {
             : {}),
           remoteOrigin: this.provider,
           onChange: () => this.update(),
-          onError: (e, operation) => {
-            // Kind and operation only: never content or ids.
-            console.warn(`local copy: ${operation} failed (${e.kind})`);
+          onStored: () => this.tabs?.announce(),
+          sending: () => this.connected,
+          pending: () => this.tracker.ownUpdate(),
+          onRefused: (reason) => this.stopRefused(reason),
+          onError: localError,
+        })
+      : null;
+    this.tabs = localStore
+      ? new TabSync({
+          userId: opts.userId,
+          docId: opts.documentId,
+          doc: this.doc,
+          store: localStore,
+          startedAt: this.startedAt,
+          connected: () => this.connected,
+          // Not on its way out, and only once the server has said this page may be edited here.
+          mayTake: () => !this.released && !this.unverified && this.loaded && !this.readOnly,
+          pending: () => this.tracker.pendingUpdate(),
+          onTaken: (update) => {
+            this.mayOwe = true;
+            this.tracker.takeOver(update);
           },
+          onAck: (ack) => this.tracker.acknowledge(ack),
+          onRefused: (reason) => void this.onRefusedElsewhere(reason),
+          onError: localError,
         })
       : null;
     this.snapshot = this.compute();
@@ -462,8 +497,8 @@ export class CollabSession {
     const timer = setTimeout(attach, LOCAL_RESTORE_TIMEOUT_MS);
     try {
       const r = await persistence.restore(() => !attached && !this.destroyed);
-      if (r.restored && !this.destroyed) {
-        this.restored = true;
+      if (!this.destroyed) {
+        this.restored = r.restored;
         this.tracker.addPending(r.unacknowledged);
         if (r.unacknowledged.length > 0) this.mayOwe = true;
       }
@@ -471,6 +506,7 @@ export class CollabSession {
       clearTimeout(timer);
       attach();
       this.update();
+      this.tabs?.start();
     }
   }
 
@@ -485,7 +521,7 @@ export class CollabSession {
 
   /** Unconfirmed changes that may still be saved if this session keeps going. */
   holdsSaveableChanges(): boolean {
-    return this.snapshot.pending > 0 && canStillSave(this.snapshot.status);
+    return !this.superseded && this.snapshot.pending > 0 && canStillSave(this.snapshot.status);
   }
 
   /**
@@ -530,6 +566,7 @@ export class CollabSession {
     clearTimeout(this.recheckTimer);
     for (const c of this.cleanups) c();
     this.persistence?.destroy();
+    this.tabs?.stop();
     this.tracker.destroy();
     this.provider.destroy();
     this.socket.destroy();
@@ -595,10 +632,8 @@ export class CollabSession {
       const check = await this.checkRefused();
       if (!this.stopped && turn !== this.handshake) return false; // a newer one goes on
       if (this.stopped || check === null) return true;
-      if (check !== 'unknown') {
-        this.stopRefused(check);
-        return true;
-      }
+      if (check !== 'unknown' && (await this.onRefusedElsewhere(check))) return true;
+      if (!this.stopped && turn !== this.handshake) return false;
       if (wait === null) break;
       await new Promise((r) => setTimeout(r, wait));
       if (this.destroyed || turn !== this.handshake) return false;
@@ -607,9 +642,10 @@ export class CollabSession {
     return false;
   }
 
-  private async checkRefused(): Promise<RefusalCheck> {
-    const pending = this.stopped ? null : this.tracker.pendingUpdate();
-    if (!pending) return null;
+  private async checkRefused(
+    pending: Uint8Array | null = this.tracker.pendingUpdate(),
+  ): Promise<RefusalCheck> {
+    if (!pending || this.stopped) return null;
     const { userId, documentId } = this.who;
     try {
       return (
@@ -625,6 +661,75 @@ export class CollabSession {
   /** No other tab can have had the unsaved edits here, unless this session stored them. */
   private onlyHere(): boolean {
     return this.inherited?.onlyHere ?? true;
+  }
+
+  /**
+   * Edits this session holds were refused through another tab. Its own: it stops, and they are
+   * set aside. Only ones it took over: it starts over without them (see `startOver`). False: which
+   * of the two can't be read.
+   */
+  private async onRefusedElsewhere(reason: RefusalReason): Promise<boolean> {
+    if (this.tracker.takenOver.length > 0) {
+      const own = await this.checkRefused(this.tracker.ownUpdate());
+      if (own === 'unknown') return false;
+      if (own === null) {
+        await this.startOver(reason);
+        return true;
+      }
+    }
+    this.stopRefused(reason);
+    return true;
+  }
+
+  /**
+   * The edits of other tabs that the server refused the content of, rather than the ones made here
+   * that were sent along with them: all of them if there was nothing else, or one that is larger
+   * than everything made here. Two tabs back online at once are both refused for one's edit.
+   */
+  private atFault(reason: 'too-large' | 'invalid-content'): readonly Uint8Array[] {
+    const theirs = this.tracker.takenOver;
+    const own = this.tracker.ownUpdate();
+    if (!own || theirs.length === 0) return theirs;
+    const largest = theirs.reduce((a, b) => (b.byteLength > a.byteLength ? b : a));
+    return reason === 'too-large' && largest.byteLength > own.byteLength ? [largest] : [];
+  }
+
+  /**
+   * The document here holds refused edits of another tab, and can't let go of them. This session
+   * ends without sending anything; what was typed here is in the store, and the page goes on in a
+   * new session, which reads it from there (`superseded`). If that isn't certain, it is all set
+   * aside instead.
+   */
+  private async startOver(reason: RefusalReason, atFault?: readonly Uint8Array[]): Promise<void> {
+    if (this.stopped || this.destroyed) return;
+    this.stopped = true;
+    this.tabs?.stop();
+    this.unverified = undefined;
+    clearTimeout(this.recheckTimer);
+    clearTimeout(this.reauthTimer);
+    this.cancelHandshakeRetry();
+    this.connected = false;
+    this.socket.disconnect();
+    this.update();
+    const { userId, documentId } = this.who;
+    const refused: Uint8Array[] = [...(atFault ?? [])];
+    for (const u of atFault ? [] : this.tracker.takenOver) {
+      const check =
+        tabSetAside.refusedBefore(userId, documentId, u, this.startedAt) ??
+        (await this.persistence?.refusedBefore(u, this.startedAt, false));
+      if (check) refused.push(u);
+    }
+    const safe =
+      refused.length > 0 &&
+      (await this.persistence?.letGo(reason, Y.mergeUpdates(refused))) === true;
+    if (safe) this.superseded = true;
+    else {
+      if (reason === 'too-large') this.tooLarge = true;
+      else if (reason === 'invalid-content') this.invalidContent = true;
+      else this.viewOnly = true;
+      this.putAway(reason, this.tracker.pendingUpdate());
+    }
+    if (!this.destroyed) this.update();
   }
 
   private stopRefused(reason: RefusalReason): void {
@@ -665,7 +770,10 @@ export class CollabSession {
     this.rechecking = false;
     if (!this.unverified || this.stopped || this.destroyed) return;
     if (check === 'unknown') return this.scheduleRecheck(RECHECK_MS);
-    if (check !== null) return this.stopRefused(check);
+    if (check !== null) {
+      if (!(await this.onRefusedElsewhere(check))) this.scheduleRecheck(RECHECK_MS);
+      return;
+    }
     // The old socket must be gone first: connect() does nothing while it still counts as open.
     if (this.socket.status !== 'disconnected') return this.scheduleRecheck(250);
     clearTimeout(this.recheckTimer);
@@ -700,10 +808,10 @@ export class CollabSession {
         if (this.authFailures > MAX_AUTH_FAILURES) this.stop({ signedOut: true });
         else this.scheduleReauthentication();
       }
-    } else if (reason === 'too-large') {
-      this.stop({ tooLarge: true });
-    } else if (reason === 'invalid-content') {
-      this.stop({ invalidContent: true });
+    } else if (reason === 'too-large' || reason === 'invalid-content') {
+      const theirs = this.stopped ? [] : this.atFault(reason);
+      if (theirs.length > 0) void this.startOver(reason, theirs);
+      else this.stop(reason === 'too-large' ? { tooLarge: true } : { invalidContent: true });
     } else if (reason === 'unavailable') {
       if (!this.refusalCounted) {
         this.refusalCounted = true;
@@ -794,6 +902,7 @@ export class CollabSession {
     if (why.invalidContent) this.invalidContent = true;
     if (why.viewOnly) this.viewOnly = true;
     this.stopped = true;
+    this.tabs?.stop();
     this.unverified = undefined;
     clearTimeout(this.recheckTimer);
     // This device's copy: gone with the access, or because the server will never take its
@@ -810,11 +919,21 @@ export class CollabSession {
     this.update();
   }
 
+  /**
+   * Which edits here a refusal is about. Without access, all of them. Over their content, the ones
+   * made here: another tab's, sent along with them, stay with that tab, and the server judges them
+   * by themselves (they are what it refused when nothing else was here).
+   */
+  private refusedFor(reason: RefusalReason): Uint8Array | null {
+    const own =
+      reason === 'too-large' || reason === 'invalid-content' ? this.tracker.ownUpdate() : null;
+    return own ?? this.tracker.pendingUpdate();
+  }
+
   /** Ends this page's copy on this device; the user's own unsaved edits are kept for them. */
-  private putAway(reason: RefusalReason): void {
+  private putAway(reason: RefusalReason, pending = this.refusedFor(reason)): void {
     if (this.refused) return; // set aside already
     const { userId, workspaceId, documentId, title } = this.who;
-    const pending = this.tracker.pendingUpdate();
     let content: RecoveredContent = { blocks: [], removed: false, exact: false };
     if (pending) {
       try {
@@ -852,7 +971,8 @@ export class CollabSession {
    * write was started then, and its outcome is awaited here.)
    */
   private keepUnconfirmed(): void {
-    const update = this.tracker.pendingUpdate();
+    // What was taken over from another tab came from the store.
+    const update = this.tracker.ownUpdate();
     if (!update) return;
     const { userId, workspaceId, documentId } = this.who;
     const entry = heldEdits.hold(userId, workspaceId, documentId, update);
@@ -889,6 +1009,7 @@ export class CollabSession {
       restored: this.restored,
       refused: this.refused,
       unverified: this.unverified,
+      superseded: this.superseded,
       // Nothing to write to until the content is here, nor after the server let us go.
       readOnly: this.readOnly || !this.loaded || this.stopped || this.unverified !== undefined,
       loaded: this.loaded,
@@ -920,7 +1041,8 @@ export class CollabSession {
       prev.localError === next.localError &&
       prev.restored === next.restored &&
       prev.refused === next.refused &&
-      prev.unverified === next.unverified
+      prev.unverified === next.unverified &&
+      prev.superseded === next.superseded
     )
       return;
     this.snapshot = next;
