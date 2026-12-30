@@ -102,7 +102,18 @@ export class HeldEdits {
       const before = entry.onlyHere;
       entry.onlyHere = false; // while it is being written, and once it is
       try {
-        await store.appendUpdate(entry.docId, entry.workspaceId, entry.update, true);
+        const { docId, workspaceId, update } = entry;
+        const r = await store.appendUpdate(docId, workspaceId, update, true, null, {
+          partial: true,
+        });
+        // Refused meanwhile (another tab): kept for their owner, not as a copy of the page.
+        if (r.outcome === 'refused')
+          await store.refuse(docId, {
+            reason: r.reason,
+            workspaceId,
+            pending: update,
+            onlyPending: true,
+          });
       } catch (e) {
         entry.onlyHere = before; // nothing was written
         throw e;

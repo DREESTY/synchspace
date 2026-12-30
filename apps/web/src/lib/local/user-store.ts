@@ -1,5 +1,11 @@
 import * as Y from 'yjs';
-import { LocalStoreError, openDatabase, runTransaction, toLocalStoreError } from './idb';
+import {
+  type Guard,
+  LocalStoreError,
+  openDatabase,
+  runTransaction,
+  toLocalStoreError,
+} from './idb';
 import {
   contains,
   editsOf,
@@ -7,6 +13,7 @@ import {
   overlaps,
   recover,
   refusedBefore,
+  snapshotCovers,
   union,
   type RecoveredContent,
   type Refusal,
@@ -59,6 +66,11 @@ export type DocRecord = {
    * copy of the page (unreadable, or set aside before M4).
    */
   reduced?: boolean;
+  /**
+   * Only the user's unsaved edits, without the page they belong to (M5): the page's copy was
+   * deleted while a tab still had it open. Gone once they are saved.
+   */
+  partial?: boolean;
 };
 
 type UpdateRow = {
@@ -66,12 +78,45 @@ type UpdateRow = {
   update: Uint8Array;
   local: boolean;
   at: number;
+  /** Written while its tab was connected: that tab is sending it to the server itself (M5). */
+  sending?: boolean;
   /** Set aside only: what the user can read of it. */
   recovered?: RecoveredContent;
 };
 /** Changes of one page the server refused, remembered after their content is gone (M4). */
 type RefusalRow = { key: string; refusals: Refusal[] };
 const refusalKey = (docId: string) => `refused:${docId}`;
+/**
+ * Which copy of a page is stored: counted up each time the copy is deleted or set aside, so a tab
+ * that still has the page open can't add to, or bring back, a copy that is gone (M5).
+ */
+type CopyRow = { key: string; epoch: number };
+const copyKey = (docId: string) => `copy:${docId}`;
+
+export type AppendOptions = {
+  /** The copy this belongs to; without it, whichever is there. */
+  epoch?: number | null;
+  /** Just the user's own edits, not the page: written only if none of them was refused. */
+  partial?: boolean;
+  /** See `UpdateRow.sending`. */
+  sending?: boolean;
+  /** With `partial`: when the edits began at the earliest (see `refusedBefore`). */
+  since?: number;
+};
+/** `stale`, `refused`: nothing was written. */
+export type AppendResult =
+  | { outcome: 'stored'; epoch: number }
+  | { outcome: 'stale'; epoch: number }
+  | { outcome: 'refused'; reason: RefusalReason };
+
+/** A page as another tab finds it: one consistent view (M5). */
+export type PageView = {
+  ack: string | null;
+  refusals: readonly Refusal[];
+  keys: IDBValidKey[];
+  /** The rows not asked to be skipped, in the order written; null: unreadable. */
+  rows: { key: IDBValidKey; update: Uint8Array | null; local: boolean; sending: boolean }[];
+};
 
 /**
  * Exactly what is stored of a page: the keys of its rows. The database numbers rows itself and
@@ -139,6 +184,8 @@ export type LoadedDoc = {
   localUpdates: Uint8Array[];
   /** Rows that could not be read back as updates (skipped, reported). */
   corruptRows: number;
+  /** Which copy this is, for `appendUpdate`. */
+  epoch: number;
 };
 
 /** Schema steps, in order: index i upgrades version i to i + 1. Never edit a released step. */
@@ -157,6 +204,17 @@ const STRICT = { durability: 'strict' } as const;
 
 class NotCreated extends Error {}
 
+/** Records, in this transaction, that the page's copy is gone: tabs still holding it are stale. */
+function endCopy(tx: IDBTransaction, docId: string, guard: Guard): void {
+  const meta = tx.objectStore('meta');
+  const key = copyKey(docId);
+  const row = meta.get(key);
+  row.onsuccess = guard(() => {
+    const epoch = ((row.result as CopyRow | undefined)?.epoch ?? 0) + 1;
+    meta.put({ key, epoch } satisfies CopyRow);
+  });
+}
+
 /** Copies stored bytes into this realm's Uint8Array (M0 finding); null if they aren't bytes. */
 function bytesOf(v: unknown): Uint8Array | null {
   if (v instanceof ArrayBuffer) return new Uint8Array(v.slice(0));
@@ -167,7 +225,7 @@ function bytesOf(v: unknown): Uint8Array | null {
   return null;
 }
 
-function decodeAck(ack: string): Y.Snapshot | null {
+export function decodeAck(ack: string): Y.Snapshot | null {
   try {
     const bin = atob(ack);
     const out = new Uint8Array(bin.length);
@@ -365,6 +423,10 @@ export class LocalUserStore {
    * Appends one Yjs update and updates the page's record, in one strict transaction. Resolves
    * only once both are committed; rejects (nothing written) otherwise. `local`: made on this
    * device, so not saved until an acknowledgement contains it.
+   *
+   * Other tabs are taken into account in the same transaction (M5): nothing is added to a copy
+   * that is not the caller's any more (`stale`), nor to a store being deleted (`closed`): that
+   * was decided without this change, which would be lost with it.
    */
   async appendUpdate(
     docId: string,
@@ -372,19 +434,51 @@ export class LocalUserStore {
     update: Uint8Array,
     local: boolean,
     title?: string | null,
-  ): Promise<void> {
+    opts: AppendOptions = {},
+  ): Promise<AppendResult> {
     this.guard();
     const at = this.now();
-    await runTransaction(
+    return runTransaction(
       this.db,
-      ['docs', 'updates'],
+      ['docs', 'updates', 'meta'],
       'readwrite',
       (tx, guard) => {
         const docs = tx.objectStore('docs');
-        tx.objectStore('updates').add({ docId, update, local, at } satisfies UpdateRow);
+        const meta = tx.objectStore('meta');
+        const state = meta.get('state');
+        const copy = meta.get(copyKey(docId));
+        const refused = opts.partial ? meta.get(refusalKey(docId)) : null;
         const req = docs.get(docId);
+        let result: AppendResult;
         req.onsuccess = guard(() => {
+          if ((state.result as StateRow | undefined)?.deleting)
+            throw new LocalStoreError('closed', 'local store is being deleted');
+          const epoch = (copy.result as CopyRow | undefined)?.epoch ?? 0;
+          if (opts.epoch != null && opts.epoch !== epoch) {
+            result = { outcome: 'stale', epoch };
+            return;
+          }
+          if (refused) {
+            const refusals = (refused.result as RefusalRow | undefined)?.refusals ?? [];
+            const reason = refusedBefore(refusals, update, opts.since ?? 0);
+            if (reason) {
+              result = { outcome: 'refused', reason };
+              return;
+            }
+          }
+          result = { outcome: 'stored', epoch };
           const prev = req.result as DocRecord | undefined;
+          // A tab that loaded the page from the server writes all of it: whole again.
+          const partial = prev
+            ? prev.partial === true && (local || opts.partial === true)
+            : opts.partial === true;
+          tx.objectStore('updates').add({
+            docId,
+            update,
+            local,
+            at,
+            ...(local && opts.sending ? { sending: true } : {}),
+          } satisfies UpdateRow);
           docs.put({
             docId,
             workspaceId: prev?.workspaceId ?? workspaceId,
@@ -398,9 +492,10 @@ export class LocalUserStore {
             openedAt: prev?.openedAt ?? at,
             state: prev?.state ?? 'active',
             title: title ?? prev?.title ?? null,
+            ...(partial ? { partial } : {}),
           } satisfies DocRecord);
         });
-        return () => undefined;
+        return () => result;
       },
       STRICT,
     );
@@ -409,9 +504,10 @@ export class LocalUserStore {
   /** The page's stored record and updates, or null when nothing is stored for it. */
   async loadDoc(docId: string): Promise<LoadedDoc | null> {
     this.guard();
-    return runTransaction(this.db, ['docs', 'updates'], 'readonly', (tx) => {
+    return runTransaction(this.db, ['docs', 'updates', 'meta'], 'readonly', (tx) => {
       const rec = tx.objectStore('docs').get(docId);
       const rows = tx.objectStore('updates').index('doc').getAll(docId);
+      const copy = tx.objectStore('meta').get(copyKey(docId));
       return () => {
         const record = rec.result as DocRecord | undefined;
         if (!record) return null;
@@ -427,15 +523,51 @@ export class LocalUserStore {
           updates.push(u);
           if (r.local) localUpdates.push(u);
         }
-        return { record, updates, localUpdates, corruptRows };
+        const epoch = (copy.result as CopyRow | undefined)?.epoch ?? 0;
+        return { record, updates, localUpdates, corruptRows, epoch };
       };
+    });
+  }
+
+  /**
+   * What is stored of a page now, for a tab that has it open already: the rows it doesn't know
+   * (`known`), the acknowledgement and what was refused, all in one transaction. A refused edit
+   * is therefore never among the rows without being among the refusals (M5).
+   */
+  async readPage(docId: string, known: ReadonlySet<IDBValidKey>): Promise<PageView> {
+    this.guard();
+    return runTransaction(this.db, ['docs', 'updates', 'meta'], 'readonly', (tx, guard) => {
+      const updates = tx.objectStore('updates');
+      const rec = tx.objectStore('docs').get(docId);
+      const refused = tx.objectStore('meta').get(refusalKey(docId));
+      const keys = updates.index('doc').getAllKeys(docId);
+      const found: { key: IDBValidKey; req: IDBRequest }[] = [];
+      keys.onsuccess = guard(() => {
+        for (const key of keys.result)
+          if (!known.has(key)) found.push({ key, req: updates.get(key) });
+      });
+      return () => ({
+        ack: (rec.result as DocRecord | undefined)?.ack ?? null,
+        refusals: (refused.result as RefusalRow | undefined)?.refusals ?? [],
+        keys: keys.result,
+        rows: found.map(({ key, req }) => {
+          const row = req.result as UpdateRow;
+          return {
+            key,
+            update: bytesOf(row.update),
+            local: row.local,
+            sending: row.sending === true,
+          };
+        }),
+      });
     });
   }
 
   /**
    * Records the server's acknowledgement for a page and recomputes `unsynced` against every
    * stored local change, in one transaction (an update appended meanwhile is either seen here or
-   * written after, setting `unsynced` again). A malformed acknowledgement changes nothing.
+   * written after, setting `unsynced` again). A malformed acknowledgement changes nothing, nor
+   * does one older than what is recorded: tabs get and write them at their own pace (M5).
    * Resolves with whether local changes remain unsynced.
    */
   async recordAck(docId: string, ack: string): Promise<{ unsynced: boolean } | null> {
@@ -450,14 +582,23 @@ export class LocalUserStore {
       (tx, guard) => {
         const docs = tx.objectStore('docs');
         const rec = docs.get(docId);
+        const keys = tx.objectStore('updates').index('doc').getAllKeys(docId);
         const rows = tx.objectStore('updates').index('doc').getAll(docId);
         let result: { unsynced: boolean } | null = null;
         rows.onsuccess = guard(() => {
           const record = rec.result as DocRecord | undefined;
           if (!record) return;
-          const unsynced = notCovered(snapshot, rows.result as UpdateRow[]).length > 0;
-          docs.put({ ...record, ack, ackAt: at, unsynced } satisfies DocRecord);
+          const known = record.ack ? decodeAck(record.ack) : null;
+          const older = known !== null && snapshotCovers(known, snapshot);
+          const unsynced =
+            notCovered(older ? known : snapshot, rows.result as UpdateRow[]).length > 0;
           result = { unsynced };
+          if (record.partial && !unsynced) {
+            // It was only there for these edits, and they are saved.
+            for (const k of keys.result) tx.objectStore('updates').delete(k);
+            docs.delete(docId);
+          } else if (older) docs.put({ ...record, unsynced } satisfies DocRecord);
+          else docs.put({ ...record, ack, ackAt: at, unsynced } satisfies DocRecord);
         });
         return () => result;
       },
@@ -594,7 +735,14 @@ export class LocalUserStore {
           for (const { local, of } of parts) {
             const update = Y.mergeUpdates(of as Uint8Array[]);
             size += update.byteLength;
-            updates.add({ docId, update, local, at } satisfies UpdateRow);
+            const sending = local && list.some((r) => r.local && r.sending);
+            updates.add({
+              docId,
+              update,
+              local,
+              at,
+              ...(sending ? { sending } : {}),
+            } satisfies UpdateRow);
           }
           for (const k of keys.result) updates.delete(k);
           const record = rec.result as DocRecord | undefined;
@@ -617,7 +765,7 @@ export class LocalUserStore {
     opts: { discardUnsynced: boolean },
   ): Promise<'deleted' | 'kept-unsynced'> {
     this.guard();
-    return runTransaction(this.db, ['docs', 'updates'], 'readwrite', (tx, guard) => {
+    return runTransaction(this.db, ['docs', 'updates', 'meta'], 'readwrite', (tx, guard) => {
       const docs = tx.objectStore('docs');
       const updates = tx.objectStore('updates');
       const rec = docs.get(docId);
@@ -631,6 +779,7 @@ export class LocalUserStore {
         }
         for (const k of keys.result) updates.delete(k);
         docs.delete(docId);
+        endCopy(tx, docId, guard);
       });
       return () => outcome;
     });
@@ -724,7 +873,10 @@ export class LocalUserStore {
               rows: staying.size,
               bytes: [...staying].reduce((n, r) => n + (bytesOf(r.update)?.byteLength ?? 0), 0),
             } satisfies DocRecord);
-          else docs.delete(source);
+          else {
+            docs.delete(source);
+            if (source === docId) endCopy(tx, docId, guard);
+          }
           if (unreadable.size > 0) outcome = 'set-aside';
           if (outcome !== 'set-aside') return;
           docs.put({
@@ -832,7 +984,7 @@ export class LocalUserStore {
     const asideId = newAsideId(docId, at);
     return runTransaction(
       this.db,
-      ['docs', 'updates'],
+      ['docs', 'updates', 'meta'],
       'readwrite',
       (tx, guard) => {
         const docs = tx.objectStore('docs');
@@ -856,6 +1008,7 @@ export class LocalUserStore {
             updatedAt: at,
           });
           docs.delete(docId);
+          endCopy(tx, docId, guard);
           kept = asideId;
         });
         return () => kept;

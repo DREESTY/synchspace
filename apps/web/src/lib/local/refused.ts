@@ -109,6 +109,40 @@ export function contains(outer: Edits, inner: Edits): boolean {
   return everyRange(inner.inserts, outer.inserts) && everyRange(inner.deletes, outer.deletes);
 }
 
+/** Every change `b` knows of, `a` does too: `b` is the older acknowledgement, or the same. */
+export function snapshotCovers(a: Y.Snapshot, b: Y.Snapshot): boolean {
+  for (const [client, clock] of b.sv) if ((a.sv.get(client) ?? 0) < clock) return false;
+  const deletes = ({ ds }: Y.Snapshot) => {
+    const map = new Map<string, Range[]>();
+    for (const [client, items] of ds.clients)
+      for (const d of items) push(map, String(client), [d.clock, d.clock + d.len]);
+    return normalise(map);
+  };
+  return everyRange(deletes(b), deletes(a));
+}
+
+/**
+ * Whether everything `update` builds on is in `doc` (or in the update itself), so that applying
+ * it leaves nothing waiting for changes that may never come. Throws for bytes that aren't one.
+ */
+export function standsOn(doc: Y.Doc, update: Uint8Array): boolean {
+  const { structs, ds } = Y.decodeUpdate(update);
+  const end = new Map<number, number>();
+  const upTo = (client: number) => end.get(client) ?? Y.getState(doc.store, client);
+  for (const s of structs) {
+    if (s instanceof Y.Skip) continue; // a gap: noticed below, unless the page fills it
+    if (s.id.clock > upTo(s.id.client)) return false;
+    end.set(s.id.client, Math.max(upTo(s.id.client), s.id.clock + s.length));
+  }
+  const known = (id: unknown) => !(id instanceof Y.ID) || id.clock < upTo(id.client);
+  for (const s of structs)
+    if (s instanceof Y.Item && !(known(s.origin) && known(s.rightOrigin) && known(s.parent)))
+      return false;
+  for (const [client, items] of ds.clients)
+    for (const d of items) if (d.clock + d.len > upTo(client)) return false;
+  return true;
+}
+
 /**
  * Whether `pending` holds a change that was refused before, and why. Inserted content is unique,
  * so finding it is proof. A deletion is not (the same text can be deleted again once access is
