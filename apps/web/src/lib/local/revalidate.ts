@@ -1,4 +1,5 @@
 import { ApiError } from '../api/errors';
+import { announcePage, unlessOpen } from './tab-sync';
 import { pageOf, type LocalUserStore } from './user-store';
 
 /**
@@ -14,7 +15,7 @@ export type RevalidateDeps = {
   store: LocalUserStore;
   /** GET of the page, as the signed-in user; rejects with an ApiError. */
   fetchPage: (workspaceId: string, docId: string) => Promise<unknown>;
-  /** Open in this tab, or still saving. */
+  /** Open in this tab, or still saving (other tabs: `unlessOpen`). */
   isOpen: (docId: string) => boolean;
   /** Still the same user's session, and still wanted. */
   isCurrent: () => boolean;
@@ -76,15 +77,22 @@ export async function revalidateLocalCopies(deps: RevalidateDeps): Promise<Reval
     if (verdict === 'unknown') result.complete = false;
     if (verdict === 'readable' || verdict === 'unknown') continue;
     if (isOpen(docId)) continue; // opened meanwhile: its session decides
-    const outcome = await store.refuse(docId, {
-      reason: 'not-found',
-      workspaceId,
-      // Stored again since we listed it (another tab has it open): not on this answer.
-      unchangedSince: revision,
-      ...(copy.docId === docId ? {} : { from: copy.docId }),
-    });
-    if (outcome === 'changed') result.complete = false;
-    else result.lostPages.push({ workspaceId, docId });
+    const outcome = await unlessOpen(store.userId, docId, () =>
+      store.refuse(docId, {
+        reason: 'not-found',
+        workspaceId,
+        // Stored again since we listed it: not on this answer.
+        unchangedSince: revision,
+        ...(copy.docId === docId ? {} : { from: copy.docId }),
+      }),
+    );
+    // Null: another tab has it open, and its session decides. Asked again until it is closed.
+    if (outcome === null || outcome === 'changed') {
+      result.complete = false;
+      continue;
+    }
+    announcePage(store.userId, docId);
+    result.lostPages.push({ workspaceId, docId });
     if (outcome === 'set-aside') result.setAside = true;
   }
   return result;

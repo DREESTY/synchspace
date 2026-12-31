@@ -543,7 +543,7 @@ behaves exactly as in Phase 4.
 
 ## 5. Offline-first synchronization
 
-> **Status:** the diagram and decisions below are the **target** for Phase 6 (Decision F of the Phase 4 plan), amended by the Phase 6 decisions in `docs/PHASE_6_PLAN_DRAFT.md` §9 (provisional, approved for M0–M3). Phase 6 is in progress: see "As built in Phase 6" at the end of this section. There is no service worker yet.
+> **Status:** the diagram and decisions below are the **target** for Phase 6 (Decision F of the Phase 4 plan), amended by the Phase 6 decisions in `docs/PHASE_6_PLAN_DRAFT.md` §9 (provisional, approved for M0–M5). Phase 6 is in progress: see "As built in Phase 6" at the end of this section. There is no service worker yet.
 
 ```mermaid
 flowchart TD
@@ -646,6 +646,14 @@ The indicator now has two dimensions: `data-status` (the server, values above) a
 - **Refused edits** are those unsaved when access is lost, and those the server refuses (`too-large`, `invalid-content`, or a write dropped on a view-only connection, which Hocuspocus answers with `SyncStatus(false)`). In one transaction the page's copy is deleted and only the user's own unsaved edits are kept, for that user alone.
 - **They are never sent again.** The session holding them stops for good. The ids of refused changes stay recorded (`meta`, key `refused:<docId>`), and every session checks its unsaved edits against them before each handshake. If the record can't be read, the page stays disconnected and nothing is sent.
 - **Recovery.** A panel lists them as plain text, apart from any page, to copy or delete. They are never deleted by age; only their owner deletes them, there or by confirming a sign-out.
+
+**As built in Phase 6 M5 (several tabs).** `lib/local/tab-sync.ts`, one per open page:
+
+- **Through the store.** A tab commits an edit, then says "changed" on a `BroadcastChannel` per user and page; no content is on it. The other tabs read the new rows, the acknowledgement and the refusals in one transaction, so they never take an edit that isn't stored, or that was refused.
+- **Who sends.** Every tab showing an unsaved edit owes it to the server. A connected tab takes an offline tab's edit at once, and one that another connected tab is sending only if it is still unconfirmed after 5 s (that tab crashed or stalled).
+- **Copies that are gone.** `meta` holds a number per page (`copy:<docId>`), raised when its copy is deleted or set aside; writes for an older one are refused. Cleanup skips a page open elsewhere: each open page holds a shared Web Lock.
+- **Sending.** The provider's document (`CollabSession.remote`) holds only what the server sent or confirmed; the editor's holds everything shown. Unconfirmed edits leave only through `Submissions`: those of one session at a time (`UpdateRow.by`), the next after the server confirmed the last, under a Web Lock and after checking the record of refusals.
+- **Refusals.** Exactly what was sent is set aside, never split or sent again. Other sessions' edits weren't in it and are sent later. A tab holding another's refused edit starts over without it.
 
 Tokens are refreshed through `refreshSession()` before the provider sends one that expires within 90 s, and after an `unauthenticated` / `token-expired` refusal (counted once per socket; three in a row mean signed out). A connection whose handshake (authenticated and synced) hasn't finished within 15 s is dropped and retried: the provider would otherwise wait forever on a socket that opened but never answers.
 

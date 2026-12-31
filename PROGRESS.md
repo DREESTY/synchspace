@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-29 (Phase 6 M0–M2 merged in PR #13, a Phase 5 fan-out fix in PR #14; M3 merged in PR #15; M4 implemented, awaiting review; Phase 5 status unchanged)_
+_Last updated: 2026-12-31 (Phase 6 M0–M2 merged in PR #13, a Phase 5 fan-out fix in PR #14; M3 merged in PR #15; M4 merged in PR #16, its fail-closed follow-up in PR #17; M5 implemented, awaiting review; Phase 5 status unchanged)_
 
 ## Milestones
 | Phase | Status |
@@ -11,7 +11,7 @@ _Last updated: 2026-12-29 (Phase 6 M0–M2 merged in PR #13, a Phase 5 fan-out f
 | 3 Workspaces | ✅ Merged (PR #3), CI green; post-merge flaky e2e and a leave-flow cache bug fixed in PR #4 |
 | 4 Documents | ✅ Merged (PR #5, merge commit `b3d0979`, 2026-12-13), CI green; plan: `docs/PHASE_4_PLAN.md` (approved 2026-12-11) |
 | 5 Real-time collaboration | 🔄 Built, gate open: distributed collaboration (scope: `docs/ARCHITECTURE.md` §11). M0 merged (PR #6); M1 spike done; M2–M5 merged (PRs #7, #9); M6–M8 merged (PR #10); post-merge e2e fixes merged (PR #11); `main` CI #26 green. The gate stays open: Scenarios B, F, G blocked; Phase 5 decisions open. Plan and specification are DRAFTs: `docs/PHASE_5_PLAN_DRAFT.md`, `docs/PHASE_5_FANOUT_SPEC_DRAFT.md` |
-| 6 Offline-first | 🔄 In progress: M0 spike, M1 local store and M2 editor persistence merged (PR #13, merge commit `4375f96`, 2026-12-23); `main` CI #35 green after PR #14. M3 merged (PR #15, merge commit `1d18dbc`), `main` CI #37 green. M4 implemented on `phase-6-m0-m2`, not merged. Plan: `docs/PHASE_6_PLAN_DRAFT.md` (DRAFT; decisions 6.1–6.12 approved as provisional constraints). Scenario C blocked |
+| 6 Offline-first | 🔄 In progress: M0 spike, M1 local store and M2 editor persistence merged (PR #13, merge commit `4375f96`, 2026-12-23); `main` CI #35 green after PR #14. M3 merged (PR #15, merge commit `1d18dbc`), `main` CI #37 green. M4 merged (PR #16, `adb7fd3`), then its fail-closed follow-up (PR #17, `610da0f`); `main` CI #42 green. M5 implemented on `phase-6-m0-m2`, not merged. Plan: `docs/PHASE_6_PLAN_DRAFT.md` (DRAFT; decisions 6.1–6.12 approved as provisional constraints). Scenario C blocked |
 | 7 History & comments | ⏳ Pending |
 | 8 Project management | ⏳ Pending |
 | 9 Notifications & search | ⏳ Pending |
@@ -1325,10 +1325,10 @@ Nothing here is resolved; each item stays until a change fixes it or the owner c
 - Spring Boot 3.5 (past open-source support) vs 4.x (D7): recommended as a dedicated upgrade before Phase 11.
 - Hosting budget (Phase 11).
 
-## Phase 6 — Offline-first (in progress; M0–M2 merged, PR #13)
+## Phase 6 — Offline-first (in progress; M0–M4 merged)
 
 The plan is `docs/PHASE_6_PLAN_DRAFT.md`, still a DRAFT. The owner approved decisions 6.1–6.12 as
-provisional constraints on 2026-12-21, for M0–M2, and M3 on 2026-12-23. M4 and later are not
+provisional constraints on 2026-12-21, for M0–M2, M3 on 2026-12-23, M4 on 2026-12-29 and M5 on 2026-12-30. M6 and later are not
 started. M0–M2 were merged in PR #13 (`4375f96`), with two collaboration-server fixes found by its
 CI runs: a write in progress counts as unsaved, and a dead Redis connection is always replaced. PR
 #14 (`7f07f08`) then fixed catch-up replies lost after repeated Redis disconnects. Phase 5 is
@@ -1399,7 +1399,20 @@ too: its text is not in the repository.
   - After the fixes: web 392/392; e2e 86/86 in Edge (16.2 min, none skipped, retried or
     flaky); collab integration 141/141 on a quiet machine.
 
-### M4 — revoked access and refused edits (on `phase-6-m0-m2`, not merged)
+### M5 — several tabs (on `phase-6-m0-m2`, not merged)
+- Tabs with the same page open show each other's edits offline too. A connected tab sends what an offline
+  one typed, and takes over what a crashed one left behind.
+- Tabs share edits through the store on the device; the channel between them carries no content.
+- A tab can't bring back a page's copy that was deleted, and cleanup spares pages open in another tab.
+- Each tab's edits are sent to the server by themselves. What is refused is set aside whole and never sent
+  again; other tabs' edits weren't in it, and are saved.
+- Web client only: no backend, collab server, API, migration or dependency change.
+- Results, limits and review: plan §10 M5. Web 597/597, 65 files, shared 124/124, backend 477/477,
+  collab unit 419/419, collab integration 146/146, E2E 106/106; none skipped, failed or retried.
+- Outstanding, unchanged and not part of this: `fix/d-m5-2-catchup-starvation` (`8151056`, local only)
+  and the Phase 5 test fix `5eafde4` (local only).
+
+### M4 — revoked access and refused edits (merged, PR #16; follow-up PR #17)
 - When the server confirms that a page is gone for a user (access removed, workspace left, page
   deleted), its copy on the device is deleted. Network trouble or an ended session deletes nothing.
 - Edits the server won't take (access lost, view only, too large, content rules) are set aside: only

@@ -1,3 +1,4 @@
+import type { Snapshot } from 'yjs';
 import { editsOf, refusedBefore, type Refusal, type RefusalReason } from './refused';
 import type { SetAsideDoc } from './user-store';
 
@@ -54,8 +55,9 @@ export class TabSetAside {
     pageId: string,
     pending: Uint8Array,
     since: number,
+    ack?: Snapshot | null,
   ): RefusalReason | null {
-    return refusedBefore(this.refusals.get(`${userId}/${pageId}`) ?? [], pending, since);
+    return refusedBefore(this.refusals.get(`${userId}/${pageId}`) ?? [], pending, since, ack);
   }
 
   /** The owner deleted it. */

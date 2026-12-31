@@ -11,6 +11,8 @@ export type Entry = {
   workspaceId: string;
   docId: string;
   update: Uint8Array;
+  /** The same edits, kept apart by the session that made them (M5). */
+  parts: readonly HeldPart[];
   /**
    * Known never to have been stored on this device: no other tab can have had these edits, so
    * none can have had them refused. False until that is certain.
@@ -19,6 +21,13 @@ export type Entry = {
   /** The earlier edits merged into these, if any, are `onlyHere` too. */
   readonly rest: Entry | undefined;
 };
+
+export type HeldPart = { by: string; update: Uint8Array };
+
+/** The origin of edits handed back to a page: whose they are, so that they are stored as theirs. */
+export class HeldOrigin {
+  constructor(readonly by: string) {}
+}
 
 export class HeldEdits {
   private readonly byUser = new Map<string, Map<string, Entry>>();
@@ -48,7 +57,13 @@ export class HeldEdits {
   any = (): boolean => this.byUser.size > 0;
 
   /** Keeps `update`; resolves the entry to pass to `release` once it is safe elsewhere. */
-  hold(userId: string, workspaceId: string, docId: string, update: Uint8Array): Entry {
+  hold(
+    userId: string,
+    workspaceId: string,
+    docId: string,
+    update: Uint8Array,
+    parts: readonly HeldPart[] = [{ by: '', update }],
+  ): Entry {
     let docs = this.byUser.get(userId);
     if (!docs) this.byUser.set(userId, (docs = new Map()));
     const prev = docs.get(docId);
@@ -56,6 +71,7 @@ export class HeldEdits {
       workspaceId,
       docId,
       update: prev ? Y.mergeUpdates([prev.update, update]) : update,
+      parts: [...(prev?.parts ?? []), ...parts],
       onlyHere: false,
       rest: prev,
     };
@@ -101,10 +117,26 @@ export class HeldEdits {
     for (const entry of [...(this.byUser.get(store.userId)?.values() ?? [])]) {
       const before = entry.onlyHere;
       entry.onlyHere = false; // while it is being written, and once it is
+      let written = false;
       try {
-        await store.appendUpdate(entry.docId, entry.workspaceId, entry.update, true);
+        const { docId, workspaceId } = entry;
+        for (const { by, update } of entry.parts) {
+          const r = await store.appendUpdate(docId, workspaceId, update, true, null, {
+            partial: true,
+            by,
+          });
+          written = true;
+          // Refused meanwhile (another tab): kept for their owner, not as a copy of the page.
+          if (r.outcome === 'refused')
+            await store.refuse(docId, {
+              reason: r.reason,
+              workspaceId,
+              pending: update,
+              onlyPending: true,
+            });
+        }
       } catch (e) {
-        entry.onlyHere = before; // nothing was written
+        if (!written) entry.onlyHere = before;
         throw e;
       }
       this.release(store.userId, entry);

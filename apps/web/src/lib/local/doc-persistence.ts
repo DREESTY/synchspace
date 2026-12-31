@@ -1,7 +1,8 @@
 import * as Y from 'yjs';
 import { LocalStoreError, toLocalStoreError, type LocalStoreErrorKind } from './idb';
-import { contains, editsOf, type RefusalReason, union } from './refused';
-import type { LocalUserStore } from './user-store';
+import { HeldOrigin, type HeldPart } from './held-edits';
+import { contains, editsOf, refusedBefore, type RefusalReason, union } from './refused';
+import type { AppendResult, LocalUserStore } from './user-store';
 
 /** The origin of updates restored from this device's store (never stored again, never "new"). */
 export const LOCAL_RESTORE_ORIGIN = Symbol('syncspace:local-restore');
@@ -28,6 +29,10 @@ export type RestoreResult = {
   unacknowledged: Uint8Array[];
   /** Stored rows that could not be read (skipped). */
   corruptRows: number;
+  /** `unacknowledged`, with the session each was made in. */
+  owed?: HeldPart[];
+  /** The rest of what was applied: what the server has, as far as this device knows. */
+  known?: Uint8Array[];
 };
 
 /**
@@ -39,7 +44,7 @@ export type RefusalCheck = RefusalReason | 'unknown' | null;
 /** Reading the record of refused changes may take this long before it counts as unreadable. */
 export const REFUSAL_CHECK_TIMEOUT_MS = 3_000;
 
-type Queued = { update: Uint8Array; local: boolean };
+type Queued = { update: Uint8Array; local: boolean; sending: boolean; by: string };
 
 /** What became of a page's unsaved changes when the server refused them (Phase 6 M4). */
 export type Kept =
@@ -69,9 +74,32 @@ export type DocPersistenceOptions = {
   /** The provider: updates it applies are the server's, not changes made here. */
   remoteOrigin: unknown;
   onChange: () => void;
+  /** What is stored of the page changed (committed): other tabs should look (M5). */
+  onStored?: () => void;
+  /** The page is connected: what is typed now, this tab sends itself. */
+  sending?: () => boolean;
+  /** This session, stored with the edits made in it (see `UpdateRow.by`). */
+  by?: string;
+  /** Every edit made in this session that the server hasn't confirmed, or null. */
+  pending?: () => Uint8Array | null;
+  /** The same, with the session each was made in. */
+  owed?: () => readonly HeldPart[];
+  /** Edits of this page were refused through another tab, these or ones they build on. */
+  onRefused?: (reason: RefusalReason) => void;
   onError?: (error: LocalStoreError, operation: string) => void;
   now?: () => number;
 };
+
+/** Neighbours that may be stored as one row. */
+function runsOf(queue: readonly Queued[]): Queued[][] {
+  const runs: Queued[][] = [];
+  for (const q of queue) {
+    const last = runs.at(-1)?.[0];
+    if (last && last.local === q.local && last.by === q.by) runs.at(-1)!.push(q);
+    else runs.push([q]);
+  }
+  return runs;
+}
 
 function decodeSnapshot(ack: string | null): Y.Snapshot | null {
   if (!ack) return null;
@@ -113,6 +141,16 @@ export class DocPersistence {
   private rowsSinceCompact = 0;
   private destroyed = false;
   private final: Promise<boolean> | null = null;
+  /** The stored copy this tab adds to (null: not known yet; whichever is there). */
+  private epoch: number | null = null;
+  /**
+   * That copy was deleted or set aside through another tab: from then on only the user's own
+   * unsaved edits are stored, never the page again (it may not be theirs to keep any more).
+   */
+  private ownOnly = false;
+  /** The next write starts over with every unsaved edit: the earlier ones went with the copy. */
+  private rebase = false;
+  private readonly startedAt = Date.now();
   private readonly ready: Promise<void>;
 
   constructor(
@@ -165,7 +203,13 @@ export class DocPersistence {
   private readonly onUpdate = (update: Uint8Array, origin: unknown) => {
     if (origin === LOCAL_RESTORE_ORIGIN || this.storeMode === 'off') return;
     const local = origin !== this.opts.remoteOrigin;
-    this.queue.push({ update, local });
+    if (!local && this.ownOnly) return;
+    this.queue.push({
+      update,
+      local,
+      sending: local && (this.opts.sending?.() ?? false),
+      by: !local ? '' : origin instanceof HeldOrigin ? origin.by : (this.opts.by ?? ''),
+    });
     if (local) {
       this.unstoredLocal++;
       this.opts.onChange();
@@ -195,30 +239,45 @@ export class DocPersistence {
         // aside whole, nothing deleted (plan §4 M2).
         this.report(new LocalStoreError('corrupt', 'unreadable stored rows'), 'restore');
         await store.setAside(this.opts.docId);
+        this.opts.onStored?.();
         return { ...none, corruptRows: loaded.corruptRows };
       }
-      if (loaded.updates.length > 0) {
+      const ack = decodeSnapshot(loaded.record.ack);
+      const saved = (u: Uint8Array) => {
+        try {
+          return ack !== null && Y.snapshotContainsUpdate(ack, u);
+        } catch {
+          return false; // can't tell: not saved
+        }
+      };
+      // The server's text, but with refused edits in it that it may have lost since: the page is
+      // read from the server instead, or they would be sent to it again.
+      const tainted = loaded.rows.some(
+        (r) => !r.local && refusedBefore(loaded.refusals, r.update, r.at, ack) !== null,
+      );
+      const rows = tainted ? loaded.rows.filter((r) => r.local) : loaded.rows;
+      if (rows.length > 0) {
         Y.transact(
           this.doc,
           () => {
-            for (const u of loaded.updates) Y.applyUpdate(this.doc, u, LOCAL_RESTORE_ORIGIN);
+            for (const { update: u } of rows) Y.applyUpdate(this.doc, u, LOCAL_RESTORE_ORIGIN);
           },
           LOCAL_RESTORE_ORIGIN,
         );
       }
+      this.epoch = loaded.epoch;
       this.rowsSinceCompact = loaded.record.rows;
-      const ack = decodeSnapshot(loaded.record.ack);
-      const unacknowledged = loaded.localUpdates.filter((u) => {
-        try {
-          return !ack || !Y.snapshotContainsUpdate(ack, u);
-        } catch {
-          return true; // can't tell: not saved
-        }
-      });
+      const owed = rows.filter((r) => r.local && !saved(r.update));
       void store.touchDoc(this.opts.docId).catch((e: unknown) => this.report(e, 'touch'));
       return {
-        restored: loaded.updates.length > 0,
-        unacknowledged,
+        // Edits kept without their page show once the server has sent it.
+        restored: rows.length > 0 && !loaded.record.partial && !tainted,
+        unacknowledged: owed.map((r) => r.update),
+        owed: owed.map(({ by, update }) => ({ by, update })),
+        known:
+          tainted || loaded.record.partial
+            ? []
+            : rows.filter((r) => !owed.includes(r)).map((r) => r.update),
         corruptRows: loaded.corruptRows,
       };
     } catch (e) {
@@ -231,22 +290,31 @@ export class DocPersistence {
     const store = this.store;
     if (this.writing || !store || this.queue.length === 0 || this.retryTimer !== undefined) return;
     this.writing = true;
-    const batch = this.queue;
-    this.queue = [];
-    const local = batch.some((q) => q.local);
+    const batch = this.rebase ? this.queue : runsOf(this.queue)[0]!;
+    this.queue = this.queue.slice(batch.length);
     const localCount = batch.filter((q) => q.local).length;
     try {
-      const update =
-        batch.length === 1 ? batch[0]!.update : Y.mergeUpdates(batch.map((q) => q.update));
-      await store.appendUpdate(
-        this.opts.docId,
-        this.opts.workspaceId,
-        update,
-        local,
-        this.opts.title,
-      );
+      const result = await this.append(store, batch, this.rebase);
+      if (result?.outcome === 'stale') {
+        // Nothing was written. The page is not stored again; what the user wrote is.
+        this.epoch = result.epoch;
+        this.ownOnly = true;
+        this.rebase = true;
+        this.queue = [...batch, ...this.queue].filter((q) => q.local);
+        queueMicrotask(() => void this.flush()); // now, not with the next change
+        return;
+      }
+      if (result?.outcome === 'refused') {
+        this.queue = [...batch, ...this.queue];
+        this.storeMode = 'off'; // the session puts them away now
+        this.opts.onRefused?.(result.reason);
+        return;
+      }
+      if (result) this.epoch = result.epoch;
+      this.rebase = false;
       this.unstoredLocal -= localCount;
       this.rowsSinceCompact++;
+      this.opts.onStored?.();
       if (this.storeMode === 'failed' && !this.destroyed) {
         this.storeMode = 'active';
         this.error = null;
@@ -275,6 +343,42 @@ export class DocPersistence {
     else if (this.storeMode === 'active') void this.maybeCompact();
   }
 
+  /** Null: nothing had to be written. All writes are started before this returns. */
+  private async append(
+    store: LocalUserStore,
+    batch: readonly Queued[],
+    rebase: boolean,
+  ): Promise<AppendResult | null> {
+    const { docId, workspaceId, title, by = '' } = this.opts;
+    let runs = runsOf(batch);
+    if (rebase && (this.opts.owed || this.opts.pending)) {
+      const all = this.opts.pending?.() ?? null;
+      const owed = this.opts.owed?.() ?? (all ? [{ by, update: all }] : []);
+      const sending = batch.some((q) => q.sending);
+      runs = runsOf(owed.map((p) => ({ ...p, local: true, sending })));
+    }
+    // One row for each: what the server sent, and what each session made, are never merged.
+    const results = await Promise.all(
+      runs.map((run) =>
+        store.appendUpdate(
+          docId,
+          workspaceId,
+          run.length === 1 ? run[0]!.update : Y.mergeUpdates(run.map((q) => q.update)),
+          run[0]!.local,
+          title,
+          {
+            epoch: this.epoch,
+            partial: this.ownOnly,
+            sending: run.some((q) => q.sending),
+            since: this.startedAt,
+            by: run[0]!.by,
+          },
+        ),
+      ),
+    );
+    return results.find((r) => r.outcome !== 'stored') ?? results.at(-1) ?? null; // null: saved
+  }
+
   /**
    * The session is ending and the store is about to close: starts writing everything still queued,
    * now, in one transaction (a failed write waiting for its retry included). Resolves whether
@@ -296,14 +400,23 @@ export class DocPersistence {
       const local = batch.filter((q) => q.local).length;
       try {
         // Nothing may be awaited before this call: the store closes right after we return.
-        await store.appendUpdate(
-          this.opts.docId,
-          this.opts.workspaceId,
-          Y.mergeUpdates(batch.map((q) => q.update)),
-          local > 0,
-          this.opts.title,
-        );
-        this.unstoredLocal -= local;
+        let result = await this.append(store, batch, this.rebase);
+        if (result?.outcome === 'stale' && local > 0) {
+          this.epoch = result.epoch;
+          this.ownOnly = true;
+          result = await this.append(
+            store,
+            batch.filter((q) => q.local),
+            true,
+          );
+        }
+        if (result && result.outcome !== 'stored') {
+          // Not stored: the session keeps them in memory.
+          this.queue = [...batch, ...this.queue];
+        } else {
+          this.unstoredLocal -= local;
+          this.opts.onStored?.();
+        }
       } catch (e) {
         this.report(e, 'write');
         this.queue = [...batch, ...this.queue];
@@ -339,6 +452,7 @@ export class DocPersistence {
     this.pendingAck = null;
     try {
       await store.recordAck(this.opts.docId, ack);
+      this.opts.onStored?.();
     } catch (e) {
       this.report(e, 'acknowledge'); // the next acknowledgement tries again
     } finally {
@@ -350,6 +464,31 @@ export class DocPersistence {
   /** The server will never take this page's changes (too large, content rules, view only). */
   setAside(reason: RefusalReason = 'invalid-content', pending?: Uint8Array | null): Promise<Kept> {
     return this.putAway(reason, pending ?? null, true);
+  }
+
+  /**
+   * Another tab's edits, taken over here, were refused: what is stored of the page goes on
+   * without them (and without edits made here on top of them, which are set aside). Resolves
+   * whether every edit made here is safe in the store. The session ends either way.
+   */
+  async letGo(reason: RefusalReason, refused: Uint8Array): Promise<boolean> {
+    if (!(await this.finalFlush()) || !this.store) return false;
+    try {
+      const { docId, workspaceId, title } = this.opts;
+      await this.store.refuse(docId, {
+        reason,
+        workspaceId,
+        title: title ?? null,
+        pending: refused,
+        page: Y.encodeStateAsUpdate(this.doc),
+        onlyPending: true,
+      });
+      this.opts.onStored?.();
+      return true;
+    } catch (e) {
+      this.report(e, 'refuse');
+      return false;
+    }
   }
 
   /** Access to the page ended (revoked, deleted, not found). */
@@ -417,6 +556,7 @@ export class DocPersistence {
         }
       }
     }
+    this.opts.onStored?.();
     this.opts.onChange();
     return kept;
   }
@@ -444,6 +584,7 @@ export class DocPersistence {
     pending: Uint8Array,
     since: number,
     onlyHere: boolean,
+    ack?: Y.Snapshot | null,
   ): Promise<RefusalCheck> {
     const store = this.store;
     if (!store) {
@@ -457,7 +598,7 @@ export class DocPersistence {
     const read = async (): Promise<RefusalCheck> => {
       let from: LocalUserStore | null = store;
       if (store.closed) from = (await this.opts.reopen?.()) ?? null;
-      return from ? from.refusedBefore(this.opts.docId, pending, since) : 'unknown';
+      return from ? from.refusedBefore(this.opts.docId, pending, since, ack) : 'unknown';
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<RefusalCheck>((resolve) => {
