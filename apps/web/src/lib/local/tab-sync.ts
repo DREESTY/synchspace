@@ -19,7 +19,8 @@ import { decodeAck, type LocalUserStore } from './user-store';
  * - an edit its own connected tab is sending is left to it for {@link ADOPT_AFTER_MS}. Still
  *   unconfirmed then, that tab has crashed or stalled, and it is taken like the others.
  *
- * Whoever takes an unconfirmed edit owes it to the server as if it had been typed there.
+ * Whoever takes an unconfirmed edit owes it to the server too, but never sends it together with
+ * edits made elsewhere, nor while another tab may be sending it: see `Submissions`.
  */
 
 /** Longer than the server takes to confirm a write (it stores at least every 2 s). */
@@ -57,6 +58,49 @@ export async function unlessOpen<T>(
   );
 }
 
+export type Claim = { readonly granted: boolean; release(): void };
+
+/** Whether tabs can tell which of them is sending an edit. */
+export const canClaim = () => locks() !== undefined;
+
+/**
+ * The right to send the unconfirmed edits made in one session (`by`), held by one tab at a time:
+ * from before it checks that they weren't refused until it knows, and has recorded, what became
+ * of them. The browser takes it from a tab that closed or crashed. Without Web Locks it is always
+ * granted: then a tab sends only what is its own (`canClaim`).
+ */
+export function claimEdits(
+  userId: string,
+  docId: string,
+  by: string,
+  onGranted: () => void,
+): Claim {
+  const l = locks();
+  if (!l) return { granted: true, release: () => {} };
+  let granted = false;
+  let over = false;
+  let done = () => {};
+  const waiting = new AbortController();
+  void l
+    .request(`syncspace-send:${userId}:${docId}:${by}`, { signal: waiting.signal }, () => {
+      if (over) return;
+      granted = true;
+      queueMicrotask(onGranted);
+      return new Promise<void>((resolve) => (done = resolve));
+    })
+    .catch(() => {}); // no longer wanted
+  return {
+    get granted() {
+      return granted && !over;
+    },
+    release: () => {
+      over = true;
+      done();
+      if (!granted) waiting.abort();
+    },
+  };
+}
+
 export type TabSyncOptions = {
   userId: string;
   docId: string;
@@ -70,7 +114,9 @@ export type TabSyncOptions = {
   mayTake: () => boolean;
   pending: () => Uint8Array | null;
   /** An unconfirmed edit of another tab is about to be applied: this tab owes it now. */
-  onTaken: (update: Uint8Array) => void;
+  onTaken: (update: Uint8Array, by: string) => void;
+  /** An edit the server has was applied, read from this device. */
+  onSaved?: (update: Uint8Array) => void;
   /** The server's acknowledgement as another tab may have received it. */
   onAck: (ack: string) => void;
   /** Some of what this tab holds was refused through another one. */
@@ -204,7 +250,7 @@ export class TabSync {
     let mine: Y.Snapshot | null = null;
     let next = Infinity;
     let blocked = false;
-    for (const { key, update, local, sending } of page.rows) {
+    for (const { key, update, local, sending, by, at } of page.rows) {
       try {
         if (!update || Y.snapshotContainsUpdate((mine ??= Y.snapshot(o.doc)), update)) {
           this.known.add(key);
@@ -212,6 +258,9 @@ export class TabSync {
         }
         const saved = !local || (ack !== null && Y.snapshotContainsUpdate(ack, update));
         if (saved && o.connected()) continue; // on its way from the server
+        // The server's text with refused edits in it that it may have lost since: only the server
+        // can give it (as in `DocPersistence.restore`).
+        if (saved && refusedBefore(page.refusals, update, at, ack)) continue;
         if (!saved) {
           if (!o.mayTake()) continue;
           if (refusedBefore(page.refusals, update, o.startedAt)) {
@@ -230,8 +279,9 @@ export class TabSync {
           blocked = true; // what it builds on isn't here yet
           continue;
         }
-        if (!saved) o.onTaken(update);
+        if (!saved) o.onTaken(update, by);
         Y.applyUpdate(o.doc, update, LOCAL_RESTORE_ORIGIN);
+        if (saved) o.onSaved?.(update);
         mine = null;
         this.known.add(key);
       } catch (e) {

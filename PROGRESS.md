@@ -1,6 +1,6 @@
 # SyncSpace — Project Progress
 
-_Last updated: 2026-12-30 (Phase 6 M0–M2 merged in PR #13, a Phase 5 fan-out fix in PR #14; M3 merged in PR #15; M4 merged in PR #16, its fail-closed follow-up in PR #17; M5 implemented, awaiting review; Phase 5 status unchanged)_
+_Last updated: 2026-12-31 (Phase 6 M0–M2 merged in PR #13, a Phase 5 fan-out fix in PR #14; M3 merged in PR #15; M4 merged in PR #16, its fail-closed follow-up in PR #17; M5 implemented, awaiting review; Phase 5 status unchanged)_
 
 ## Milestones
 | Phase | Status |
@@ -1404,10 +1404,11 @@ too: its text is not in the repository.
   one typed, and takes over what a crashed one left behind.
 - Tabs share edits through the store on the device; the channel between them carries no content.
 - A tab can't bring back a page's copy that was deleted, and cleanup spares pages open in another tab.
-- One tab's refused edit no longer takes another tab's good ones with it.
+- Each tab's edits are sent to the server by themselves. What is refused is set aside whole and never sent
+  again; other tabs' edits weren't in it, and are saved.
 - Web client only: no backend, collab server, API, migration or dependency change.
-- Results, limits and review: plan §10 M5. Web 559/559, 64 files, shared 124/124, backend 477/477,
-  collab unit 419/419, collab integration 146/146, E2E 105/105; none skipped, failed or retried.
+- Results, limits and review: plan §10 M5. Web 597/597, 65 files, shared 124/124, backend 477/477,
+  collab unit 419/419, collab integration 146/146, E2E 106/106; none skipped, failed or retried.
 - Outstanding, unchanged and not part of this: `fix/d-m5-2-catchup-starvation` (`8151056`, local only)
   and the Phase 5 test fix `5eafde4` (local only).
 

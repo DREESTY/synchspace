@@ -47,6 +47,17 @@ async function ownLink(page: Page) {
     restore: () => void (mode = 'up'),
   };
 }
+/** Every message these tabs send on their connections, from now on. */
+function outgoing(...pages: Page[]) {
+  const frames: string[] = [];
+  for (const p of pages)
+    p.on('websocket', (ws) =>
+      ws.on('framesent', ({ payload }) => {
+        frames.push(typeof payload === 'string' ? payload : payload.toString('latin1'));
+      }),
+    );
+  return (text: string) => frames.filter((f) => f.includes(text));
+}
 /** The page's text, without the name labels on the other tabs' cursors. */
 const reads = (page: Page, text: string, timeout = 15_000) =>
   expect
@@ -231,6 +242,7 @@ test('one tab’s offline paste is too large: it alone is set aside, the other t
   await expect
     .poll(async () => (await body(fine).textContent())?.length, { timeout: 20_000 })
     .toBeGreaterThan(1_100_000);
+  const sent = outgoing(fine, large);
   await net.on();
   await expect(large.getByRole('region', { name: "Edits that couldn't be saved" })).toContainText(
     'over its size limit',
@@ -243,6 +255,73 @@ test('one tab’s offline paste is too large: it alone is set aside, the other t
   await reads(fine, 'Small and fine.');
   expect(o.paragraphs().join('').length).toBeLessThan(100);
   await expect(fine.locator('[data-set-aside]')).toHaveCount(1);
+  // Judged apart: the large one was sent once, by one tab, and never with the small one.
+  await fine.waitForTimeout(3_000);
+  expect(sent('x'.repeat(1_000))).toHaveLength(1);
+  expect(sent('Small and fine.').filter((f) => f.includes('xxx'))).toEqual([]);
+});
+
+test('one tab’s edit breaks the content rules: sent once, set aside; another tab’s edit is saved', async ({
+  page,
+  newPerson,
+}) => {
+  const owner = await newPerson('Olivia Owner');
+  const net = await network(page.context());
+  const { ws, doc, url, pages } = await start(owner, page);
+  const [bad, fine] = pages as [Page, Page];
+  await type(bad, 'Saved before.');
+  await saved(bad);
+  await fine.goto(url);
+  await saved(fine);
+  await net.off();
+  await type(fine, 'Fine. ', 'Control+Home');
+  await stored(fine);
+  await reads(bad, 'Fine. Saved before.');
+  // What no editor writes, as a broken extension or a script might: straight into the store that
+  // both tabs read, as an edit of a tab that is gone.
+  await bad.evaluate(
+    async ({ userId, docId }) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const r = indexedDB.open(`syncspace-local:${userId}`);
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+      // One insertion by client 7: text in a root the editor doesn't use, and the server refuses.
+      const text = (t: string) => [t.length, ...[...t].map((c) => c.charCodeAt(0))];
+      const update = Uint8Array.from([
+        1,
+        1,
+        7,
+        0,
+        4,
+        1,
+        ...text('elsewhere'),
+        ...text('hidden'),
+        0,
+      ]);
+      const tx = db.transaction(['updates', 'docs'], 'readwrite');
+      tx.objectStore('updates').add({ docId, update, local: true, at: Date.now(), by: 'gone' });
+      const rec = tx.objectStore('docs').get(docId);
+      rec.onsuccess = () => tx.objectStore('docs').put({ ...rec.result, unsynced: true });
+      await new Promise((resolve) => (tx.oncomplete = resolve));
+      db.close();
+      const c = new BroadcastChannel(`syncspace-page:${userId}:${docId}`);
+      c.postMessage('changed');
+      c.close();
+    },
+    { userId: owner.api.userId, docId: doc.id },
+  );
+  await bad.waitForTimeout(1_000);
+  const sent = outgoing(bad, fine);
+  await net.on();
+  const o = await raw(owner.api, ws.id, doc.id);
+  await expect.poll(() => o.paragraphs(), { timeout: 40_000 }).toEqual(['Fine. Saved before.']);
+  for (const p of [bad, fine]) await saved(p);
+  await expect.poll(() => sent('elsewhere').length).toBe(1);
+  await bad.waitForTimeout(3_000);
+  expect(sent('elsewhere')).toHaveLength(1);
+  expect(sent('elsewhere').filter((f) => f.includes('Fine.'))).toEqual([]);
+  expect(o.paragraphs()).toEqual(['Fine. Saved before.']);
 });
 
 test('a page deleted for good: its copy stays while a cut-off tab shows it, and goes once that is closed', async ({
@@ -267,6 +346,15 @@ test('a page deleted for good: its copy stays while a cut-off tab shows it, and 
   await cleaner.waitForTimeout(1_000);
   expect(await localDocIds(cleaner, owner.api.userId)).toContain(doc.id);
   await user.close();
+  // The browser lets go of a closed tab up to a second or so later; until then it counts as open.
+  await expect
+    .poll(() =>
+      cleaner.evaluate(async (id) => {
+        const { held } = await navigator.locks.query();
+        return (held ?? []).some((l) => l.name?.endsWith(id));
+      }, doc.id),
+    )
+    .toBe(false);
   await cleaner.reload();
   await expect.poll(() => localDocIds(cleaner, owner.api.userId)).not.toContain(doc.id);
 });

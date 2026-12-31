@@ -652,7 +652,8 @@ The indicator now has two dimensions: `data-status` (the server, values above) a
 - **Through the store.** A tab commits an edit, then says "changed" on a `BroadcastChannel` per user and page; no content is on it. The other tabs read the new rows, the acknowledgement and the refusals in one transaction, so they never take an edit that isn't stored, or that was refused.
 - **Who sends.** Every tab showing an unsaved edit owes it to the server. A connected tab takes an offline tab's edit at once, and one that another connected tab is sending only if it is still unconfirmed after 5 s (that tab crashed or stalled).
 - **Copies that are gone.** `meta` holds a number per page (`copy:<docId>`), raised when its copy is deleted or set aside; writes for an older one are refused. Cleanup skips a page open elsewhere: each open page holds a shared Web Lock.
-- **Refusals.** A tab sets its own edits aside, and starts over without another tab's refused ones.
+- **Sending.** The provider's document (`CollabSession.remote`) holds only what the server sent or confirmed; the editor's holds everything shown. Unconfirmed edits leave only through `Submissions`: those of one session at a time (`UpdateRow.by`), the next after the server confirmed the last, under a Web Lock and after checking the record of refusals.
+- **Refusals.** Exactly what was sent is set aside, never split or sent again. Other sessions' edits weren't in it and are sent later. A tab holding another's refused edit starts over without it.
 
 Tokens are refreshed through `refreshSession()` before the provider sends one that expires within 90 s, and after an `unauthenticated` / `token-expired` refusal (counted once per socket; three in a row mean signed out). A connection whose handshake (authenticated and synced) hasn't finished within 15 s is dropped and retried: the provider would otherwise wait forever on a socket that opened but never answers.
 

@@ -14,6 +14,7 @@ import {
   recover,
   refusedBefore,
   snapshotCovers,
+  standsOn,
   union,
   type RecoveredContent,
   type Refusal,
@@ -80,6 +81,8 @@ type UpdateRow = {
   at: number;
   /** Written while its tab was connected: that tab is sending it to the server itself (M5). */
   sending?: boolean;
+  /** The session it was made in (M5): edits of two are never sent, nor merged, together. */
+  by?: string;
   /** Set aside only: what the user can read of it. */
   recovered?: RecoveredContent;
 };
@@ -100,6 +103,8 @@ export type AppendOptions = {
   partial?: boolean;
   /** See `UpdateRow.sending`. */
   sending?: boolean;
+  /** See `UpdateRow.by`. */
+  by?: string;
   /** With `partial`: when the edits began at the earliest (see `refusedBefore`). */
   since?: number;
 };
@@ -115,7 +120,14 @@ export type PageView = {
   refusals: readonly Refusal[];
   keys: IDBValidKey[];
   /** The rows not asked to be skipped, in the order written; null: unreadable. */
-  rows: { key: IDBValidKey; update: Uint8Array | null; local: boolean; sending: boolean }[];
+  rows: {
+    key: IDBValidKey;
+    update: Uint8Array | null;
+    local: boolean;
+    sending: boolean;
+    by: string;
+    at: number;
+  }[];
 };
 
 /**
@@ -186,6 +198,9 @@ export type LoadedDoc = {
   corruptRows: number;
   /** Which copy this is, for `appendUpdate`. */
   epoch: number;
+  /** The readable rows, in order, with whose they are. */
+  rows: { update: Uint8Array; local: boolean; by: string; at: number }[];
+  refusals: readonly Refusal[];
 };
 
 /** Schema steps, in order: index i upgrades version i to i + 1. Never edit a released step. */
@@ -269,15 +284,27 @@ function unrelated(all: UpdateRow[], own: UpdateRow[], refused: Uint8Array): Upd
       return u !== null && !overlaps(edits, editsOf(u));
     });
     if (others.length === 0) return [];
-    // Without the refused edits, does the rest still stand on its own?
+    // Without the refused edits, which of the rest still stand? One session's may, another's not.
     const page = new Y.Doc();
     for (const r of all) {
-      const u = !own.includes(r) || others.includes(r) ? bytesOf(r.update) : null;
+      const u = own.includes(r) ? null : bytesOf(r.update);
       if (u) Y.applyUpdate(page, u);
     }
-    const stands = page.store.pendingStructs === null && page.store.pendingDs === null;
+    const stands: UpdateRow[] = [];
+    let left = others;
+    for (let before = -1; before !== left.length;) {
+      before = left.length;
+      left = left.filter((r) => {
+        const u = bytesOf(r.update)!;
+        if (!standsOn(page, u)) return true;
+        Y.applyUpdate(page, u);
+        stands.push(r);
+        return false;
+      });
+    }
+    const whole = page.store.pendingStructs === null && page.store.pendingDs === null;
     page.destroy();
-    return stands ? others : [];
+    return whole ? stands : [];
   } catch {
     return [];
   }
@@ -478,6 +505,7 @@ export class LocalUserStore {
             local,
             at,
             ...(local && opts.sending ? { sending: true } : {}),
+            ...(local && opts.by ? { by: opts.by } : {}),
           } satisfies UpdateRow);
           docs.put({
             docId,
@@ -508,11 +536,13 @@ export class LocalUserStore {
       const rec = tx.objectStore('docs').get(docId);
       const rows = tx.objectStore('updates').index('doc').getAll(docId);
       const copy = tx.objectStore('meta').get(copyKey(docId));
+      const refused = tx.objectStore('meta').get(refusalKey(docId));
       return () => {
         const record = rec.result as DocRecord | undefined;
         if (!record) return null;
         const updates: Uint8Array[] = [];
         const localUpdates: Uint8Array[] = [];
+        const read: LoadedDoc['rows'] = [];
         let corruptRows = 0;
         for (const r of rows.result as UpdateRow[]) {
           const u = bytesOf(r?.update);
@@ -522,9 +552,11 @@ export class LocalUserStore {
           }
           updates.push(u);
           if (r.local) localUpdates.push(u);
+          read.push({ update: u, local: r.local, by: r.by ?? '', at: r.at });
         }
         const epoch = (copy.result as CopyRow | undefined)?.epoch ?? 0;
-        return { record, updates, localUpdates, corruptRows, epoch };
+        const refusals = (refused.result as RefusalRow | undefined)?.refusals ?? [];
+        return { record, updates, localUpdates, corruptRows, epoch, rows: read, refusals };
       };
     });
   }
@@ -557,6 +589,8 @@ export class LocalUserStore {
             update: bytesOf(row.update),
             local: row.local,
             sending: row.sending === true,
+            by: row.by ?? '',
+            at: row.at,
           };
         }),
       });
@@ -704,8 +738,10 @@ export class LocalUserStore {
 
   /**
    * Replaces the page's stored rows by one merged update, in one transaction that deletes
-   * exactly the rows it read (M0). Changes made here and the server's stay apart (two rows): only
-   * the first are ever set aside (M4). Resolves with how many rows were merged (0: nothing to do).
+   * exactly the rows it read (M0). Changes made here and the server's stay apart: only the first
+   * are ever set aside (M4). Nor are the edits of two sessions merged, or an unsaved edit moved
+   * past another session's or the server's (one may build on the other): each can still be sent
+   * by itself (M5). Resolves with how many rows were merged (0: nothing to do).
    * A row that cannot be read stops the compaction: nothing is changed.
    */
   async compact(docId: string): Promise<number> {
@@ -727,21 +763,43 @@ export class LocalUserStore {
           const list = rows.result as UpdateRow[];
           const bytes = list.map((r) => bytesOf(r?.update));
           if (bytes.some((b) => b === null)) return;
-          const parts = [true, false]
-            .map((local) => ({ local, of: bytes.filter((_, i) => list[i]!.local === local) }))
-            .filter((p) => p.of.length > 0);
+          type Part = {
+            local: boolean;
+            by: string;
+            at: number;
+            sending: boolean;
+            of: Uint8Array[];
+          };
+          // The server has these: no order to keep, one for each author.
+          const saved: Part[] = [];
+          const unsaved: Part[] = [];
+          const ack = (rec.result as DocRecord | undefined)?.ack;
+          const pending = new Set(notCovered(ack ? decodeAck(ack) : null, list));
+          list.forEach((r, i) => {
+            const { local } = r;
+            const by = r.by ?? '';
+            const same = (p: Part | undefined) => p?.local === local && p.by === by;
+            const inOrder = local ? pending.has(r) : unsaved.length > 0;
+            const into = inOrder ? unsaved : saved;
+            let part = inOrder ? unsaved.at(-1) : saved.find(same);
+            if (!part || !same(part)) into.push((part = { local, by, at, sending: false, of: [] }));
+            part.of.push(bytes[i]!);
+            part.at = Math.min(part.at, r.at);
+            part.sending ||= r.sending === true;
+          });
+          const parts = [...saved, ...unsaved];
           if (list.length <= parts.length) return;
           let size = 0;
-          for (const { local, of } of parts) {
-            const update = Y.mergeUpdates(of as Uint8Array[]);
+          for (const { local, by, sending, of, ...part } of parts) {
+            const update = Y.mergeUpdates(of);
             size += update.byteLength;
-            const sending = local && list.some((r) => r.local && r.sending);
             updates.add({
               docId,
               update,
               local,
-              at,
+              at: part.at,
               ...(sending ? { sending } : {}),
+              ...(by ? { by } : {}),
             } satisfies UpdateRow);
           }
           for (const k of keys.result) updates.delete(k);
@@ -908,13 +966,14 @@ export class LocalUserStore {
     docId: string,
     pending: Uint8Array,
     since: number,
+    ack?: Y.Snapshot | null,
   ): Promise<RefusalReason | null> {
     this.guard();
     const refusals = await runTransaction(this.db, 'meta', 'readonly', (tx) => {
       const r = tx.objectStore('meta').get(refusalKey(docId));
       return () => (r.result as RefusalRow | undefined)?.refusals ?? [];
     });
-    return refusedBefore(refusals, pending, since);
+    return refusedBefore(refusals, pending, since, ack);
   }
 
   /** Everything set aside for this user, newest first. */

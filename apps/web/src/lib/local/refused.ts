@@ -123,12 +123,18 @@ export function snapshotCovers(a: Y.Snapshot, b: Y.Snapshot): boolean {
 
 /**
  * Whether everything `update` builds on is in `doc` (or in the update itself), so that applying
- * it leaves nothing waiting for changes that may never come. Throws for bytes that aren't one.
+ * it leaves nothing waiting for changes that may never come. `also`: what counts as there as well.
+ * Throws for bytes that aren't one.
  */
-export function standsOn(doc: Y.Doc, update: Uint8Array): boolean {
+export function standsOn(doc: Y.Doc, update: Uint8Array, also?: Edits): boolean {
   const { structs, ds } = Y.decodeUpdate(update);
   const end = new Map<number, number>();
-  const upTo = (client: number) => end.get(client) ?? Y.getState(doc.store, client);
+  const upTo = (client: number) => {
+    let clock = end.get(client) ?? Y.getState(doc.store, client);
+    for (const [from, to] of also?.inserts[String(client)] ?? [])
+      if (from <= clock) clock = Math.max(clock, to);
+    return clock;
+  };
   for (const s of structs) {
     if (s instanceof Y.Skip) continue; // a gap: noticed below, unless the page fills it
     if (s.id.clock > upTo(s.id.client)) return false;
@@ -143,18 +149,44 @@ export function standsOn(doc: Y.Doc, update: Uint8Array): boolean {
   return true;
 }
 
+/** What of `edits` isn't in the acknowledged state. */
+function beyondAck(edits: Edits, ack: Y.Snapshot): Edits {
+  const saved: RangeMap = {};
+  for (const [client, items] of ack.ds.clients)
+    saved[String(client)] = items.map((d) => [d.clock, d.clock + d.len] as Range);
+  const without = (map: RangeMap, gone: (client: string) => Range[]): RangeMap =>
+    Object.fromEntries(
+      Object.entries(map).map(([client, ranges]) => {
+        let left = ranges;
+        for (const [from, to] of gone(client))
+          left = left.flatMap(([a, b]): Range[] =>
+            to <= a || b <= from
+              ? [[a, b]]
+              : [[a, from] as Range, [to, b] as Range].filter(([x, y]) => x < y),
+          );
+        return [client, left];
+      }),
+    );
+  return {
+    inserts: without(edits.inserts, (client) => [[0, ack.sv.get(Number(client)) ?? 0]]),
+    deletes: without(edits.deletes, (client) => saved[client] ?? []),
+  };
+}
+
 /**
  * Whether `pending` holds a change that was refused before, and why. Inserted content is unique,
  * so finding it is proof. A deletion is not (the same text can be deleted again once access is
- * back): it counts only for edits begun before the refusal (`since`).
+ * back): it counts only for edits begun before the refusal (`since`). What is in `ack`, the server
+ * has: it doesn't count.
  */
 export function refusedBefore(
   refusals: readonly Refusal[],
   pending: Uint8Array,
   since: number,
+  ack?: Y.Snapshot | null,
 ): RefusalReason | null {
   if (refusals.length === 0) return null;
-  const edits = editsOf(pending);
+  const edits = ack ? beyondAck(editsOf(pending), ack) : editsOf(pending);
   for (const r of refusals) {
     if (someRange(edits.inserts, r.edits.inserts)) return r.reason;
     if (since <= r.at && someRange(edits.deletes, r.edits.deletes)) return r.reason;

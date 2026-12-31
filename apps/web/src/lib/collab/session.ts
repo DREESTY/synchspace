@@ -1,4 +1,4 @@
-import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from '@hocuspocus/provider';
+import { HocuspocusProviderWebsocket, MessageType } from '@hocuspocus/provider';
 import { isCaretCursor, reconnectDelayMs } from '@syncspace/shared';
 import { DOCUMENT_FRAGMENT } from '@syncspace/shared/editor';
 import * as Y from 'yjs';
@@ -10,15 +10,23 @@ import {
   LOCAL_RESTORE_ORIGIN,
   type RefusalCheck,
 } from '../local/doc-persistence';
-import { type Entry as HeldEntry, heldEdits } from '../local/held-edits';
+import { type Entry as HeldEntry, heldEdits, HeldOrigin } from '../local/held-edits';
 import type { LocalStoreError } from '../local/idb';
 import { localData } from '../local/local-data';
-import { recover, type RecoveredContent, type RefusalReason } from '../local/refused';
+import {
+  editsOf,
+  recover,
+  type RecoveredContent,
+  type RefusalReason,
+  standsOn,
+  union,
+} from '../local/refused';
 import { announceSetAside } from '../local/set-aside';
 import { tabSetAside } from '../local/tab-set-aside';
-import { TabSync } from '../local/tab-sync';
-import type { LocalUserStore } from '../local/user-store';
-import { AckTracker } from './ack-tracker';
+import { canClaim, claimEdits, TabSync } from '../local/tab-sync';
+import { decodeAck, type LocalUserStore } from '../local/user-store';
+import { AckTracker, type Edit, merge } from './ack-tracker';
+import { PageProvider } from './page-provider';
 import { guardRootContent, ROOT_CLEANUP } from './root-guard';
 import {
   canStillSave,
@@ -30,6 +38,7 @@ import {
   TERMINAL_CLOSE_REASONS,
   type TerminalCloseReason,
 } from './save-status';
+import { contains, Submissions } from './submissions';
 
 /** Where the collaboration server listens. Same host as the page by default (port 1234 in dev). */
 export function collabUrl(): string {
@@ -75,6 +84,8 @@ const MAX_AUTH_FAILURES = 3;
 export const REFUSAL_RETRY_MS = [250, 1_000];
 /** With unsaved edits that can't be checked, nothing connects; the check is repeated this often. */
 export const RECHECK_MS = 15_000;
+/** After syncing, edits wait at most this long for the server to ask what it lacks. */
+const SETTLE_MS = 1_000;
 /** Wait before re-sending a token after a refusal, per failure so far (ms). */
 const REAUTH_DELAY_MS = 500;
 
@@ -139,9 +150,6 @@ export interface CollabSessionOptions {
   withoutLocalCopy?: boolean;
 }
 
-/** Edits handed back to their user's session from this tab's memory: new changes, to be sent. */
-const HELD_ORIGIN = Symbol('syncspace:held-edits');
-
 const live = new Set<CollabSession>();
 
 /**
@@ -183,7 +191,11 @@ export function isPageOpen(documentId: string): boolean {
  *   When it can't be checked (the record can't be read), the page doesn't connect: the edits stay
  *   here, unsent, until it can or their owner sets them aside.
  * - **Other tabs (Phase 6 M5):** see `TabSync`. What this tab takes over from another one, it owes
- *   the server like its own edits.
+ *   the server too.
+ * - **Sending (Phase 6 M5):** the page shown (`doc`) and the page as the server has it (`remote`)
+ *   are two documents. The provider only knows the second, so nothing unconfirmed can go out with
+ *   a handshake or a retry. Unconfirmed edits go out through `Submissions`, those of one session at
+ *   a time: a refusal is then about exactly what was sent, and other tabs' edits weren't in it.
  * - **Read-only:** from the server's answer (`readonly` scope, `access` messages), not from what
  *   the page thinks the user may do; the server drops a read-only connection's writes anyway.
  *
@@ -191,7 +203,22 @@ export function isPageOpen(documentId: string): boolean {
  */
 export class CollabSession {
   readonly doc = new Y.Doc();
-  readonly provider: HocuspocusProvider;
+  readonly provider: PageProvider;
+  /** The page as the server has it, and nothing it hasn't sent or taken: the provider's document. */
+  private readonly remote = new Y.Doc();
+  /** The server's text, read from this device, that builds on edits it hasn't confirmed. */
+  private later: Uint8Array[] = [];
+  private readonly submissions: Submissions;
+  /** Whose edits are typed here (`Edit.by`). */
+  private readonly id = crypto.getRandomValues(new Uint32Array(3)).join('-');
+  /** After a handshake: the server's question what it lacks, and its answer to ours, are due. */
+  private settling = false;
+  private settleTimer: ReturnType<typeof setTimeout> | undefined;
+  /** What it lacks is on its way, unanswered. */
+  private relaying = false;
+  /** Something of the server's page may have to go back to it, before any edit does. */
+  private resync = false;
+  private lastAck: string | null = null;
   private readonly socket: HocuspocusProviderWebsocket;
   private readonly tracker: AckTracker;
   /** This page's copy on this device; null where nothing is stored (no IndexedDB). */
@@ -226,6 +253,8 @@ export class CollabSession {
   private readonly startedAt = Date.now();
   private stopped = false;
   private superseded = false;
+  /** This session gives way to a new one: its refusal has been dealt with. */
+  private startingOver = false;
   private forceRefresh = false;
   private authFailures = 0;
   /** One refusal arrives up to three times (auth answer, CLOSE message, socket close). */
@@ -270,10 +299,13 @@ export class CollabSession {
       maxAttempts: 0,
       ...(opts.WebSocketPolyfill ? { WebSocketPolyfill: opts.WebSocketPolyfill } : {}),
     });
-    this.provider = new HocuspocusProvider({
+    // One editor, one presence: the provider's document goes by the shown one's id. (Yjs would
+    // give it a new one when edits made here come back from the server.)
+    Object.defineProperty(this.remote, 'clientID', { get: () => this.doc.clientID, set: () => {} });
+    this.provider = new PageProvider({
       websocketProvider: this.socket,
       name: roomName(opts.workspaceId, opts.documentId),
-      document: this.doc,
+      document: this.remote,
       token: () => this.token(),
       onOpen: () => {
         this.refusalCounted = false;
@@ -294,17 +326,22 @@ export class CollabSession {
         this.connected = true;
         this.everConnected = true;
         this.loaded = true;
+        this.resync = false; // the server is about to ask
+        this.settle(false);
+        this.submissions.synced();
         this.update();
       },
       onStatus: ({ status }) => {
         if (status !== 'connected') {
           this.connected = false;
+          this.submissions.lost();
           this.update();
           this.tabs?.look(); // the server's changes now come through the other tabs, if any
         }
       },
       onClose: ({ event }) => {
         this.connected = false;
+        this.submissions.lost();
         if (event.reason) this.onRefused(event.reason);
         // The socket itself dropped (the provider marks it disconnected before telling us; a page
         // the server closes on a socket that stays open leaves it connected): its reconnect
@@ -325,10 +362,20 @@ export class CollabSession {
         // The server's verdict on something we sent. "Not applied" has one meaning: the
         // connection is view only and what we sent isn't in the page, so it was dropped.
         message.readVarString(); // the page's name
-        if (message.readVarUint() === MessageType.SyncStatus && message.readVarUint() === 0)
-          this.onWriteDropped();
+        const type = message.readVarUint();
+        this.provider.serverAsked(
+          type === MessageType.Sync && message.readVarUint() === 0
+            ? message.readVarUint8Array()
+            : undefined,
+        );
+        if (type !== MessageType.SyncStatus) return;
+        const applied = message.readVarUint() !== 0;
+        if (this.relaying) this.settle(true); // the first answer is about that
+        if (!applied) this.onWriteDropped();
       },
     });
+    this.provider.onReply = (stateVector, reply) => void this.reply(stateVector, reply);
+    this.bindDocuments();
     this.provider.setAwarenessField('user', { id: opts.userId, color: opts.color });
     // Defence in depth behind the server's filter: a peer cursor the editor can't decode would
     // break its cursor plugin and, with it, remote changes (see @syncspace/shared presence.ts).
@@ -351,9 +398,38 @@ export class CollabSession {
         this.readOnly ? this.provider : ROOT_CLEANUP,
       ),
     );
-    this.tracker = new AckTracker(this.doc, this.provider, () => this.update(), Date.now, [
-      LOCAL_RESTORE_ORIGIN,
-    ]);
+    this.tracker = new AckTracker(
+      this.doc,
+      this.provider,
+      () => this.update(),
+      Date.now,
+      [LOCAL_RESTORE_ORIGIN],
+      this.id,
+    );
+    this.tracker.onSaved = (updates) => this.toRemote(updates);
+    this.submissions = new Submissions({
+      tracker: this.tracker,
+      own: this.id,
+      ready: () =>
+        this.connected &&
+        !this.settling &&
+        !this.resync &&
+        !this.stopped &&
+        !this.destroyed &&
+        !this.unverified,
+      claim: (by, onGranted) => claimEdits(opts.userId, opts.documentId, by, onGranted),
+      canClaim,
+      remote: this.remote,
+      complete: () => this.later.length === 0,
+      // What they were typed on is gone, so it was refused: they are kept for their owner.
+      onOrphans: (updates) => void this.startOver('unverified', updates),
+      check: (update) => this.checkRefused(update),
+      onHeld: (check) => {
+        if (check === 'unknown') this.holdBack();
+        else void this.onRefusedElsewhere(check);
+      },
+      send: (update) => this.provider.submit(update),
+    });
     const localError = (e: LocalStoreError, operation: string) => {
       // Kind and operation only: never content or ids.
       console.warn(`local copy: ${operation} failed (${e.kind})`);
@@ -379,7 +455,9 @@ export class CollabSession {
           onChange: () => this.update(),
           onStored: () => this.tabs?.announce(),
           sending: () => this.connected,
+          by: this.id,
           pending: () => this.tracker.ownUpdate(),
+          owed: () => this.tracker.edits.filter((e) => !e.taken),
           onRefused: (reason) => this.stopRefused(reason),
           onError: localError,
         })
@@ -395,11 +473,12 @@ export class CollabSession {
           // Not on its way out, and only once the server has said this page may be edited here.
           mayTake: () => !this.released && !this.unverified && this.loaded && !this.readOnly,
           pending: () => this.tracker.pendingUpdate(),
-          onTaken: (update) => {
+          onTaken: (update, by) => {
             this.mayOwe = true;
-            this.tracker.takeOver(update);
+            this.tracker.takeOver(update, by);
           },
-          onAck: (ack) => this.tracker.acknowledge(ack),
+          onSaved: (update) => this.toRemote([update]),
+          onAck: (ack) => this.acknowledged(ack),
           onRefused: (reason) => void this.onRefusedElsewhere(reason),
           onError: localError,
         })
@@ -477,9 +556,11 @@ export class CollabSession {
     const entry = heldEdits.peek(userId, documentId);
     const update = heldEdits.take(userId, documentId);
     if (!update) return;
-    Y.applyUpdate(this.doc, update, HELD_ORIGIN);
     this.inherited = entry;
-    this.tracker.addPending([update]); // also when the device already had them stored
+    for (const part of entry?.parts ?? []) {
+      Y.applyUpdate(this.doc, part.update, new HeldOrigin(part.by));
+      this.tracker.addPending([part.update], part.by); // also when the device had them stored
+    }
     this.mayOwe = true;
   }
 
@@ -499,7 +580,8 @@ export class CollabSession {
       const r = await persistence.restore(() => !attached && !this.destroyed);
       if (!this.destroyed) {
         this.restored = r.restored;
-        this.tracker.addPending(r.unacknowledged);
+        this.toRemote(r.known ?? []);
+        for (const e of r.owed ?? []) this.tracker.addPending([e.update], e.by);
         if (r.unacknowledged.length > 0) this.mayOwe = true;
       }
     } finally {
@@ -564,6 +646,8 @@ export class CollabSession {
     clearTimeout(this.reauthTimer);
     clearTimeout(this.retryTimer);
     clearTimeout(this.recheckTimer);
+    clearTimeout(this.settleTimer);
+    this.submissions.end();
     for (const c of this.cleanups) c();
     this.persistence?.destroy();
     this.tabs?.stop();
@@ -571,10 +655,119 @@ export class CollabSession {
     this.provider.destroy();
     this.socket.destroy();
     this.doc.destroy();
+    this.remote.destroy();
     this.listeners.clear();
   }
 
   // ---- internals ---------------------------------------------------------------------------------
+
+  /** What the server sends shows at once; what the page is given as the server's is known as such. */
+  private bindDocuments(): void {
+    let mirroring = false;
+    let adding = false;
+    const mirror = (to: Y.Doc) => (update: Uint8Array, origin: unknown) => {
+      if (origin !== this.provider || mirroring) return;
+      mirroring = true;
+      try {
+        Y.applyUpdate(to, update, this.provider);
+      } finally {
+        mirroring = false;
+      }
+    };
+    this.remote.on('update', mirror(this.doc));
+    this.doc.on('update', mirror(this.remote));
+    this.remote.on('afterAllTransactions', () => {
+      if (this.later.length > 0) this.toRemote([]); // what they build on may have come
+      const { pendingStructs, pendingDs } = this.remote.store;
+      if ((!pendingStructs && !pendingDs) || adding) return;
+      // Someone built on what this tab just sent: so the server took it.
+      const sent = this.submissions.inFlight.map((e) => e.update);
+      const has = contains(this.remote);
+      const missing = sent.filter((u) => !has(u));
+      if (missing.length === 0) return;
+      adding = true;
+      try {
+        this.toRemote(missing);
+      } finally {
+        adding = false;
+      }
+    });
+  }
+
+  /** These are the server's: they are in its page, or it confirmed them. */
+  private toRemote(updates: readonly Uint8Array[]): void {
+    const waiting = [...new Set([...this.later, ...updates])];
+    // All that can stand together: stored rows are merged, so two of them may need each other.
+    let group = waiting;
+    for (let before = -1; before !== group.length;) {
+      before = group.length;
+      const there = union(group.map((u) => editsOf(u)));
+      group = group.filter((u) => standsOn(this.remote, u, there));
+    }
+    // Read from this device, and only now known to belong: the server may have lost it.
+    const has = contains(this.remote);
+    if (group.some((u) => this.later.includes(u) && !has(u))) this.resync = true;
+    this.later = waiting.filter((u) => !group.includes(u));
+    if (group.length === 0) return;
+    // As a local transaction of the provider's: not sent, and not taken for another client's.
+    const all = Y.mergeUpdates(group);
+    Y.transact(this.remote, () => Y.applyUpdate(this.remote, all), this.provider);
+  }
+
+  /** Has the server ask again what it lacks, once nothing else is on its way to it. */
+  private syncAgain(): void {
+    if (!this.resync || !this.connected || this.settling || this.stopped) return;
+    if (this.submissions.inFlight.length > 0) return;
+    this.resync = false;
+    this.settle(false);
+    this.provider.forceSync();
+  }
+
+  private acknowledged(ack: string): void {
+    this.lastAck = ack;
+    this.tracker.acknowledge(ack);
+  }
+
+  /** `done`: the server has answered what it was sent after the handshake, or needed nothing. */
+  private settle(done: boolean): void {
+    clearTimeout(this.settleTimer);
+    this.settling = !done;
+    this.relaying = false;
+    if (done) {
+      this.syncAgain();
+      this.submissions.poke();
+    }
+    // It always asks; if it ever doesn't, edits must not wait for good.
+    else this.settleTimer = setTimeout(() => !this.relaying && this.settle(true), SETTLE_MS);
+  }
+
+  /**
+   * The server asked what it lacks: at most what it had taken before and lost since, as nothing
+   * else is in `remote`. Edits refused since are not sent back to it, wherever they came from.
+   */
+  private async reply(stateVector: Uint8Array, reply: () => void): Promise<void> {
+    const turn = this.handshake;
+    this.settling = this.relaying = true;
+    const lacks = Y.encodeStateAsUpdate(this.remote, stateVector);
+    const ack = this.lastAck ? decodeAck(this.lastAck) : null;
+    const check =
+      this.remote.store.pendingStructs || this.remote.store.pendingDs
+        ? 'unknown'
+        : await this.checkRefused(lacks, ack);
+    if (this.stopped || this.destroyed || turn !== this.handshake) return;
+    if (check === null) return reply();
+    if (check === 'unknown') {
+      // Edits here may build on what isn't sent back: they wait until that can be checked.
+      if (Object.keys(editsOf(lacks).inserts).length === 0) return this.settle(true);
+      this.settleTimer = setTimeout(() => {
+        this.settling = this.relaying = false;
+        this.resync = true;
+        this.syncAgain();
+      }, RECHECK_MS);
+      return;
+    }
+    void this.startOver(check, []); // the page is read from the server again
+  }
 
   /** Drops a connection whose handshake has hung (see CONNECT_TIMEOUT_MS); runs every second. */
   watchConnecting(now = Date.now()): void {
@@ -644,13 +837,14 @@ export class CollabSession {
 
   private async checkRefused(
     pending: Uint8Array | null = this.tracker.pendingUpdate(),
+    ack?: Y.Snapshot | null,
   ): Promise<RefusalCheck> {
     if (!pending || this.stopped) return null;
     const { userId, documentId } = this.who;
     try {
       return (
-        tabSetAside.refusedBefore(userId, documentId, pending, this.startedAt) ??
-        (await this.persistence?.refusedBefore(pending, this.startedAt, this.onlyHere())) ??
+        tabSetAside.refusedBefore(userId, documentId, pending, this.startedAt, ack) ??
+        (await this.persistence?.refusedBefore(pending, this.startedAt, this.onlyHere(), ack)) ??
         null
       );
     } catch {
@@ -682,27 +876,16 @@ export class CollabSession {
   }
 
   /**
-   * The edits of other tabs that the server refused the content of, rather than the ones made here
-   * that were sent along with them: all of them if there was nothing else, or one that is larger
-   * than everything made here. Two tabs back online at once are both refused for one's edit.
-   */
-  private atFault(reason: 'too-large' | 'invalid-content'): readonly Uint8Array[] {
-    const theirs = this.tracker.takenOver;
-    const own = this.tracker.ownUpdate();
-    if (!own || theirs.length === 0) return theirs;
-    const largest = theirs.reduce((a, b) => (b.byteLength > a.byteLength ? b : a));
-    return reason === 'too-large' && largest.byteLength > own.byteLength ? [largest] : [];
-  }
-
-  /**
    * The document here holds refused edits of another tab, and can't let go of them. This session
    * ends without sending anything; what was typed here is in the store, and the page goes on in a
    * new session, which reads it from there (`superseded`). If that isn't certain, it is all set
    * aside instead.
    */
-  private async startOver(reason: RefusalReason, atFault?: readonly Uint8Array[]): Promise<void> {
+  private async startOver(reason: RefusalReason, sent?: readonly Uint8Array[]): Promise<void> {
     if (this.stopped || this.destroyed) return;
-    this.stopped = true;
+    this.stopped = this.startingOver = true;
+    let recorded: (ok: boolean) => void = () => {};
+    this.submissions.end(new Promise((resolve) => (recorded = resolve)));
     this.tabs?.stop();
     this.unverified = undefined;
     clearTimeout(this.recheckTimer);
@@ -712,22 +895,27 @@ export class CollabSession {
     this.socket.disconnect();
     this.update();
     const { userId, documentId } = this.who;
-    const refused: Uint8Array[] = [...(atFault ?? [])];
-    for (const u of atFault ? [] : this.tracker.takenOver) {
+    const refused: Uint8Array[] = [...(sent ?? [])];
+    for (const u of sent ? [] : this.tracker.takenOver) {
       const check =
         tabSetAside.refusedBefore(userId, documentId, u, this.startedAt) ??
         (await this.persistence?.refusedBefore(u, this.startedAt, false));
       if (check) refused.push(u);
     }
     const safe =
-      refused.length > 0 &&
-      (await this.persistence?.letGo(reason, Y.mergeUpdates(refused))) === true;
-    if (safe) this.superseded = true;
-    else {
+      refused.length > 0
+        ? (await this.persistence?.letGo(reason, Y.mergeUpdates(refused))) === true
+        : sent !== undefined && (await this.persistence?.finalFlush()) === true;
+    // Typed while that was being done: not in the store, so it is kept with the rest.
+    if (safe && !this.persistence?.unstored) {
+      this.superseded = true;
+      recorded(true);
+      announceSetAside();
+    } else {
       if (reason === 'too-large') this.tooLarge = true;
       else if (reason === 'invalid-content') this.invalidContent = true;
       else this.viewOnly = true;
-      this.putAway(reason, this.tracker.pendingUpdate());
+      void this.putAway(reason, this.tracker.pendingUpdate()).then(recorded);
     }
     if (!this.destroyed) this.update();
   }
@@ -809,8 +997,16 @@ export class CollabSession {
         else this.scheduleReauthentication();
       }
     } else if (reason === 'too-large' || reason === 'invalid-content') {
-      const theirs = this.stopped ? [] : this.atFault(reason);
-      if (theirs.length > 0) void this.startOver(reason, theirs);
+      if (this.startingOver) return; // the same refusal, told again
+      // Only another tab's edits were sent (or none, and there are no others): those are refused,
+      // and what was made here goes on without them.
+      const { inFlight } = this.submissions;
+      const about = inFlight.length > 0 ? inFlight : this.tracker.edits;
+      if (!this.stopped && !this.relaying && about.length > 0 && about.every((e) => e.taken))
+        void this.startOver(
+          reason,
+          about.map((e) => e.update),
+        );
       else this.stop(reason === 'too-large' ? { tooLarge: true } : { invalidContent: true });
     } else if (reason === 'unavailable') {
       if (!this.refusalCounted) {
@@ -831,7 +1027,7 @@ export class CollabSession {
       return;
     }
     if (message.type === 'persisted' && typeof message.snapshot === 'string') {
-      this.tracker.acknowledge(message.snapshot);
+      this.acknowledged(message.snapshot);
       this.persistence?.acknowledge(message.snapshot);
     } else if (message.type === 'access' && typeof message.readOnly === 'boolean') {
       this.setReadOnly(message.readOnly);
@@ -907,10 +1103,16 @@ export class CollabSession {
     clearTimeout(this.recheckTimer);
     // This device's copy: gone with the access, or because the server will never take its
     // changes (6.6), which are set aside; kept as it is when only the session ended.
-    if (why.closed) this.putAway(why.closed);
-    else if (why.tooLarge) this.putAway('too-large');
-    else if (why.invalidContent) this.putAway('invalid-content');
-    else if (why.viewOnly) this.putAway(why.reason ?? 'read-only');
+    const refusal =
+      why.closed ??
+      (why.tooLarge
+        ? 'too-large'
+        : why.invalidContent
+          ? 'invalid-content'
+          : why.viewOnly
+            ? (why.reason ?? 'read-only')
+            : undefined);
+    this.submissions.end(refusal && this.putAway(refusal));
     clearTimeout(this.reauthTimer);
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
@@ -920,19 +1122,25 @@ export class CollabSession {
   }
 
   /**
-   * Which edits here a refusal is about. Without access, all of them. Over their content, the ones
-   * made here: another tab's, sent along with them, stay with that tab, and the server judges them
-   * by themselves (they are what it refused when nothing else was here).
+   * Which edits here a refusal is about. Without access, all of them. Over their content, all that
+   * was sent, and what was made here (M4). What other sessions made and wasn't sent stays with the
+   * page's copy: the server never saw it with these. Nothing sent and nothing made here: then it
+   * can't be told, so all of them.
    */
-  private refusedFor(reason: RefusalReason): Uint8Array | null {
-    const own =
-      reason === 'too-large' || reason === 'invalid-content' ? this.tracker.ownUpdate() : null;
-    return own ?? this.tracker.pendingUpdate();
+  private refusedFor(reason: RefusalReason): Edit[] {
+    const { edits } = this.tracker;
+    if (reason !== 'too-large' && reason !== 'invalid-content') return [...edits];
+    if (this.relaying) return [...edits]; // about the page itself: see `putAway`
+    const about = edits.filter((e) => e.sent || e.by === this.id);
+    return about.length > 0 ? about : [...edits];
   }
 
   /** Ends this page's copy on this device; the user's own unsaved edits are kept for them. */
-  private putAway(reason: RefusalReason, pending = this.refusedFor(reason)): void {
-    if (this.refused) return; // set aside already
+  private putAway(
+    reason: RefusalReason,
+    pending = merge(this.refusedFor(reason)),
+  ): Promise<boolean> {
+    if (this.refused) return Promise.resolve(false); // set aside already
     const { userId, workspaceId, documentId, title } = this.who;
     let content: RecoveredContent = { blocks: [], removed: false, exact: false };
     if (pending) {
@@ -943,7 +1151,11 @@ export class CollabSession {
       }
       this.refused = { reason, content, kept: 'saving' };
     }
-    const lost = (TERMINAL_CLOSE_REASONS as readonly string[]).includes(reason);
+    // Without access; or it was the page's own text, from this device, that the server refused to
+    // take back: then nothing of the copy may be sent again either.
+    const lost =
+      (TERMINAL_CLOSE_REASONS as readonly string[]).includes(reason) ||
+      (this.relaying && (reason === 'too-large' || reason === 'invalid-content'));
     const kept = !this.persistence
       ? Promise.resolve<Kept>(pending ? 'failed' : 'none')
       : lost
@@ -961,8 +1173,14 @@ export class CollabSession {
       announceSetAside();
       if (!this.destroyed) this.update();
     };
-    if (this.persistence) void kept.then(settle);
-    else settle(pending ? 'failed' : 'none');
+    if (!this.persistence) {
+      settle(pending ? 'failed' : 'none');
+      return Promise.resolve(true); // nothing is stored, so no other tab has them
+    }
+    return kept.then((outcome) => {
+      settle(outcome);
+      return outcome !== 'failed';
+    });
   }
 
   /**
@@ -972,10 +1190,17 @@ export class CollabSession {
    */
   private keepUnconfirmed(): void {
     // What was taken over from another tab came from the store.
-    const update = this.tracker.ownUpdate();
+    const parts = this.tracker.edits.filter((e) => !e.taken);
+    const update = merge(parts);
     if (!update) return;
     const { userId, workspaceId, documentId } = this.who;
-    const entry = heldEdits.hold(userId, workspaceId, documentId, update);
+    const entry = heldEdits.hold(
+      userId,
+      workspaceId,
+      documentId,
+      update,
+      parts.map(({ by, update: u }) => ({ by, update: u })),
+    );
     void this.persistence?.finalFlush().then((stored) => {
       if (stored && this.persistence?.mode !== 'off') heldEdits.release(userId, entry);
       else if (this.onlyHere() && this.persistence?.neverStored(update))
@@ -1028,6 +1253,8 @@ export class CollabSession {
   }
 
   private update(): void {
+    this.syncAgain();
+    this.submissions?.poke();
     const next = this.compute();
     const prev = this.snapshot;
     if (

@@ -995,25 +995,57 @@ unsaved edits, without the page, until they are saved. Refused edits can't be st
 after a 404 skips a page open in another tab; each open page holds a shared Web Lock, which the browser
 releases when a tab closes or crashes.
 
-**Refusals with several tabs.** A tab knows its own edits from those it took over:
+**What is sent, and what a refusal is about** (corrected 2026-12-31; the owner rejected the first
+version, which sent several tabs' edits together and, when that was refused, chose the edit to blame by
+size and sent the rest again):
 
-- Access lost or view only: everything it sent was refused, and all of it is set aside.
-- Too large or invalid content: only its own edits are, unless there were none or, for size, another
-  tab's edit is the larger one. Then that one is, and this tab goes on in a new session without it.
-- A tab finding that only edits it took over were refused starts over without them. Its own stay, except
-  those typed on top of refused ones. If that can't be done safely, everything is set aside.
+1. **Two documents in each tab.** The editor's holds everything shown. The provider's holds only what the
+   server sent or confirmed, so a handshake, retry or reconnection can't carry an unconfirmed edit.
+2. **Whose edit it is** is stored with it: the id of the session it was typed in (an optional field of
+   the row, no schema change). Rows of two sessions are never merged, by compaction either.
+3. **One session's edits at a time.** `lib/collab/submissions.ts` sends them as explicit updates. The next
+   session's go out only when the server has confirmed everything sent before them.
+4. **Only what can stand.** An edit goes out only if all it builds on is on the server or was sent just
+   before it. Edits typed on top of another session's wait for those.
+5. **One tab at a time.** The tab takes a Web Lock on that session's edits, then reads the record of
+   refusals, then sends. It lets go once they are confirmed, the connection is lost, or their refusal is
+   recorded. If it can't be recorded, it keeps the lock for as long as the tab is open.
+6. **Refused:** everything sent and unconfirmed is set aside, with the rest of that session's edits if it
+   is the tab's own (M4). Nothing is chosen, split or sent again. Edits of other sessions weren't in the
+   payload; they stay stored and are sent for the first time later, unless they build on refused ones.
+7. **What the server had taken and then lost** (a crash before it stored it) goes back in the answer to
+   its own question, by itself, after a check that nothing in it was refused since.
+
+**Found and fixed while correcting it:**
+
+- An edit typed after another tab deleted the page's copy was stored only with the next change (a bug of
+  the first version).
+- A keystroke in the instant a session gives way to a new one could be lost.
+- A tab reading the store showed server text holding refused edits that the server had since lost.
+- Compaction could merge rows so that each needed the other. An edit that could no longer be sent then
+  showed as "saving" for good. Unsaved edits now keep their order, and what can never be sent is set aside.
 
 **Found and fixed while building it:**
 
 - An edit committed after a sign-out in another tab had decided to delete the store was lost with it.
   Such a write is now refused, and the edit stays in the tab for its user.
 - The first version set another tab's good edits aside along with a refused one. An M4 test caught it.
-- After an outage, two tabs reconnecting at once were both refused for one tab's oversized paste.
 
 **Limits:**
 
-- Edits refused for their content may have been sent together with another tab's. That tab's own are then
-  sent once more, by themselves, for the server to judge. Set-aside edits are never sent again.
+- **A refusal that never arrives.** If the tab closes, crashes or loses its connection after the server
+  refused an edit but before the answer reached it (or, for a crash, before it was recorded), nobody on
+  the device knows, and the edit is sent again and refused again. The client can't tell this from any
+  lost connection; M4 has the same limit.
+- Good and bad edits of one session sent together are all set aside.
+- A page opened in the instant its stored edits are refused through another tab sets all its unsaved edits
+  aside, also those of other sessions that weren't refused. Nothing is lost or sent again.
+- An edit next to a refused one, not only inside it, can depend on it in Yjs. It is set aside too.
+- Another tab's edits go out one session after the other, each after the server's confirmation (0.5 to 2 s).
+  Until then a tab's own new typing waits as well. Tabs that are all connected aren't affected.
+- Each open page takes about twice the memory for its Yjs document.
+- Without Web Locks (old browsers, or a page served without HTTPS) a tab doesn't send edits it took over
+  from an open tab. Two tabs restoring the same edits at once could then both send them.
 - Without IndexedDB, or when a write fails, offline tabs don't see each other's edits. They still
   converge through the server.
 - An edit left by a crashed tab is saved by another tab only if that one has the page open; otherwise
@@ -1024,19 +1056,23 @@ releases when a tab closes or crashes.
 - Without Web Locks, cleanup can delete the copy of a page open elsewhere; unsaved edits are still kept.
 - A tab still running the version before M5 doesn't follow these rules until it is reloaded.
 
-**Tests added:** 52 web tests (among them seeded random histories with 2 to 4 starting tabs, and 1 000
-concurrent writes from 4 tabs) and 7 browser tests (`e2e/tests/tabs.spec.ts`: real tabs, Web Locks and a
-real tab crash). Breaking each of 25 safety rules in turn makes a test fail; two tests had to be
-sharpened first. One of those checks exposed a bug, fixed: messages from other tabs kept postponing the
-takeover of a crashed tab's edit. No existing test was changed.
+**Tests added:** 90 web tests and 8 browser tests (`e2e/tests/tabs.spec.ts`). The correction's are in
+`session-boundaries.test.ts`: real sessions against a test server that speaks the real protocol and
+keeps every payload. After each test, random histories included, no payload may repeat anything of a
+refusal delivered earlier, and no submission may hold two tabs' edits. Breaking each of the correction's 21 safety
+rules in turn makes a test fail. The two M5 tests that required blame by size were replaced by tests of
+the same situations under the new rules, and the M5 browser test of a deleted page now waits until the
+browser has released the closed tab. No test from before M5 was changed. Breaking 25 rules of the first
+version had exposed one more bug, fixed then: messages from other tabs kept postponing the takeover of a
+crashed tab's edit.
 
-**Suites** (Windows, Edge, 2026-12-30):
+**Suites** (Windows, Edge, 2026-12-31):
 
 | Suite | Result |
 |---|---|
-| Web (Vitest) | 559/559, 64 files; typecheck, ESLint, Prettier clean; production build ok |
+| Web (Vitest) | 597/597, 65 files; typecheck, ESLint, Prettier clean; production build ok |
 | Shared | 124/124 |
 | Backend (`./mvnw verify`) | 477/477, 0 skipped |
 | Collab unit and fan-out coverage gate | 419/419, gate passed |
 | Collab integration | 146/146 |
-| E2E | 105/105, 20.2 min, none skipped, failed or retried |
+| E2E | 106/106, 23.4 min, none skipped, failed or retried |

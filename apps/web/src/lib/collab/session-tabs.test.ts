@@ -420,33 +420,6 @@ describe('refused edits, with several tabs', () => {
     }
   });
 
-  it.each([
-    ['the tab with the small edit first', true],
-    ['the tab with the large one first', false],
-  ])(
-    'both refused over one tab’s oversized edit (%s): only that one is set aside',
-    async (_, smallFirst) => {
-      const a = await tab();
-      const b = await tab();
-      const big = 'x'.repeat(5_000);
-      type(a.session, big);
-      type(b.session, 'Small and fine');
-      await shows(a.session, 'Small and fine');
-      await shows(b.session, big);
-      for (const t of smallFirst ? [b, a] : [a, b]) {
-        inner(t.session).onRefused('too-large');
-        await settle();
-      }
-      await vi.waitFor(() => expect(b.session.getSnapshot().superseded).toBe(true));
-      await vi.waitFor(() => expect(a.session.getSnapshot().refused?.kept).toBe('device'));
-      expect(await aside(a.store)).toEqual([big]);
-      const again = await tab();
-      await shows(again.session, 'Small and fine');
-      expect(shown(again.session)).not.toContain(big);
-      expect(await inner(again.session).token()).toBe('access-1');
-    },
-  );
-
   it('refused with nothing of its own: a tab goes on without the other’s edit by itself', async () => {
     const a = await tab();
     const b = await tab({ online: true });
